@@ -133,7 +133,7 @@ Configured offline warnings continue within the approved window in their owning 
 
 P01 / ACC-06, M01/M10 and NFR-04. Account entry remains governed by FR-01 / AC-01 and the existing signup configuration. The poster sits above the launch ending, with Play on the poster. Consult the [P01 Pen frames and prototype handoff](design/SHARED_COMPONENT_HANDOFF.md#screen-and-touchpoint-inventory) and the [interactive prototype](<../Pen Design/RAFIQ Scroll Prototype.html>).
 
-Product UI verifies keyboard operation, focus, reflow and media fallback. Asset and Release owners clear the poster, film, English captions, branding and copy as a matched, versioned set in the separate qualification ticket. Record the approved asset revisions or hashes, clearance evidence and exact candidate before enabling the flag. Keep the flag unset or false for the launch configuration.
+Product UI verifies keyboard operation, focus, reflow and media fallback. Asset and Release owners clear the poster, film, English captions, branding and copy as a matched, versioned set under the [film release qualification](LANDING_FILM_QUALIFICATION.md). Record the approved asset revisions or hashes, clearance evidence and exact candidate before enabling the flag. Keep the flag unset or false for the launch configuration.
 
 | Runtime setting | Handoff |
 | --- | --- |
