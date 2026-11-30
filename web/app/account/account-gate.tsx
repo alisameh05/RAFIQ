@@ -11,8 +11,13 @@ import type { AppleLinkResult } from '../account-entry/apple-link-return';
 import { DriverProfile, type ProfileAccount } from './driver-profile';
 import { DriverNavigation, SettingsLayout } from './settings-layout';
 import { parseRecordingConsent, RecordingRevisionConflict, type RecordingChange } from './recording-consent';
+import { clearPrivateStores, clearPrivateStoreForOwner } from './private-store';
 import { RecordingPrivacy } from './recording-settings';
 import { MonitoringSettings, ReadinessPreferences, parsePreferences, type Preferences } from './monitoring-preferences';
+import { SessionReadiness } from './session-readiness';
+import { LiveSession } from './live-session';
+import { SessionSummary } from './session-summary';
+import { GateRequest, sessionHref, sessionIdFromLocation } from './session-contract';
 
 const sections = [
   ['stationary', 'Stationary setup'],
@@ -32,6 +37,7 @@ type GateProps = {
   identityManagementEnabled: boolean;
   appleOrigin?: string;
   appleLinkResult?: AppleLinkResult;
+  monitoringFixture?: boolean;
 };
 
 function isSettingsEntry(view: View) {
@@ -45,6 +51,7 @@ function profileAccount(result: Record<string, unknown>): ProfileAccount {
   return { accountId: result.accountId, displayName: result.displayName, registeredEmail: result.registeredEmail };
 }
 const returnKey = 'rafiq-readiness-return-driver';
+const returnFocusKey = 'rafiq-readiness-return-focus';
 const destinationRecheckInterval = 10_000;
 
 function forgetReadinessReturn() {
@@ -92,7 +99,7 @@ export function AccountGate(props: GateProps) {
     {...props} userId={userId} sessionId={sessionId} />;
 }
 
-function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId, identityManagementEnabled, appleOrigin, appleLinkResult }: GateProps & {
+function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId, identityManagementEnabled, appleOrigin, appleLinkResult, monitoringFixture = false }: GateProps & {
   userId: string;
   sessionId: string;
 }) {
@@ -108,6 +115,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const [settingsAccountId, setSettingsAccountId] = useState<string>();
   const [conditions, setConditions] = useState<Conditions | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
+  const [acceptedVersion, setAcceptedVersion] = useState('');
+  const [contextDeviceId, setContextDeviceId] = useState('');
   const accepted = conditions !== null && selectedVersion === conditions.version;
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
@@ -116,6 +125,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const linkExpiryTimer = useRef<number | undefined>(undefined);
   const heading = useRef<HTMLHeadingElement>(null);
   const submit = useRef<HTMLButtonElement>(null);
+  const startSessionLink = useRef<HTMLAnchorElement>(null);
+  const restoreStartFocus = useRef(false);
   const requestScope = useRef<AbortController>(null);
   const inFlight = useRef(false);
   const scopedEntry = useRef<EntryContext>('account');
@@ -140,6 +151,12 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
 
   useEffect(() => {
     if (view === 'profile' && appleLinkResult && panel.current?.contains(document.activeElement)) return;
+    if (view === 'dashboard' && (restoreStartFocus.current || sessionStorage.getItem(returnFocusKey) === '1')) {
+      restoreStartFocus.current = false;
+      sessionStorage.removeItem(returnFocusKey);
+      startSessionLink.current?.focus();
+      return;
+    }
     if (view !== 'checking') heading.current?.focus();
   }, [view, conditions?.version, appleLinkResult]);
 
@@ -316,13 +333,23 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       return;
     }
     const method = linkId === undefined && target === 'readiness' ? 'POST' : 'GET';
+    const routeSession = target === 'session' || target === 'summary' ? sessionIdFromLocation() : null;
+    if ((target === 'session' || target === 'summary') && !routeSession) throw new Error();
     const path = linkId !== undefined ? '/account/links/' + encodeURIComponent(linkId)
-      : method === 'POST' ? '/account/readiness' : '/account/workspace';
+      : method === 'POST' ? '/account/readiness'
+        : routeSession ? '/account/session-context?' + new URLSearchParams({
+          sessionId: routeSession, destination: target,
+        })
+        : '/account/workspace';
     try {
       const requestStarted = performance.now();
       const context = await request(path, signal, method);
       if (context.destination !== target || !accountId || !context.accountId || !context.acceptedVersion) throw new Error();
       if (context.accountId !== accountId) throw new GateProblem('authentication_required');
+      if (typeof context.deviceId === 'string' && /^[0-9a-f-]{36}$/i.test(context.deviceId)) {
+        setContextDeviceId(context.deviceId);
+      }
+      setAcceptedVersion(context.acceptedVersion);
       if (linkId !== undefined) {
         if (!Number.isSafeInteger(context.expiresInMs)) throw new Error();
         const remaining = context.expiresInMs - (performance.now() - requestStarted);
@@ -418,12 +445,35 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     }
   }
 
+  async function requestAcceptedVersion(localSignal: AbortSignal) {
+    const scope = requestScope.current;
+    const owner = currentAccount.current;
+    if (!scope || !owner) throw new Error();
+    const signal = AbortSignal.any([scope.signal, localSignal]);
+    try {
+      const result = await request('/account/workspace', signal);
+      if (owner !== currentAccount.current) throw new GateProblem('authentication_required');
+      if (typeof result.acceptedVersion !== 'string' || !result.acceptedVersion) throw new Error();
+      return result.acceptedVersion;
+    } catch (error) {
+      if (!signal.aborted) showAccessProblem(error);
+      throw error;
+    }
+  }
+
   async function recheckSettings(view: View, owner: string | null, signal: AbortSignal) {
     const version = profileRequestVersion.current;
     const canRefresh = view === 'profile' && !editingProfile.current;
     const account = await request('/account', signal);
     checkSettingsAccount(account, owner);
     if (canRefresh && version === profileRequestVersion.current) applyProfile(profileAccount(account));
+  }
+
+  function leaveReadiness() {
+    window.dispatchEvent(new Event('rafiq:camera-cleanup'));
+    restoreStartFocus.current = true;
+    try { sessionStorage.setItem(returnFocusKey, '1'); } catch { /* session storage may be unavailable */ }
+    window.location.assign(privatePath('dashboard'));
   }
 
   function retry() {
@@ -433,20 +483,34 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
 
   const onPrivateAccessChange = useEffectEvent((change: Parameters<typeof notifyPrivateAccess>[0]) => {
     if (signingOut.current) return;
+    const clearCurrent = () => {
+      void (currentAccount.current
+        ? clearPrivateStoreForOwner(currentAccount.current)
+        : clearPrivateStores());
+    };
+    if (change.type === 'identityChanged' && sessionIdFromLocation() === change.sessionId) {
+      clearCurrent();
+      sessionStorage.removeItem(returnKey);
+      clearPrivateView('signIn');
+      return;
+    }
     if (change.type === 'restricted') {
       if (change.userId !== userId || view === 'signIn') return;
+      clearCurrent();
       sessionStorage.removeItem(returnKey);
       if (change.sessionId === sessionId) clearPrivateView('restricted', change.supportContact);
       else retry();
-    } else if (change.sessionId === sessionId) {
-      if (change.type === 'signedOut') {
-        forgetReadinessReturn();
-        // Preserve a local fence when the initiating tab could not write shared storage.
-        rememberPendingSignOut(sessionId, true);
-      }
-      if (view !== 'restricted' && view !== 'verification' || change.type !== 'authorityExpired') {
-        clearPrivateView('signIn');
-      }
+      return;
+    }
+    if (change.sessionId !== sessionId) return;
+    clearCurrent();
+    if (change.type === 'signedOut') {
+      forgetReadinessReturn();
+      // Preserve a local fence when the initiating tab could not write shared storage.
+      rememberPendingSignOut(sessionId, true);
+    }
+    if (view !== 'restricted' && view !== 'verification' || change.type !== 'authorityExpired') {
+      clearPrivateView('signIn');
     }
   });
 
@@ -508,7 +572,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     try {
       if (isSettingsEntry(view)) {
         await recheckSettings(view, accountId, signal);
-      } else if (view === 'dashboard' || view === 'readiness') {
+      } else if (view === 'dashboard' || view === 'readiness' || view === 'session' || view === 'summary') {
         await openDestination(view, accountId, signal);
       }
     } catch (error) {
@@ -517,7 +581,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   });
 
   useEffect(() => {
-    if (view !== 'dashboard' && view !== 'readiness' && !isSettingsEntry(view)) return;
+    if (view !== 'dashboard' && view !== 'readiness' && view !== 'session' && view !== 'summary' && !isSettingsEntry(view)) return;
     // Bound the lifetime of a visible view while Clerk and resource state can change remotely.
     const timer = window.setInterval(() => void recheckDestination(), destinationRecheckInterval);
     return () => window.clearInterval(timer);
@@ -555,6 +619,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
 
   async function exit(redirectUrl: string, preserveReturn = false) {
     if (signingOut.current) return;
+    void clearPrivateStoreForOwner(currentAccount.current ?? '');
     signingOut.current = true;
     signOutRedirect.current = redirectUrl;
     if (!preserveReturn) forgetReadinessReturn();
@@ -597,6 +662,39 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           canManageIdentity={identityManagementEnabled && user?.deleteSelfEnabled === false}
           appleOrigin={appleOrigin} appleLinkResult={appleLinkResult} />
       </SettingsLayout>
+    </div>;
+  }
+
+  if (destination === 'session' && (view === 'session' || view === 'checking' || view === 'unavailable')) {
+    const id = sessionIdFromLocation();
+    return <div ref={panel} className="driver-private">
+      {view === 'session' && id ? <LiveSession sessionId={id} accountId={currentAccount.current ?? ''}
+        boundDeviceId={contextDeviceId} fixture={monitoringFixture}
+        request={request as GateRequest} headingRef={heading}
+        onEnded={(sessionId) => window.location.assign(sessionHref('summary', sessionId))} />
+        : <>
+          <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>
+          {view === 'checking' ? <p role="status">Checking account status…</p>
+            : <>
+              <p role="alert">This session is unavailable.</p>
+              <button className="entry-action" type="button" onClick={retry}>Retry</button>
+            </>}
+        </>}
+    </div>;
+  }
+
+  if (destination === 'summary' && (view === 'summary' || view === 'checking' || view === 'unavailable')) {
+    const id = sessionIdFromLocation();
+    return <div ref={panel} className="driver-private">
+      {view === 'summary' && id ? <SessionSummary sessionId={id} request={request as GateRequest} headingRef={heading} />
+        : <>
+          <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>
+          {view === 'checking' ? <p role="status">Checking account status…</p>
+            : <>
+              <p role="alert">This summary is unavailable.</p>
+              <button className="entry-action" type="button" onClick={retry}>Retry</button>
+            </>}
+        </>}
     </div>;
   }
 
@@ -674,12 +772,17 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       </>}
       {view === 'dashboard' && <>
         <p>No sessions yet.</p>
-        <p><Link href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
+        <p><Link ref={startSessionLink} href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
       </>}
       {view === 'readiness' && <>
-        <p>Your account and controlled-use acceptance are current. Camera readiness and monitoring are currently unavailable.</p>
+        <p>Your account and controlled-use acceptance are current. Set up the camera while stationary.</p>
         <ReadinessPreferences request={requestPreferences} />
-        <p><Link href={privatePath('dashboard')} prefetch={false}>Return to Dashboard</Link></p>
+        {currentAccount.current && <SessionReadiness accountId={currentAccount.current} fixture={monitoringFixture}
+          acceptedVersion={acceptedVersion} request={request as GateRequest}
+          requestPreferences={requestPreferences} requestRecordingConsent={requestRecordingConsent}
+          requestAcceptedVersion={requestAcceptedVersion} onCancel={leaveReadiness}
+          onAdmitted={(sessionId) => window.location.assign(sessionHref('session', sessionId))} />}
+        <p><Link href={privatePath('dashboard')} prefetch={false} onClick={leaveReadiness}>Return to Dashboard</Link></p>
       </>}
       {view === 'restricted' && <RestrictedAccountMessage supportContact={supportContact} />}
       {view === 'unavailableLink' && <>

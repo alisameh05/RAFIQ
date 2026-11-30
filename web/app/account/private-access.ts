@@ -3,6 +3,7 @@ export type PrivateAccessChange =
   | { type: 'restricted'; userId: string; sessionId: string; supportContact?: string };
 
 const channelName = 'rafiq-private-access';
+const localChangeEvent = channelName + ':change';
 const signingOutPrefix = channelName + ':sign-out:';
 let receiver: BroadcastChannel | undefined;
 let listeners = 0;
@@ -45,6 +46,11 @@ export function setPendingSignOut(sessionId: string, pending: boolean) {
 }
 
 export function notifyPrivateAccess(change: PrivateAccessChange) {
+  // Identity changes re-key the gate and can drop its BroadcastChannel listener
+  // before delivery, so that one change is also delivered in this document.
+  if (change.type === 'identityChanged') {
+    window.dispatchEvent(new CustomEvent(localChangeEvent, { detail: change }));
+  }
   const channel = receiver ?? new BroadcastChannel(channelName);
   channel.postMessage(change);
   if (!receiver) channel.close();
@@ -54,7 +60,9 @@ export function listenForPrivateAccess(listener: (change: PrivateAccessChange) =
   const channel = receiver ??= new BroadcastChannel(channelName);
   listeners++;
   const receive = (event: MessageEvent<PrivateAccessChange>) => listener(event.data);
+  const receiveLocal = (event: Event) => listener((event as CustomEvent<PrivateAccessChange>).detail);
   channel.addEventListener('message', receive);
+  window.addEventListener(localChangeEvent, receiveLocal);
   function storageChanged(event: StorageEvent) {
     if (event.key?.startsWith(signingOutPrefix) && event.newValue === '1') {
       listener({ type: 'signedOut', sessionId: event.key.slice(signingOutPrefix.length) });
@@ -63,6 +71,7 @@ export function listenForPrivateAccess(listener: (change: PrivateAccessChange) =
   window.addEventListener('storage', storageChanged);
   return () => {
     window.removeEventListener('storage', storageChanged);
+    window.removeEventListener(localChangeEvent, receiveLocal);
     channel.removeEventListener('message', receive);
     if (--listeners === 0) {
       channel.close();

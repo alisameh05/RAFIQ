@@ -17,5 +17,6 @@ export async function AccountEntry({ entry, destination, linkId, appleLinkResult
   const appleOrigin = destination === 'profile' ? await socialEntryOrigin('apple') : undefined;
   return <EntryIdentity redirectOrigin={appleOrigin}><EntryShell><AccountGate apiOrigin={accountApiOrigin()} entry={entry}
     destination={destination} linkId={linkId} identityManagementEnabled={profileIdentityEnabled()}
-    appleOrigin={appleOrigin} appleLinkResult={appleLinkResult} /></EntryShell></EntryIdentity>;
+    appleOrigin={appleOrigin} appleLinkResult={appleLinkResult}
+    monitoringFixture={process.env.RAFIQ_MONITORING_FIXTURE === '1'} /></EntryShell></EntryIdentity>;
 }

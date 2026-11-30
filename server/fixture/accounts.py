@@ -22,14 +22,25 @@ from sqlalchemy.exc import SQLAlchemyError
 from fixture.account_lifecycle import (
     SUBJECT, ClerkCallback, LifecycleUnavailable, identity_lifecycle, lock_identity, valid_revision,
 )
+from fixture.analytics import analytics_status
+from fixture.disposition import reaching_disposition
 from fixture.callback import InvalidCallback
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS, RECORDING_SCHEMA_REVISION,
+    ACCOUNT_SCHEMA_REVISIONS, PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
+    RECORDING_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISION,
     engine_for, schema_ready, schema_revision,
 )
 from fixture.identity import https_origin, session_claims, verification_key
 from fixture.recording_consent import (
     RecordingCategoryUnavailable, RecordingChange, RecordingConflict, RecordingConsent, recording_consent,
+)
+from fixture.sessions import (
+    Finalization, SessionContext, SessionProblem, StartSession, admit_session, finalize_session,
+    list_sessions, owned_session, session_context, session_response,
+)
+from fixture.sync import (
+    KeyUnwrap, SyncBatch, WrappedKey, device_key, session_sync_state, store_device_key,
+    sync_items, unwrap_device_key,
 )
 
 SESSION = re.compile(r"sess_[A-Za-z0-9]{1,128}")
@@ -305,6 +316,12 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             headers={"WWW-Authenticate": "Bearer"} if error.status == 401 else None,
         )
 
+    @app.exception_handler(SessionProblem)
+    async def session_problem(request: Request, error: SessionProblem):
+        return await account_problem(request, AccountProblem(
+            error.status, error.code, error.title, field_errors=error.field_errors,
+        ))
+
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, error: RequestValidationError):
         errors = error.errors()
@@ -317,6 +334,12 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         elif request.url.path == "/api/v1/recording-consent":
             allowed_fields = set(RecordingChange.model_fields)
             title = "Check the recording consent settings"
+        elif request.url.path.startswith("/api/v1/sessions"):
+            allowed_fields = set(StartSession.model_fields) | set(Finalization.model_fields) | set(SyncBatch.model_fields)
+            title = "Check the session fields"
+        elif request.url.path.startswith("/api/v1/device-keys"):
+            allowed_fields = set(WrappedKey.model_fields) | set(KeyUnwrap.model_fields)
+            title = "Check the device key fields"
         elif profile:
             allowed_fields = {"displayName"}
             title = "Check the display name"
@@ -412,7 +435,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
     def owned_recording_consent(request: Request, authorization: str | None, change: RecordingChange | None = None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
         with account_access(engine, identity, settings,
-                            supported_revisions=(RECORDING_SCHEMA_REVISION,)) as (connection, row, conditions):
+                            supported_revisions=RECORDING_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             try:
                 return recording_consent(connection, row["id"], change)
@@ -432,6 +455,122 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
     def put_recording_consent(change: RecordingChange, request: Request,
                               authorization: Annotated[str | None, Header()] = None):
         return owned_recording_consent(request, authorization, change)
+
+    def session_reference(value: str) -> UUID:
+        try:
+            return UUID(value)
+        except ValueError:
+            raise AccountProblem(404, "resource_unavailable", "Session unavailable") from None
+
+    @app.put("/api/v1/sessions/{session_id}", operation_id="startSession")
+    def put_session(session_id: str, start: StartSession, request: Request,
+                    authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            session, created = admit_session(connection, row["id"], session_reference(session_id), start)
+        return JSONResponse(session, status_code=201 if created else 200)
+
+    @app.get("/api/v1/sessions/{session_id}", operation_id="getSession")
+    def get_session(session_id: str, request: Request,
+                    authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return session_response(owned_session(connection, row["id"], session_reference(session_id)))
+
+    @app.put("/api/v1/sessions/{session_id}/finalization", operation_id="finalizeSession")
+    def put_finalization(session_id: str, end: Finalization, request: Request,
+                         authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return finalize_session(connection, row["id"], session_reference(session_id), end)
+
+    @app.put("/api/v1/device-keys", operation_id="storeDeviceKey")
+    def put_device_key(wrapped: WrappedKey, request: Request,
+                       authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=(SYNC_SCHEMA_REVISION,)) as (connection, row, _):
+            return store_device_key(connection, row["id"], wrapped)
+
+    @app.post("/api/v1/device-keys/unwrap", operation_id="unwrapDeviceKey")
+    def post_device_key_unwrap(request: Request, unwrap: KeyUnwrap,
+                               authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=(SYNC_SCHEMA_REVISION,)) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return unwrap_device_key(connection, row["id"], unwrap)
+
+    @app.get("/api/v1/device-keys/{key_id}", operation_id="getDeviceKey")
+    def get_device_key(key_id: str, request: Request,
+                       authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        try:
+            reference = UUID(key_id)
+        except ValueError:
+            raise AccountProblem(404, "resource_unavailable", "Device key unavailable") from None
+        with account_access(engine, identity, settings,
+                            supported_revisions=(SYNC_SCHEMA_REVISION,)) as (connection, row, _):
+            return device_key(connection, row["id"], reference)
+
+    @app.put("/api/v1/sessions/{session_id}/sync", operation_id="syncSessionItems")
+    def put_session_sync(session_id: str, batch: SyncBatch, request: Request,
+                         authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=(SYNC_SCHEMA_REVISION,)) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return sync_items(connection, row["id"], session_reference(session_id), batch)
+
+    @app.get("/api/v1/sessions/{session_id}/sync", operation_id="getSessionSyncState")
+    def get_session_sync(session_id: str, request: Request,
+                         authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=(SYNC_SCHEMA_REVISION,)) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return session_sync_state(connection, row["id"], session_reference(session_id))
+
+    @app.get("/api/v1/sessions/{session_id}/analytics", operation_id="getSessionAnalytics")
+    def get_session_analytics(session_id: str, request: Request,
+                              authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=(SYNC_SCHEMA_REVISION,)) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return analytics_status(connection, row["id"], session_reference(session_id))
+
+    @app.get("/api/v1/qualification/reaching", operation_id="getReachingDisposition")
+    def get_reaching_disposition(request: Request, authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=(SYNC_SCHEMA_REVISION,)) as (_, row, conditions):
+            require_account_conditions(row, conditions)
+            return reaching_disposition()
+
+    @app.get("/api/v1/sessions", operation_id="listSessions")
+    def list_owned_sessions(request: Request, authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return {"items": list_sessions(connection, row["id"]), "nextCursor": None}
+
+    @app.get("/api/v1/account/session-context", operation_id="getSessionContext", response_model=SessionContext)
+    def get_session_context(request: Request, authorization: Annotated[str | None, Header()] = None,
+                            *, sessionId: str, destination: Literal["session", "summary"]):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
+            accepted = require_account_conditions(row, conditions)
+            return session_context(connection, row["id"], accepted.version,
+                                   session_reference(sessionId), destination)
 
     @app.get("/api/v1/account/controlled-use", operation_id="getControlledUse", response_model=Conditions)
     def get_conditions(request: Request, authorization: Annotated[str | None, Header()] = None):

@@ -1,0 +1,122 @@
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from test_accounts import ACCOUNT, accounts, published_conditions
+
+SESSIONS = "/api/v1/sessions"
+VERSIONS = {"catalog": "fixture-catalog-1", "model": "fixture-model-1", "policy": "fixture-policy-1"}
+
+
+def start_body(*, decision="declined", consent="consent-0", device=None, **overrides):
+    body = {
+        "deviceId": str(device or uuid4()),
+        "startedAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "versions": VERSIONS,
+        "readiness": {
+            "cameraReady": True, "assetsReady": True, "stationary": True,
+            "recordingDecision": decision, "operatingMode": "stationary", "supervisorDelegated": False,
+        },
+        "consentRevision": consent,
+        "monitoringTabId": str(uuid4()),
+    }
+    body.update(overrides)
+    return body
+
+
+def admitted_driver(client, session, *, decision="declined"):
+    _, headers = session()
+    result = client.put(ACCOUNT + "/controlled-use", headers=headers,
+                        json={"version": "controlled-use-1", "accepted": True})
+    assert result.status_code == 200
+    return headers, result.json()["accountId"]
+
+
+def test_admission_is_idempotent_and_owner_scoped(accounts, published_conditions):
+    client, session, _ = accounts
+    headers_a, owner_a = admitted_driver(client, session)
+    headers_b, _ = admitted_driver(client, session)
+    session_id, body = str(uuid4()), start_body()
+    first = client.put(SESSIONS + "/" + session_id, headers=headers_a, json=body)
+    replay = client.put(SESSIONS + "/" + session_id, headers=headers_a, json=body)
+    assert first.status_code == 201 and replay.status_code == 200
+    assert replay.json() == first.json()
+    assert first.headers["cache-control"] == "private, no-store"
+    assert first.json()["state"] == "active" and first.json()["analyticsState"] == "pending"
+
+    assert client.get(SESSIONS + "/" + session_id, headers=headers_b).status_code == 404
+    listed = client.get(SESSIONS, headers=headers_b).json()
+    assert listed["items"] == [] and listed["nextCursor"] is None
+    assert [item["sessionId"] for item in client.get(SESSIONS, headers=headers_a).json()["items"]] == [session_id]
+
+    changed = client.put(SESSIONS + "/" + session_id, headers=headers_a,
+                         json={**body, "deviceId": str(uuid4())})
+    assert changed.status_code == 409 and changed.json()["code"] == "session_conflict"
+    context = client.get(ACCOUNT + "/session-context?sessionId=" + session_id + "&destination=session",
+                         headers=headers_a)
+    assert context.json() == {"destination": "session", "accountId": owner_a,
+                              "acceptedVersion": "controlled-use-1", "sessionId": session_id, "deviceId": body["deviceId"], "state": "active"}
+    assert client.get(ACCOUNT + "/session-context?sessionId=" + session_id + "&destination=summary",
+                      headers=headers_b).status_code == 404
+
+
+def test_normal_end_replays_safely_and_rejects_unverified_records(accounts, published_conditions):
+    from test_sync import registration, sync_item
+
+    client, session, _ = accounts
+    headers, _ = admitted_driver(client, session)
+    device = uuid4()
+    key = registration(device)
+    assert client.put("/api/v1/device-keys", headers=headers, json=key).status_code == 200
+    session_id = str(uuid4())
+    assert client.put(SESSIONS + "/" + session_id, headers=headers,
+                      json=start_body(device=device)).status_code == 201
+    item_id = uuid4()
+    synced = client.put(SESSIONS + "/" + session_id + "/sync", headers=headers,
+                        json={"keyId": key["keyId"], "items": [sync_item(item_id)]})
+    assert synced.status_code == 200
+
+    missing = client.put(SESSIONS + "/" + session_id + "/finalization", headers=headers,
+                         json={"kind": "normal", "endedAt": datetime.now(timezone.utc).isoformat(),
+                               "elapsedMs": 1200, "requiredItemIds": [str(uuid4())]})
+    assert missing.status_code == 409 and missing.json()["code"] == "sync_incomplete"
+
+    end = {"kind": "normal", "endedAt": datetime.now(timezone.utc).isoformat(),
+           "elapsedMs": 1200, "requiredItemIds": [str(item_id)]}
+    first = client.put(SESSIONS + "/" + session_id + "/finalization", headers=headers, json=end)
+    replay = client.put(SESSIONS + "/" + session_id + "/finalization", headers=headers, json=end)
+    assert first.status_code == replay.status_code == 200
+    assert replay.json() == first.json()
+    assert first.json()["state"] == "ended" and first.json()["endedAt"] is not None
+    changed = client.put(SESSIONS + "/" + session_id + "/finalization", headers=headers,
+                         json={**end, "elapsedMs": 1201})
+    assert changed.status_code == 409 and changed.json()["code"] == "session_conflict"
+    reopened = client.put(SESSIONS + "/" + session_id, headers=headers, json=start_body())
+    assert reopened.status_code == 409 and reopened.json()["code"] == "session_ended"
+
+
+def test_finalization_manifest_must_be_non_empty_and_unique(accounts, published_conditions):
+    client, session, _ = accounts
+    headers, _ = admitted_driver(client, session)
+    session_id = str(uuid4())
+    assert client.put(SESSIONS + "/" + session_id, headers=headers,
+                      json=start_body()).status_code == 201
+    base = {"kind": "normal", "endedAt": datetime.now(timezone.utc).isoformat(), "elapsedMs": 1200}
+    empty = client.put(SESSIONS + "/" + session_id + "/finalization", headers=headers,
+                       json={**base, "requiredItemIds": []})
+    repeated = uuid4()
+    duplicate = client.put(SESSIONS + "/" + session_id + "/finalization", headers=headers,
+                           json={**base, "requiredItemIds": [str(repeated), str(repeated)]})
+    assert empty.status_code == duplicate.status_code == 422
+
+
+def test_admission_checks_stationary_readiness_and_current_consent(accounts, published_conditions):
+    client, session, _ = accounts
+    headers, _ = admitted_driver(client, session)
+    unready = client.put(SESSIONS + "/" + str(uuid4()), headers=headers,
+                         json=start_body(readiness={**start_body()["readiness"], "stationary": False}))
+    assert unready.status_code == 422
+    assert any(error["pointer"] == "/readiness/stationary" for error in unready.json()["errors"])
+
+    stale = client.put(SESSIONS + "/" + str(uuid4()), headers=headers,
+                       json=start_body(decision="granted", consent="consent-99"))
+    assert stale.status_code == 409 and stale.json()["code"] == "recording_consent_changed"

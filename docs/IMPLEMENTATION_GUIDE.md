@@ -102,7 +102,7 @@ For isolated HTTPS validation, follow the [zero-cost Phase 0 hosting runbook](PH
 
 ### Phase 2 — Camera, local warnings and durable session lifecycle
 
-**Days 2–11 · Browser vision with driver records and analytics.** Deliver the first controlled session and a reviewable summary by Day 6. Finish offline recovery and behavior qualification in parallel. Modules M02/M03/M06. Requirements FR-04–FR-08, FR-11, FR-18, NFR-01–NFR-06, SM-01–SM-05 and J1–J3. Pen D01–D06 and D20. [Vision reuse](VISION-REUSE.md) · [TRD session and offline contracts](TRD.md#2-session-recording-and-offline-contracts) · [API local runtime and sync](API.md#local-monitoring-and-durable-sync)
+**Days 2–11 · Browser vision with driver records and analytics.** Deliver the first controlled session and a reviewable summary by Day 6. Finish offline recovery and behavior qualification in parallel. Modules M02/M03/M06. Requirements FR-04–FR-08, FR-11, FR-18, NFR-01–NFR-06, SM-01–SM-05 and J1–J3. Pen D01–D06 and D20. [Phase 2 specification](PHASE_2_SPEC.md) · [Vision reuse](VISION-REUSE.md) · [TRD session and offline contracts](TRD.md#2-session-recording-and-offline-contracts) · [API local runtime and sync](API.md#local-monitoring-and-durable-sync)
 
 | Slice | Blocked by | End-to-end behavior and evidence |
 | --- | --- | --- |

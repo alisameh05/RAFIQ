@@ -1,0 +1,1 @@
+RAFIQ synthetic cue catalog fixture. This is not a vision model.
