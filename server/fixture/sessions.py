@@ -26,7 +26,7 @@ class SessionProblem(Exception):
 
 
 class Versions(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     catalog: Label
     model: Label
@@ -34,7 +34,7 @@ class Versions(BaseModel):
 
 
 class Readiness(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     cameraReady: StrictBool
     assetsReady: StrictBool
@@ -45,7 +45,7 @@ class Readiness(BaseModel):
 
 
 class StartSession(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     deviceId: UUID
     startedAt: datetime
@@ -63,7 +63,7 @@ class StartSession(BaseModel):
 
 
 class Finalization(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     kind: Literal["normal", "interrupted"]
     endedAt: datetime | None = None

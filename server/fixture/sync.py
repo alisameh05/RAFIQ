@@ -21,7 +21,7 @@ FIXTURE_WRAP_KEY = b"rafiq-fixture-wrap-key-000000001"
 
 
 class WrappedKey(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     keyId: UUID
     deviceId: UUID
@@ -38,7 +38,7 @@ class WrappedKey(BaseModel):
 
 
 class KeyUnwrap(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     keyId: UUID
     deviceId: UUID
@@ -55,7 +55,7 @@ class KeyUnwrap(BaseModel):
 
 
 class SyncItem(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     itemId: UUID
     kind: ItemKind
@@ -73,7 +73,7 @@ class SyncItem(BaseModel):
 
 
 class SyncBatch(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     keyId: UUID
     items: list[SyncItem] = Field(max_length=100)

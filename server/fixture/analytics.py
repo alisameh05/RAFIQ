@@ -15,7 +15,7 @@ Detail = Annotated[str, Field(min_length=1, max_length=200)]
 
 
 class AnalyticsValidation(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     independentRerun: StrictBool
     matchingCounts: StrictBool
@@ -26,7 +26,7 @@ class AnalyticsValidation(BaseModel):
 
 
 class AnalyticsProvenance(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     inputRevision: Detail
     methodVersion: Detail
@@ -37,7 +37,7 @@ class AnalyticsProvenance(BaseModel):
 
 
 class AnalyticsMetric(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     code: Detail
     value: Annotated[StrictFloat, Field(ge=0)]
@@ -46,7 +46,7 @@ class AnalyticsMetric(BaseModel):
 
 
 class ValidatedAnalytics(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     sessionId: UUID
     versions: Versions
@@ -57,7 +57,7 @@ class ValidatedAnalytics(BaseModel):
 
 
 class AnalyticsStatus(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     state: Literal["pending", "ready", "unavailable"]
     reason: Detail | None = None

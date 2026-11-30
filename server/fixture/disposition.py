@@ -14,7 +14,7 @@ Detail = Annotated[str, Field(min_length=1, max_length=240)]
 
 
 class DispositionGate(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     id: GateId
     label: Detail
@@ -25,7 +25,7 @@ class DispositionGate(BaseModel):
 
 
 class ReachingDisposition(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
     state: GateStatus
     enabled: StrictBool
