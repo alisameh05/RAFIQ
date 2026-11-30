@@ -40,6 +40,7 @@ export default defineConfig({
         ? createPublicKey(process.env.RAFIQ_LOCAL_CLERK_KEY).export({ type: 'spki', format: 'pem' }).toString()
         : '',
       RAFIQ_ACCOUNT_API_ORIGIN: 'https://accounts.example.test',
+      RAFIQ_MONITORING_FIXTURE: localLanding ? '1' : '',
       RAFIQ_CLERK_PROFILE_ENABLED: 'true',
       RAFIQ_SUPPORT_CONTACT: 'support@example.net',
       NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: (developmentClerk ? 'pk_test_' : 'pk_live_')

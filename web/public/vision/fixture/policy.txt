@@ -1,0 +1,1 @@
+RAFIQ synthetic warning-policy fixture. This is not a calibrated policy.

@@ -1,0 +1,313 @@
+"""MON-05 fixture record encryption, key custody, sync receipts and owner-scoped state."""
+
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+from uuid import UUID
+
+from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import IntegrityError
+
+from fixture.sessions import Label, SessionProblem, Versions, owned_session
+
+Token = Annotated[str, Field(min_length=32, max_length=8192)]
+ItemKind = Literal["observationInterval", "measurement", "detection"]
+# Fixture-only symmetric wrap key shared with the browser seam. This is not a
+# production custody design and never appears in private record payloads.
+FIXTURE_WRAP_KEY = b"rafiq-fixture-wrap-key-000000001"
+
+
+class WrappedKey(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    keyId: UUID
+    deviceId: UUID
+    keyVersion: Label
+    algorithm: Literal["aes-kw-fixture"]
+    wrappedKey: Token
+
+    @field_validator("wrappedKey")
+    @classmethod
+    def require_base64url(cls, value: str) -> str:
+        if any(character not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for character in value):
+            raise ValueError("wrappedKey must be base64url")
+        return value
+
+
+class KeyUnwrap(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    keyId: UUID
+    deviceId: UUID
+    keyVersion: Label
+    algorithm: Literal["aes-kw-fixture"]
+    wrappedKey: Token
+
+    @field_validator("wrappedKey")
+    @classmethod
+    def require_base64url(cls, value: str) -> str:
+        if any(character not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for character in value):
+            raise ValueError("wrappedKey must be base64url")
+        return value
+
+
+class SyncItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    itemId: UUID
+    kind: ItemKind
+    schemaVersion: Literal["local-item-1"]
+    versions: Versions
+    payload: Token
+    endMs: Annotated[int, Field(ge=0)] | None = None
+
+    @field_validator("payload")
+    @classmethod
+    def require_base64url(cls, value: str) -> str:
+        if any(character not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for character in value):
+            raise ValueError("payload must be base64url")
+        return value
+
+
+class SyncBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    keyId: UUID
+    items: list[SyncItem] = Field(max_length=100)
+
+
+def decode_token(value: str) -> bytes:
+    return urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def encode_token(value: bytes) -> str:
+    return urlsafe_b64encode(value).decode().rstrip("=")
+
+
+def wrapped_key_response(row) -> dict:
+    return {
+        "keyId": str(row["id"]),
+        "deviceId": str(row["device_id"]),
+        "keyVersion": row["key_version"],
+        "algorithm": row["algorithm"],
+        "wrappedKey": row["wrapped_key"],
+    }
+
+
+def receipt_response(row) -> dict:
+    return {
+        "itemId": str(row["item_id"]),
+        "status": row["status"],
+        "detail": row["detail"],
+        "durableAt": row["durable_at"].isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+    }
+
+
+def conflict_response(item_id: UUID, detail: str) -> dict:
+    return {
+        "itemId": str(item_id), "status": "conflict", "detail": detail,
+        "durableAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+    }
+
+
+def prior_item(connection: Connection, item_id: UUID):
+    return connection.execute(text("""
+        SELECT i.session_id, i.driver_id, i.status, i.item_id, i.durable_at, i.detail,
+               i.payload, i.kind, i.schema_version, i.versions, i.end_ms
+        FROM rafiq_fixture.sync_receipts r
+        JOIN rafiq_fixture.session_items i USING (item_id, session_id, driver_id)
+        WHERE i.item_id = :id
+    """), {"id": item_id}).mappings().one_or_none()
+
+
+def classify_prior_item(row, item: SyncItem, owner: UUID, session_id: UUID) -> dict:
+    if row["session_id"] != session_id or row["driver_id"] != owner:
+        return dict(row), "conflict", "A record ID belongs to another owner or session"
+    metadata_differs = (
+        row["payload"] != item.payload
+        or row["kind"] != item.kind
+        or row["schema_version"] != item.schemaVersion
+        or dict(row["versions"]) != item.versions.model_dump()
+        or row["end_ms"] != item.endMs
+    )
+    if metadata_differs:
+        return dict(row), "conflict", "A different record was already committed for this ID"
+    return dict(row), "duplicate", None
+
+
+def prior_receipt_response(row, item: SyncItem, owner: UUID, session_id: UUID) -> dict:
+    row, status, detail = classify_prior_item(row, item, owner, session_id)
+    return {
+        "itemId": str(item.itemId), "status": status, "detail": detail,
+        "durableAt": row["durable_at"].isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+    }
+
+
+def store_device_key(connection: Connection, owner: UUID, wrapped: WrappedKey) -> dict:
+    existing = connection.execute(text("""
+        SELECT id, device_id, key_version, algorithm, wrapped_key FROM rafiq_fixture.device_keys
+        WHERE driver_id = :owner AND device_id = :device
+    """), {"owner": owner, "device": wrapped.deviceId}).mappings().one_or_none()
+    if existing:
+        if (existing["id"] != wrapped.keyId or existing["key_version"] != wrapped.keyVersion
+                or existing["device_id"] != wrapped.deviceId
+                or existing["algorithm"] != wrapped.algorithm
+                or existing["wrapped_key"] != wrapped.wrappedKey):
+            raise SessionProblem(409, "device_key_conflict", "A different key is already bound to this device")
+        return wrapped_key_response(existing)
+    try:
+        with connection.begin_nested():
+            inserted = connection.execute(text("""
+                INSERT INTO rafiq_fixture.device_keys (id, driver_id, device_id, key_version, algorithm, wrapped_key)
+                VALUES (:id, :owner, :device, :version, :algorithm, :wrapped)
+                ON CONFLICT (id) DO NOTHING
+                RETURNING id, device_id, key_version, algorithm, wrapped_key
+            """), {
+                "id": wrapped.keyId, "owner": owner, "device": wrapped.deviceId,
+                "version": wrapped.keyVersion, "algorithm": wrapped.algorithm, "wrapped": wrapped.wrappedKey,
+            }).mappings().one_or_none()
+    except IntegrityError:
+        inserted = None
+    if inserted:
+        return wrapped_key_response(inserted)
+    current = connection.execute(text("""
+        SELECT id, device_id, key_version, algorithm, wrapped_key FROM rafiq_fixture.device_keys
+        WHERE driver_id = :owner AND device_id = :device
+    """), {"owner": owner, "device": wrapped.deviceId}).mappings().one_or_none()
+    if current:
+        if (current["id"] != wrapped.keyId or current["key_version"] != wrapped.keyVersion
+                or current["algorithm"] != wrapped.algorithm
+                or current["wrapped_key"] != wrapped.wrappedKey):
+            raise SessionProblem(409, "device_key_conflict", "A different key is already bound to this device")
+        return wrapped_key_response(current)
+    reused = connection.execute(text("""
+        SELECT id, device_id, key_version, algorithm, wrapped_key FROM rafiq_fixture.device_keys
+        WHERE id = :id AND driver_id = :owner
+    """), {"id": wrapped.keyId}).mappings().one_or_none()
+    if reused:
+        raise SessionProblem(409, "device_key_conflict", "The key ID was reused with different inputs")
+    raise SessionProblem(409, "device_key_conflict", "The key is already bound elsewhere")
+
+
+def device_key(connection: Connection, owner: UUID, key_id: UUID) -> dict:
+    row = connection.execute(text("""
+        SELECT id, device_id, key_version, algorithm, wrapped_key FROM rafiq_fixture.device_keys
+        WHERE id = :id AND driver_id = :owner
+    """), {"id": key_id, "owner": owner}).mappings().one_or_none()
+    if row is None:
+        raise SessionProblem(404, "resource_unavailable", "Device key unavailable")
+    return wrapped_key_response(row)
+
+
+def unwrap_device_key(connection: Connection, owner: UUID, request: KeyUnwrap) -> dict:
+    row = connection.execute(text("""
+        SELECT id, device_id, key_version, algorithm, wrapped_key FROM rafiq_fixture.device_keys
+        WHERE id = :id AND driver_id = :owner
+    """), {"id": request.keyId, "owner": owner}).mappings().one_or_none()
+    if row is None:
+        raise SessionProblem(404, "resource_unavailable", "Device key unavailable")
+    if (row["device_id"] != request.deviceId or row["key_version"] != request.keyVersion
+            or row["algorithm"] != request.algorithm or row["wrapped_key"] != request.wrappedKey):
+        raise SessionProblem(409, "device_key_conflict", "The key binding does not match this driver")
+    try:
+        raw = aes_key_unwrap(FIXTURE_WRAP_KEY, decode_token(request.wrappedKey))
+    except (InvalidUnwrap, ValueError):
+        raise SessionProblem(409, "device_key_unavailable", "The wrapped key could not be recovered") from None
+    return {
+        "keyId": str(row["id"]), "deviceId": str(row["device_id"]),
+        "keyVersion": row["key_version"], "algorithm": row["algorithm"],
+        "dataKey": encode_token(raw),
+    }
+
+
+def sync_items(connection: Connection, owner: UUID, session_id: UUID, batch: SyncBatch) -> dict:
+    session = owned_session(connection, owner, session_id)
+    if session["state"] == "ended":
+        raise SessionProblem(409, "session_ended", "This session has ended")
+    key = connection.execute(text("""
+        SELECT device_id FROM rafiq_fixture.device_keys WHERE id = :id AND driver_id = :owner
+    """), {"id": batch.keyId, "owner": owner}).scalar_one_or_none()
+    device = connection.execute(text("""
+        SELECT device_id FROM rafiq_fixture.sessions WHERE id = :id AND driver_id = :owner
+    """), {"id": session_id, "owner": owner}).scalar_one()
+    if key is None or key != device:
+        raise SessionProblem(409, "device_key_mismatch", "The key is not bound to this session device")
+
+    receipts: list[dict] = []
+    for item in batch.items:
+        prior = prior_item(connection, item.itemId)
+        if prior:
+            receipts.append(prior_receipt_response(prior, item, owner, session_id))
+            continue
+
+        compatible = dict(session["versions"]) == item.versions.model_dump()
+        status = "committed" if compatible else "invalid"
+        detail = None if compatible else "Versions are incompatible with this session"
+        try:
+            with connection.begin_nested():
+                connection.execute(text("""
+                    INSERT INTO rafiq_fixture.session_items (
+                        item_id, session_id, driver_id, kind, schema_version, versions, payload, end_ms
+                    ) VALUES (
+                        :id, :session, :owner, :kind, :schema, CAST(:versions AS jsonb), :payload, :end_ms
+                    )
+                """), {
+                    "id": item.itemId, "session": session_id, "owner": owner, "kind": item.kind,
+                    "schema": item.schemaVersion, "versions": item.versions.model_dump_json(),
+                    "payload": item.payload, "end_ms": item.endMs,
+                })
+                durable = connection.execute(text("""
+                    INSERT INTO rafiq_fixture.sync_receipts (item_id, session_id, driver_id, status, detail)
+                    VALUES (:id, :session, :owner, :status, :detail)
+                    RETURNING item_id, status, detail, durable_at
+                """), {
+                    "id": item.itemId, "session": session_id, "owner": owner,
+                    "status": status, "detail": detail,
+                }).mappings().one()
+        except IntegrityError:
+            raced = prior_item(connection, item.itemId)
+            receipts.append(
+                prior_receipt_response(raced, item, owner, session_id) if raced else
+                conflict_response(item.itemId, "A record ID belongs to another owner or session")
+            )
+            continue
+        receipts.append(receipt_response(durable))
+    return {"sessionId": str(session_id), "receipts": receipts}
+
+
+def session_sync_state(connection: Connection, owner: UUID, session_id: UUID) -> dict:
+    owned_session(connection, owner, session_id)
+    rows = connection.execute(text("""
+        SELECT r.item_id, r.status, r.detail, r.durable_at
+        FROM rafiq_fixture.sync_receipts r
+        WHERE r.session_id = :id AND r.driver_id = :owner
+        ORDER BY r.durable_at, r.item_id
+    """), {"id": session_id, "owner": owner}).mappings().all()
+    return {
+        "sessionId": str(session_id),
+        "receipts": [receipt_response(row) for row in rows],
+        "durableItemIds": [str(row["item_id"]) for row in rows if row["status"] == "committed"],
+    }
+
+
+def required_items_committed(connection: Connection, owner: UUID, session_id: UUID,
+                              required: list[UUID]) -> tuple[bool, int | None]:
+    if not required:
+        return False, None
+    names = ", ".join(":" + f"id{index}" for index in range(len(required)))
+    parameters = {"owner": owner, "session": session_id}
+    parameters.update({f"id{index}": value for index, value in enumerate(required)})
+    rows = connection.execute(text(f"""
+        SELECT i.item_id, i.kind, i.end_ms, r.status
+        FROM rafiq_fixture.session_items i
+        JOIN rafiq_fixture.sync_receipts r ON r.item_id = i.item_id AND r.session_id = i.session_id
+        WHERE i.session_id = :session AND i.driver_id = :owner AND i.item_id IN ({names})
+    """), parameters).mappings().all()
+    committed = {row["item_id"] for row in rows if row["status"] == "committed"}
+    if committed != set(required):
+        return False, None
+    ends = [row["end_ms"] for row in rows if row["kind"] == "observationInterval" and row["end_ms"] is not None]
+    return True, max(ends) if ends else None

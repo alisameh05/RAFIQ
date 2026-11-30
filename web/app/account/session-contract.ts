@@ -1,0 +1,145 @@
+import { privatePath } from '../account-entry/return';
+
+export type GateRequest = (
+  path: string, signal: AbortSignal, method?: string, body?: object,
+) => Promise<Record<string, unknown>>;
+
+export type Versions = { catalog: string; model: string; policy: string };
+export type RecordingDecision = 'granted' | 'declined';
+
+export type StartSessionPayload = {
+  deviceId: string;
+  startedAt: string;
+  versions: Versions;
+  readiness: {
+    cameraReady: boolean;
+    assetsReady: boolean;
+    stationary: boolean;
+    recordingDecision: RecordingDecision;
+    operatingMode: 'stationary';
+    supervisorDelegated: false;
+  };
+  consentRevision: string;
+  monitoringTabId: string;
+};
+
+export type FinalizationPayload = {
+  kind: 'normal';
+  endedAt: string;
+  elapsedMs: number;
+  requiredItemIds: string[];
+};
+
+export type SessionRecord = {
+  sessionId: string;
+  startedAt: string;
+  endedAt: string | null;
+  state: 'active' | 'syncing' | 'ended';
+  analyticsState: 'pending' | 'ready' | 'unavailable';
+  lastDurableObservationMs: number | null;
+  versions: Versions;
+};
+
+export type SyncReceipt = {
+  itemId: string;
+  status: 'committed' | 'duplicate' | 'retryable' | 'invalid' | 'conflict' | 'permanentlyIneligible';
+  detail: string | null;
+  durableAt: string;
+};
+
+export type SyncState = {
+  sessionId: string;
+  receipts: SyncReceipt[];
+  durableItemIds: string[];
+};
+
+function isVersion(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 64;
+}
+
+function isVersions(value: unknown): value is Versions {
+  if (!value || typeof value !== 'object') return false;
+  const versions = value as Record<string, unknown>;
+  return Object.keys(versions).length === 3 && isVersion(versions.catalog)
+    && isVersion(versions.model) && isVersion(versions.policy);
+}
+
+export function parseSession(value: unknown): SessionRecord {
+  if (!value || typeof value !== 'object') throw new Error('Invalid session');
+  const session = value as Record<string, unknown>;
+  const { sessionId, startedAt, endedAt, state, analyticsState, lastDurableObservationMs, versions } = session;
+  if (Object.keys(session).length !== 7 || !isVersion(sessionId) || !isVersion(startedAt)
+      || (endedAt !== null && !isVersion(endedAt))
+      || !['active', 'syncing', 'ended'].includes(state as string)
+      || !['pending', 'ready', 'unavailable'].includes(analyticsState as string)
+      || (lastDurableObservationMs !== null &&
+          !(typeof lastDurableObservationMs === 'number' && Number.isSafeInteger(lastDurableObservationMs)
+            && lastDurableObservationMs >= 0))
+      || !isVersions(versions)) throw new Error('Invalid session');
+  return {
+    sessionId, startedAt,
+    endedAt: endedAt as string | null,
+    state: state as SessionRecord['state'],
+    analyticsState: analyticsState as SessionRecord['analyticsState'],
+    lastDurableObservationMs: lastDurableObservationMs as number | null,
+    versions: versions as Versions,
+  };
+}
+
+export function parseSyncState(value: unknown): SyncState {
+  if (!value || typeof value !== 'object') throw new Error('Invalid sync state');
+  const state = value as Record<string, unknown>;
+  const statuses = ['committed', 'duplicate', 'retryable', 'invalid', 'conflict', 'permanentlyIneligible'];
+  if (!isVersion(state.sessionId) || !Array.isArray(state.receipts) || !Array.isArray(state.durableItemIds)
+      || !state.receipts.every((receipt) => receipt && typeof receipt === 'object'
+        && isVersion((receipt as Record<string, unknown>).itemId)
+        && statuses.includes((receipt as Record<string, unknown>).status as string)
+        && ((receipt as Record<string, unknown>).detail === null
+          || typeof (receipt as Record<string, unknown>).detail === 'string')
+        && isVersion((receipt as Record<string, unknown>).durableAt))
+      || !state.durableItemIds.every(isVersion)) throw new Error('Invalid sync state');
+  return state as unknown as SyncState;
+}
+
+function storedId(key: string, value: () => string) {
+  try {
+    const existing = sessionStorage.getItem(key);
+    if (existing) return existing;
+    const created = value();
+    sessionStorage.setItem(key, created);
+    return created;
+  } catch {
+    return value();
+  }
+}
+
+/** Synthetic slice: the device and tab IDs are stable inside one browser tab only. */
+export function stableDeviceId(cameraDeviceId: string | null) {
+  return storedId('rafiq-session-device-' + (cameraDeviceId ?? 'automatic'), () => crypto.randomUUID());
+}
+
+export function monitoringTabId() {
+  return storedId('rafiq-monitoring-tab', () => crypto.randomUUID());
+}
+
+/** The admission payload stores the exact device binding for this session. */
+export function sessionDeviceId(sessionId: string) {
+  try {
+    const bound = sessionStorage.getItem('rafiq-session-device-' + sessionId);
+    if (bound) return bound;
+    const camera = sessionStorage.getItem('rafiq-session-camera-' + sessionId);
+    return stableDeviceId(camera || null);
+  } catch {
+    return stableDeviceId(null);
+  }
+}
+
+export function sessionHref(destination: 'session' | 'summary', sessionId: string) {
+  return privatePath(destination) + '?session=' + encodeURIComponent(sessionId);
+}
+
+export function sessionIdFromLocation() {
+  const value = new URL(window.location.href).searchParams.get('session');
+  return value && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+    ? value : null;
+}

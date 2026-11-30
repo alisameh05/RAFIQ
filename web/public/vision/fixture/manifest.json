@@ -1,0 +1,26 @@
+{
+  "fixture": true,
+  "label": "Synthetic fixture only. No vision model is initialized and no observation is produced.",
+  "versions": {
+    "catalog": "synthetic-catalog-1",
+    "model": "synthetic-model-1",
+    "policy": "synthetic-policy-1"
+  },
+  "assets": [
+    {
+      "role": "catalog",
+      "path": "/vision/fixture/catalog.txt",
+      "sha256": "c30038ce2dcbaa130d156dac9be6186f706f78308a7d791eb993ae23bedc1edb"
+    },
+    {
+      "role": "model",
+      "path": "/vision/fixture/model.txt",
+      "sha256": "09ee7e6a3bd252f5a598ae882408219089372513fcd440e16c4b7cc17ee0db49"
+    },
+    {
+      "role": "policy",
+      "path": "/vision/fixture/policy.txt",
+      "sha256": "f61846341bb69d220730fa7df4fd6f523e07a7ebf06e0fb7fcedd11aae69cc6f"
+    }
+  ]
+}
