@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import json
 import re
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -14,6 +15,10 @@ from fixture.recording_consent import admits_recording_revision, revision_token
 
 Token = Annotated[str, Field(min_length=1, max_length=64)]
 Label = Annotated[str, Field(min_length=1, max_length=64)]
+# JSON request bodies carry UUID and timestamp values as strings. Keep the rest
+# of each model strict while allowing the documented wire representation.
+Uuid = Annotated[UUID, Field(strict=False)]
+Moment = Annotated[datetime, Field(strict=False)]
 REVISION = re.compile(r"consent-(0|[1-9][0-9]{0,18})")
 
 
@@ -47,12 +52,12 @@ class Readiness(BaseModel):
 class StartSession(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    deviceId: UUID
-    startedAt: datetime
+    deviceId: Uuid
+    startedAt: Moment
     versions: Versions
     readiness: Readiness
     consentRevision: Token
-    monitoringTabId: UUID
+    monitoringTabId: Uuid
 
     @field_validator("startedAt")
     @classmethod
@@ -66,9 +71,9 @@ class Finalization(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     kind: Literal["normal", "interrupted"]
-    endedAt: datetime | None = None
+    endedAt: Moment | None = None
     elapsedMs: Annotated[int, Field(ge=0)] | None = None
-    requiredItemIds: list[UUID] = Field(min_length=1, max_length=200)
+    requiredItemIds: list[Uuid] = Field(min_length=1, max_length=200)
 
     @field_validator("requiredItemIds")
     @classmethod
@@ -134,6 +139,7 @@ def session_response(row) -> dict:
         "analyticsState": row["analytics_state"],
         "lastDurableObservationMs": row["last_durable_observation_ms"],
         "versions": dict(row["versions"]),
+        "finalizationKind": row["finalization_kind"],
     }
 
 
@@ -158,7 +164,7 @@ def validate_readiness(connection: Connection, owner: UUID, start: StartSession)
 def owned_session(connection: Connection, owner: UUID, session_id: UUID):
     row = connection.execute(text("""
         SELECT id, driver_id, device_id, started_at, ended_at, state, analytics_state,
-               last_durable_observation_ms, versions, admission_fingerprint
+               last_durable_observation_ms, versions, admission_fingerprint, finalization_kind
         FROM rafiq_fixture.sessions WHERE id = :id AND driver_id = :owner
     """), {"id": session_id, "owner": owner}).mappings().one_or_none()
     if row is None:
@@ -178,7 +184,7 @@ def admit_session(connection: Connection, owner: UUID, session_id: UUID, start: 
             :consent_revision, :monitoring_tab_id, :fingerprint
         ) ON CONFLICT (id) DO NOTHING
         RETURNING id, driver_id, started_at, ended_at, state, analytics_state,
-                  last_durable_observation_ms, versions, admission_fingerprint
+                  last_durable_observation_ms, versions, admission_fingerprint, finalization_kind
     """), {
         "id": session_id, "owner": owner, "device_id": start.deviceId,
         "started_at": start.startedAt, "versions": start.versions.model_dump_json(),
@@ -189,10 +195,10 @@ def admit_session(connection: Connection, owner: UUID, session_id: UUID, start: 
         return session_response(inserted), True
 
     existing = owned_session(connection, owner, session_id)
-    if existing["admission_fingerprint"] != fingerprint:
-        raise SessionProblem(409, "session_conflict", "Session ID was used with different inputs")
     if existing["state"] == "ended":
         raise SessionProblem(409, "session_ended", "This session has ended")
+    if existing["admission_fingerprint"] != fingerprint:
+        raise SessionProblem(409, "session_conflict", "Session ID was used with different inputs")
     return session_response(existing), False
 
 
@@ -225,7 +231,7 @@ def finalize_session(connection: Connection, owner: UUID, session_id: UUID, end:
             last_durable_observation_ms = :last_durable
         WHERE id = :id AND driver_id = :owner AND finalization_fingerprint IS NULL
         RETURNING id, driver_id, started_at, ended_at, state, analytics_state,
-                  last_durable_observation_ms, versions
+                  last_durable_observation_ms, versions, finalization_kind
     """), {
         "id": session_id, "owner": owner, "ended_at": ended_at, "elapsed_ms": end.elapsedMs,
         "fingerprint": fingerprint, "kind": end.kind, "last_durable": last_durable,
@@ -236,13 +242,36 @@ def finalize_session(connection: Connection, owner: UUID, session_id: UUID, end:
     return session_response(updated)
 
 
-def list_sessions(connection: Connection, owner: UUID, limit: int = 20) -> list[dict]:
-    rows = connection.execute(text("""
-        SELECT id, started_at, ended_at, state, analytics_state, last_durable_observation_ms, versions
-        FROM rafiq_fixture.sessions WHERE driver_id = :owner
+def list_sessions(connection: Connection, owner: UUID, limit: int = 20,
+                  cursor: str | None = None) -> tuple[list[dict], str | None]:
+    """Newest-first owner page. The cursor is the last (started_at, id) pair."""
+    bounds = {"owner": owner, "limit": limit + 1}
+    before = ""
+    if cursor:
+        try:
+            decoded = json.loads(urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+            before_at = datetime.fromisoformat(decoded["startedAt"])
+            before_id = UUID(decoded["sessionId"])
+        except (ValueError, KeyError, TypeError):
+            raise SessionProblem(404, "resource_unavailable", "Session page unavailable") from None
+        if before_at.tzinfo is None:
+            raise SessionProblem(404, "resource_unavailable", "Session page unavailable")
+        bounds.update({"before_at": before_at, "before_id": before_id})
+        before = "AND (started_at, id) < (:before_at, :before_id)"
+    rows = connection.execute(text(f"""
+        SELECT id, started_at, ended_at, state, analytics_state, last_durable_observation_ms,
+               versions, finalization_kind
+        FROM rafiq_fixture.sessions WHERE driver_id = :owner {before}
         ORDER BY started_at DESC, id DESC LIMIT :limit
-    """), {"owner": owner, "limit": limit}).mappings().all()
-    return [session_response(row) for row in rows]
+    """), bounds).mappings().all()
+    page = rows[:limit]
+    next_cursor = None
+    if len(rows) > limit:
+        last = page[-1]
+        next_cursor = urlsafe_b64encode(json.dumps({
+            "startedAt": timestamp(last["started_at"]), "sessionId": str(last["id"]),
+        }, separators=(",", ":")).encode()).decode().rstrip("=")
+    return [session_response(row) for row in page], next_cursor
 
 
 def session_context(connection: Connection, owner: UUID, accepted_version: str, session_id: UUID,

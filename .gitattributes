@@ -1,0 +1,2 @@
+# Byte-verified synthetic fixtures: preserve exact bytes across checkouts.
+web/public/vision/fixture/* -text

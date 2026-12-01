@@ -39,7 +39,30 @@ export type Detection = Common & {
   measurementRefs: string[];
 };
 
-export type LocalItem = ObservationInterval | Measurement | Detection;
+export type Incident = Common & {
+  kind: 'incident';
+  startMs: number;
+  endMs: number;
+  detectionIds: string[];
+};
+
+export type Warning = Common & {
+  kind: 'warning';
+  incidentId: string;
+  detectionIds: string[];
+  level: 1 | 2;
+  atMs: number;
+};
+
+export type WarningAcknowledgment = Common & {
+  kind: 'warningAcknowledgment';
+  warningId: string;
+  atMs: number;
+};
+
+export type LocalItem =
+  | ObservationInterval | Measurement | Detection
+  | Incident | Warning | WarningAcknowledgment;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CODE = /^[a-z][a-zA-Z0-9]{0,39}$/;
@@ -69,6 +92,17 @@ function isBound(value: unknown): value is number {
 
 function isBehavior(value: unknown): value is BehaviorCode {
   return typeof value === 'string' && (BEHAVIOR_CODES as readonly string[]).includes(value);
+}
+
+function isUuidList(value: unknown, minimum: number, maximum: number): value is string[] {
+  return Array.isArray(value) && value.length >= minimum && value.length <= maximum
+    && value.every(isUuid) && new Set(value).size === value.length;
+}
+
+/** Durable end bound used by the encrypted queue for every item kind. */
+export function endMsOf(item: LocalItem): number | null {
+  if (item.kind === 'measurement') return null;
+  return item.kind === 'warning' || item.kind === 'warningAcknowledgment' ? item.atMs : item.endMs;
 }
 
 function isVersions(value: unknown): value is Versions {
@@ -120,6 +154,22 @@ export function parseLocalItem(value: unknown): LocalItem {
       || !value.measurementRefs.every(isUuid)) fail('Invalid detection');
     return value as unknown as Detection;
   }
+  if (value.kind === 'incident') {
+    if (Object.keys(value).length !== 9 || !isBound(value.startMs) || !isBound(value.endMs)
+      || value.startMs >= value.endMs || !isUuidList(value.detectionIds, 1, 60)) fail('Invalid incident');
+    return value as unknown as Incident;
+  }
+  if (value.kind === 'warning') {
+    if (Object.keys(value).length !== 10 || !isUuid(value.incidentId)
+      || !isUuidList(value.detectionIds, 1, BEHAVIOR_CODES.length) || !isBound(value.atMs)
+      || (value.level !== 1 && value.level !== 2)) fail('Invalid warning');
+    return value as unknown as Warning;
+  }
+  if (value.kind === 'warningAcknowledgment') {
+    if (Object.keys(value).length !== 8 || !isUuid(value.warningId)
+      || !isBound(value.atMs)) fail('Invalid warning acknowledgment');
+    return value as unknown as WarningAcknowledgment;
+  }
   return fail('Unknown local item kind');
 }
 
@@ -153,4 +203,31 @@ export function makeDetection(base: ItemBase, behavior: BehaviorCode, startMs: n
     versions: base.versions, captureTime: new Date().toISOString(), kind: 'detection',
     behavior, startMs, endMs, confidence, measurementRefs,
   }) as Detection;
+}
+
+export function makeIncident(base: ItemBase, startMs: number, endMs: number,
+  detectionIds: string[]): Incident {
+  return parseLocalItem({
+    itemId: crypto.randomUUID(), sessionId: base.sessionId, schemaVersion: LOCAL_ITEM_SCHEMA,
+    versions: base.versions, captureTime: new Date().toISOString(), kind: 'incident',
+    startMs, endMs, detectionIds,
+  }) as Incident;
+}
+
+export function makeWarning(base: ItemBase, incidentId: string, detectionIds: string[],
+  level: 1 | 2, atMs: number): Warning {
+  return parseLocalItem({
+    itemId: crypto.randomUUID(), sessionId: base.sessionId, schemaVersion: LOCAL_ITEM_SCHEMA,
+    versions: base.versions, captureTime: new Date().toISOString(), kind: 'warning',
+    incidentId, detectionIds, level, atMs,
+  }) as Warning;
+}
+
+export function makeWarningAcknowledgment(base: ItemBase, warningId: string,
+  atMs: number): WarningAcknowledgment {
+  return parseLocalItem({
+    itemId: crypto.randomUUID(), sessionId: base.sessionId, schemaVersion: LOCAL_ITEM_SCHEMA,
+    versions: base.versions, captureTime: new Date().toISOString(), kind: 'warningAcknowledgment',
+    warningId, atMs,
+  }) as WarningAcknowledgment;
 }

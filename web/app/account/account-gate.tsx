@@ -17,6 +17,7 @@ import { MonitoringSettings, ReadinessPreferences, parsePreferences, type Prefer
 import { SessionReadiness } from './session-readiness';
 import { LiveSession } from './live-session';
 import { SessionSummary } from './session-summary';
+import { RecentSessions, SessionHistory } from './session-history';
 import { GateRequest, sessionHref, sessionIdFromLocation } from './session-contract';
 
 const sections = [
@@ -686,7 +687,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   if (destination === 'summary' && (view === 'summary' || view === 'checking' || view === 'unavailable')) {
     const id = sessionIdFromLocation();
     return <div ref={panel} className="driver-private">
-      {view === 'summary' && id ? <SessionSummary sessionId={id} request={request as GateRequest} headingRef={heading} />
+      {view === 'summary' && id ? <SessionSummary sessionId={id} accountId={currentAccount.current ?? ''}
+        request={request as GateRequest} headingRef={heading} />
         : <>
           <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>
           {view === 'checking' ? <p role="status">Checking account status…</p>
@@ -721,7 +723,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       <SettingsLayout current={view} heading={heading}>
         {view === 'privacy' && settingsAccountId
           ? <RecordingPrivacy accountId={settingsAccountId} request={requestRecordingConsent} resume={preferencesResume} />
-          : <p>Session history is currently unavailable.</p>}
+          : settingsAccountId ? <SessionHistory request={request as GateRequest} />
+            : <p>Session history is currently unavailable.</p>}
         <Link href={privatePath('profile')} prefetch={false}>Return to Profile</Link>
       </SettingsLayout>
     </div>;
@@ -771,7 +774,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         ) : message && <button className="entry-action" onClick={retry}>Retry loading conditions</button>}
       </>}
       {view === 'dashboard' && <>
-        <p>No sessions yet.</p>
+        <RecentSessions request={request as GateRequest} />
         <p><Link ref={startSessionLink} href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
       </>}
       {view === 'readiness' && <>

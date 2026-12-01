@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import FastAPI, Header, Request, Response
+from fastapi import FastAPI, Header, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -490,34 +490,71 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             require_account_conditions(row, conditions)
             return finalize_session(connection, row["id"], session_reference(session_id), end)
 
-    @app.put("/api/v1/device-keys", operation_id="storeDeviceKey")
-    def put_device_key(wrapped: WrappedKey, request: Request,
-                       authorization: Annotated[str | None, Header()] = None):
+    def key_reference(value: str) -> UUID:
+        try:
+            return UUID(value)
+        except ValueError:
+            raise AccountProblem(404, "resource_unavailable", "Device key unavailable") from None
+
+    def store_bound_key(wrapped: WrappedKey, request: Request, authorization: str | None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
         with account_access(engine, identity, settings,
                             supported_revisions=(SYNC_SCHEMA_REVISION,)) as (connection, row, _):
             return store_device_key(connection, row["id"], wrapped)
 
-    @app.post("/api/v1/device-keys/unwrap", operation_id="unwrapDeviceKey")
-    def post_device_key_unwrap(request: Request, unwrap: KeyUnwrap,
-                               authorization: Annotated[str | None, Header()] = None):
+    def unwrap_bound_key(unwrap: KeyUnwrap, request: Request, authorization: str | None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
         with account_access(engine, identity, settings,
                             supported_revisions=(SYNC_SCHEMA_REVISION,)) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             return unwrap_device_key(connection, row["id"], unwrap)
 
+    def read_bound_key(key_id: str, request: Request, authorization: str | None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=(SYNC_SCHEMA_REVISION,)) as (connection, row, _):
+            return device_key(connection, row["id"], key_reference(key_id))
+
+    @app.put("/api/v1/device-keys", operation_id="storeDeviceKey")
+    def put_device_key(wrapped: WrappedKey, request: Request,
+                       authorization: Annotated[str | None, Header()] = None):
+        return store_bound_key(wrapped, request, authorization)
+
+    @app.post("/api/v1/device-keys/unwrap", operation_id="unwrapDeviceKey")
+    def post_device_key_unwrap(request: Request, unwrap: KeyUnwrap,
+                               authorization: Annotated[str | None, Header()] = None):
+        return unwrap_bound_key(unwrap, request, authorization)
+
     @app.get("/api/v1/device-keys/{key_id}", operation_id="getDeviceKey")
     def get_device_key(key_id: str, request: Request,
                        authorization: Annotated[str | None, Header()] = None):
+        return read_bound_key(key_id, request, authorization)
+
+    @app.put("/api/v1/devices/{device_id}/key", operation_id="storeDeviceBoundKey")
+    def put_device_bound_key(device_id: str, wrapped: WrappedKey, request: Request,
+                             authorization: Annotated[str | None, Header()] = None):
+        if key_reference(device_id) != wrapped.deviceId:
+            raise AccountProblem(404, "resource_unavailable", "Device key unavailable")
+        return store_bound_key(wrapped, request, authorization)
+
+    @app.post("/api/v1/devices/{device_id}/key/unwrap", operation_id="unwrapDeviceBoundKey")
+    def post_device_bound_key_unwrap(device_id: str, unwrap: KeyUnwrap, request: Request,
+                                     authorization: Annotated[str | None, Header()] = None):
+        if key_reference(device_id) != unwrap.deviceId:
+            raise AccountProblem(404, "resource_unavailable", "Device key unavailable")
+        return unwrap_bound_key(unwrap, request, authorization)
+
+    @app.get("/api/v1/devices/{device_id}/key/{key_id}", operation_id="getDeviceBoundKey")
+    def get_device_bound_key(device_id: str, key_id: str, request: Request,
+                             authorization: Annotated[str | None, Header()] = None):
+        reference = key_reference(device_id)
         identity = verified_identity(authorization, settings, request.app.state.clerk)
-        try:
-            reference = UUID(key_id)
-        except ValueError:
-            raise AccountProblem(404, "resource_unavailable", "Device key unavailable") from None
         with account_access(engine, identity, settings,
                             supported_revisions=(SYNC_SCHEMA_REVISION,)) as (connection, row, _):
-            return device_key(connection, row["id"], reference)
+            stored = device_key(connection, row["id"], key_reference(key_id))
+            if stored["deviceId"] != str(reference):
+                raise AccountProblem(404, "resource_unavailable", "Device key unavailable")
+            return stored
 
     @app.put("/api/v1/sessions/{session_id}/sync", operation_id="syncSessionItems")
     def put_session_sync(session_id: str, batch: SyncBatch, request: Request,
@@ -555,12 +592,14 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             return reaching_disposition()
 
     @app.get("/api/v1/sessions", operation_id="listSessions")
-    def list_owned_sessions(request: Request, authorization: Annotated[str | None, Header()] = None):
+    def list_owned_sessions(request: Request, authorization: Annotated[str | None, Header()] = None,
+                            limit: int = Query(20, ge=1, le=50), cursor: str | None = None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
         with account_access(engine, identity, settings,
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            return {"items": list_sessions(connection, row["id"]), "nextCursor": None}
+            items, next_cursor = list_sessions(connection, row["id"], limit, cursor)
+            return {"items": items, "nextCursor": next_cursor}
 
     @app.get("/api/v1/account/session-context", operation_id="getSessionContext", response_model=SessionContext)
     def get_session_context(request: Request, authorization: Annotated[str | None, Header()] = None,

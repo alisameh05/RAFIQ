@@ -11,10 +11,13 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
-from fixture.sessions import Label, SessionProblem, Versions, owned_session
+from fixture.sessions import Label, SessionProblem, Uuid, Versions, owned_session
 
 Token = Annotated[str, Field(min_length=32, max_length=8192)]
-ItemKind = Literal["observationInterval", "measurement", "detection"]
+ItemKind = Literal[
+    "observationInterval", "measurement", "detection",
+    "incident", "warning", "warningAcknowledgment",
+]
 # Fixture-only symmetric wrap key shared with the browser seam. This is not a
 # production custody design and never appears in private record payloads.
 FIXTURE_WRAP_KEY = b"rafiq-fixture-wrap-key-000000001"
@@ -23,8 +26,8 @@ FIXTURE_WRAP_KEY = b"rafiq-fixture-wrap-key-000000001"
 class WrappedKey(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    keyId: UUID
-    deviceId: UUID
+    keyId: Uuid
+    deviceId: Uuid
     keyVersion: Label
     algorithm: Literal["aes-kw-fixture"]
     wrappedKey: Token
@@ -40,8 +43,8 @@ class WrappedKey(BaseModel):
 class KeyUnwrap(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    keyId: UUID
-    deviceId: UUID
+    keyId: Uuid
+    deviceId: Uuid
     keyVersion: Label
     algorithm: Literal["aes-kw-fixture"]
     wrappedKey: Token
@@ -57,7 +60,7 @@ class KeyUnwrap(BaseModel):
 class SyncItem(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    itemId: UUID
+    itemId: Uuid
     kind: ItemKind
     schemaVersion: Literal["local-item-1"]
     versions: Versions
@@ -75,7 +78,7 @@ class SyncItem(BaseModel):
 class SyncBatch(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    keyId: UUID
+    keyId: Uuid
     items: list[SyncItem] = Field(max_length=100)
 
 
@@ -115,7 +118,7 @@ def conflict_response(item_id: UUID, detail: str) -> dict:
 
 def prior_item(connection: Connection, item_id: UUID):
     return connection.execute(text("""
-        SELECT i.session_id, i.driver_id, i.status, i.item_id, i.durable_at, i.detail,
+        SELECT i.session_id, i.driver_id, r.status, i.item_id, r.durable_at, r.detail,
                i.payload, i.kind, i.schema_version, i.versions, i.end_ms
         FROM rafiq_fixture.sync_receipts r
         JOIN rafiq_fixture.session_items i USING (item_id, session_id, driver_id)
@@ -126,9 +129,10 @@ def prior_item(connection: Connection, item_id: UUID):
 def classify_prior_item(row, item: SyncItem, owner: UUID, session_id: UUID) -> dict:
     if row["session_id"] != session_id or row["driver_id"] != owner:
         return dict(row), "conflict", "A record ID belongs to another owner or session"
+    if row["payload"] != item.payload:
+        return dict(row), "conflict", "A different payload was already committed for this ID"
     metadata_differs = (
-        row["payload"] != item.payload
-        or row["kind"] != item.kind
+        row["kind"] != item.kind
         or row["schema_version"] != item.schemaVersion
         or dict(row["versions"]) != item.versions.model_dump()
         or row["end_ms"] != item.endMs

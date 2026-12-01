@@ -2,7 +2,10 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { CameraPreview, type CameraReadiness } from './camera-readiness';
-import { makeDetection, makeObservationInterval, type IntervalStatus } from './local-records';
+import {
+  makeDetection, makeIncident, makeObservationInterval, makeWarning, makeWarningAcknowledgment,
+  type IntervalStatus, type LocalItem,
+} from './local-records';
 import {
   createIndexedDbPrivateStore, privateStoreCallbacks,
   type KeyHandle, type PrivateStore, type QueueCounts,
@@ -36,6 +39,15 @@ const fixtureScenarios: Array<{ name: SyntheticScenario; label: string }> = [
 function elapsedLabel(milliseconds: number) {
   const seconds = Math.floor(milliseconds / 1000);
   return String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function stored(key: string) {
+  if (typeof window === 'undefined') return null;
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
 export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = false, request, headingRef, onEnded }: {
@@ -147,6 +159,25 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ending, keyState, load]);
 
+  useEffect(() => {
+    if (load !== 'ready') return;
+    // Leave a recovery marker only when the tab is interrupted before a verified end.
+    const marker = 'rafiq-session-interrupted-' + sessionId;
+    const mark = () => {
+      if (endingRef.current) return;
+      try {
+        sessionStorage.setItem(marker, JSON.stringify({
+          at: new Date().toISOString(),
+          lastDurableObservationMs: Math.max(0, Math.round(performance.now())),
+        }));
+      } catch {
+        // Restricted storage cannot record the marker; recovery stays unavailable.
+      }
+    };
+    window.addEventListener('pagehide', mark);
+    return () => window.removeEventListener('pagehide', mark);
+  }, [load, sessionId]);
+
   useEffect(() => () => {
     generation.current += 1;
     scheduler.current.discardGeneration(generation.current);
@@ -161,34 +192,43 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     return tracked;
   }
 
-  function enqueueInterval(snapshot: PolicySnapshot, nowMs: number) {
+  function enqueue(item: LocalItem) {
     const instance = store.current;
-    const current = recordRef.current;
-    if (endingRef.current || !instance || !key.current || !current) return;
-    const cursor = intervalCursor.current;
-    if (cursor.atMs === 0) {
-      cursor.atMs = Math.max(0, nowMs - 100);
-      return;
-    }
-    if (nowMs - cursor.atMs < 1000) return;
-    const status: IntervalStatus = snapshot.paused
-      ? snapshot.pauseReason === 'observationLoss' ? 'observationLoss' : 'deliberatePause'
-      : 'usable';
-    const behaviors = status === 'usable'
-      ? snapshot.classes.filter((entry) => entry.positive).map((entry) => entry.behavior) : [];
-    const reason = status === 'observationLoss' ? 'Synthetic whole-feed loss'
-      : status === 'deliberatePause' ? 'Synthetic deliberate pause' : null;
-    void trackWrite(instance.enqueue(accountId, sessionId, key.current, makeObservationInterval(
-      { sessionId, versions: current.versions },
-      Math.round(cursor.atMs), Math.round(nowMs), status, behaviors, reason,
-    )).then(() => refreshCounts())).then((ok) => {
+    if (!instance || !key.current) return;
+    void trackWrite(instance.enqueue(accountId, sessionId, key.current, item)
+      .then(() => refreshCounts())).then((ok) => {
       if (!ok) setSyncMessage('Local record storage failed.');
     });
+  }
+
+  function enqueueInterval(current: PolicySnapshot, nowMs: number, force = false) {
+    const instance = store.current;
+    const session = recordRef.current;
+    if ((!force && endingRef.current) || !instance || !key.current || !session) return;
+    const cursor = intervalCursor.current;
+    if (cursor.atMs === 0) {
+      cursor.atMs = Math.max(0, nowMs - 1000);
+    }
+    if (nowMs - cursor.atMs < 1000) return;
+    const status: IntervalStatus = current.paused
+      ? current.pauseReason === 'observationLoss' ? 'observationLoss' : 'deliberatePause'
+      : 'usable';
+    // Whole-feed loss has an empty observable set; other states list the classes still available.
+    const behaviors = status === 'usable'
+      ? current.classes.filter((entry) => entry.positive).map((entry) => entry.behavior)
+      : status === 'observationLoss' ? []
+        : current.classes.filter((entry) => entry.available).map((entry) => entry.behavior);
+    const reason = status === 'observationLoss' ? 'Synthetic whole-feed loss'
+      : status === 'deliberatePause' ? 'Synthetic deliberate pause' : null;
+    enqueue(makeObservationInterval(
+      { sessionId, versions: session.versions },
+      Math.round(cursor.atMs), Math.round(nowMs), status, behaviors, reason,
+    ));
     cursor.atMs = nowMs;
     cursor.status = status;
   }
 
-  function applyEvents(events: PolicyEvent[]) {
+  function applyEvents(events: PolicyEvent[], force = false) {
     if (events.length === 0) return;
     for (const event of events) {
       if (event.type === 'loss') {
@@ -214,7 +254,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       }
     }
     setSnapshot(policy.current.snapshot());
-    enqueueEvents(events);
+    enqueueEvents(events, force);
   }
 
   useEffect(() => {
@@ -289,8 +329,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     if (!ending) setCounts(next);
   }
 
-  async function syncNow(quiet = true) {
-    if (!store.current || keyState !== 'ready' || ending) return false;
+  async function syncNow(quiet = true, force = false) {
+    if (!store.current || keyState !== 'ready' || (!force && endingRef.current)) return false;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       if (!quiet) setSyncMessage('Offline. Required records stay encrypted on this device.');
       return false;
@@ -309,21 +349,27 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     }
   }
 
-  function enqueueEvents(events: PolicyEvent[]) {
+  function enqueueEvents(events: PolicyEvent[], force = false) {
     const instance = store.current;
-    const current = recordRef.current;
-    if (endingRef.current || !instance || !key.current || !current) return;
+    const session = recordRef.current;
+    if ((!force && endingRef.current) || !instance || !key.current || !session) return;
+    const base = { sessionId, versions: session.versions };
     for (const event of events) {
-      if (!['warning', 'escalation', 'repeat'].includes(event.type)) continue;
-      const behavior = event.behaviors[0];
-      if (!behavior) continue;
-      void trackWrite(instance.enqueue(accountId, sessionId, key.current, makeDetection(
-        { sessionId, versions: current.versions }, behavior,
-        Math.max(0, Math.round(event.atMs) - 1000), Math.round(event.atMs) + 100,
-        event.level === 2 ? 1 : 0.5,
-      )).then(() => refreshCounts())).then((ok) => {
-        if (!ok) setSyncMessage('Local record storage failed.');
-      });
+      const atMs = Math.max(0, Math.round(event.atMs));
+      if (event.type === 'detection' && event.detection) {
+        const detection = event.detection;
+        enqueue(makeDetection(base, detection.behavior, detection.startMs, detection.endMs,
+          detection.confidence));
+      } else if ((event.type === 'warning' || event.type === 'escalation' || event.type === 'repeat')
+        && event.incidentId && event.level && event.detectionIds?.length) {
+        enqueue(makeWarning(base, event.incidentId, event.detectionIds, event.level, atMs));
+      } else if (event.type === 'incidentClosed' && event.incidentId
+        && event.incidentStartMs !== undefined && event.detectionIds?.length) {
+        enqueue(makeIncident(base, Math.round(event.incidentStartMs),
+          Math.max(Math.round(event.incidentStartMs) + 1, atMs), event.detectionIds));
+      } else if (event.type === 'acknowledged' && event.warningId) {
+        enqueue(makeWarningAcknowledgment(base, event.warningId, atMs));
+      }
     }
   }
 
@@ -361,6 +407,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   async function end() {
     if (inFlight.current || endingRef.current) return;
     inFlight.current = true;
+    const endedAtMs = performance.now();
+    const before = policy.current.snapshot();
     endingRef.current = true;
     setEnding(true);
     setError('');
@@ -369,11 +417,15 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     stopCamera.current?.();
     const controller = new AbortController();
     try {
+      // Flush the final observation interval, live detections and any open incident before
+      // checking the durable manifest so end never drops the last evidence.
+      enqueueInterval(before, endedAtMs, true);
+      applyEvents(policy.current.finalize(endedAtMs), true);
       const writes = await Promise.allSettled([...pendingWrites.current]);
       if (writes.some((outcome) => outcome.status !== 'fulfilled' || outcome.value !== true)) {
         throw new Error('Local record storage failed');
       }
-      const drained = await syncNow(false);
+      const drained = await syncNow(false, true);
       if (!drained) throw new Error('Required records remain queued');
       const committed = store.current
         ? await store.current.committedIds(accountId, sessionId) : [];
@@ -388,6 +440,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         kind: 'normal', endedAt: new Date().toISOString(), elapsedMs: Math.max(0, Date.now() - start.current),
         requiredItemIds: committed,
       });
+      try { sessionStorage.removeItem('rafiq-session-interrupted-' + sessionId); } catch { /* nothing to clear */ }
       if (!controller.signal.aborted) onEnded(sessionId);
     } catch {
       if (!controller.signal.aborted) {
@@ -401,12 +454,14 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     }
   }
 
-  const clipChoice = typeof window === 'undefined' ? null
-    : sessionStorage.getItem('rafiq-session-recording-' + sessionId);
-  const preferred = typeof window === 'undefined' ? null
-    : sessionStorage.getItem('rafiq-session-camera-' + sessionId);
+  const clipChoice = stored('rafiq-session-recording-' + sessionId);
+  const preferred = stored('rafiq-session-camera-' + sessionId);
+  const audioEnabled = stored('rafiq-session-audio-' + sessionId) === 'true';
+  const visibility = stored('rafiq-session-visibility-' + sessionId) === 'enhanced' ? 'enhanced' : 'default';
+  const passive = stored('rafiq-session-supervised-' + sessionId) === 'approved';
   const warningClasses = snapshot.classes.filter((entry) => entry.level > 0);
-  const unavailableClasses = snapshot.classes.filter((entry) => !entry.available).map((entry) => behaviorLabels[entry.behavior]);
+  const unavailableClasses = snapshot.classes.filter((entry) => !entry.available)
+    .map((entry) => behaviorLabels[entry.behavior]);
   const warningText = warningClasses.map((entry) =>
     `${behaviorLabels[entry.behavior]} (${cueLabels[entry.behavior]} for ${(entry.dwellMs / 1000).toFixed(1)} s)`).join('; ');
   const statusText = snapshot.paused
@@ -419,6 +474,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         ? `Quiet in observable classes. Unavailable: ${unavailableClasses.join(', ')}.`
         : 'Quiet. No qualifying behavior in observable classes.';
   const warningLevel = warningClasses.some((entry) => entry.level === 2) ? 2 : warningClasses.length ? 1 : 0;
+  const warningCue = warningLevel === 2 ? 'STRONG WARNING' : warningLevel === 1 ? 'WARNING' : '';
 
   return <div className="session-workspace">
     <h1 ref={headingRef} tabIndex={-1}>Monitoring session</h1>
@@ -433,20 +489,38 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       {ending ? <p role="status">Stopping camera and ending session…</p>
         : <CameraPreview preferredDeviceId={preferred || null} onChange={(value) => setCamera(value)}
           registerStop={(stop) => { stopCamera.current = stop; }} />}
-      <section className="live-status" data-warning-level={warningLevel} role="status" aria-live="polite">
-        <p>{warningLevel > 0 && <span aria-hidden="true">⚠ </span>}{statusText}</p>
+      <section className="live-status" data-warning-level={warningLevel}
+        data-visibility={visibility} role="status" aria-live="polite">
+        {warningCue && <p className="warning-cue"><span aria-hidden="true">⚠ </span>{warningCue}</p>}
+        <p>{statusText}</p>
+        {warningLevel > 0 && <ul className="readiness-list">
+          {warningClasses.map((entry) => <li key={entry.behavior} data-ready={entry.level === 2}>
+            <strong>{behaviorLabels[entry.behavior]}</strong>
+            <span>{cueLabels[entry.behavior]} for {(entry.dwellMs / 1000).toFixed(1)} s · level {entry.level}</span>
+          </li>)}
+        </ul>}
         <p className="visually-hidden" aria-live="polite">{announcement}</p>
       </section>
       <section className="session-state" aria-labelledby="session-state-heading">
         <h2 id="session-state-heading">Live state</h2>
         <dl>
-          <dt>Observation</dt><dd>{snapshot.paused ? 'Paused' : 'Synthetic cue injection at 10 Hz'}</dd>
+          <dt>Observation</dt><dd>{snapshot.paused
+            ? snapshot.pauseReason === 'observationLoss' ? 'Unusable feed; monitoring paused' : 'Deliberate pause'
+            : 'Synthetic cue injection at 10 Hz'}</dd>
+          <dt>Observable classes</dt><dd>{unavailableClasses.length === 0
+            ? 'All five fixture classes available'
+            : `Unavailable: ${unavailableClasses.join(', ')}`}</dd>
           <dt>Camera</dt><dd>{ending ? 'Off' : camera.message}</dd>
+          <dt>Warning audio</dt><dd>{audioEnabled ? 'On per saved preference' : 'Off per saved preference'}</dd>
+          <dt>Warning visibility</dt><dd>{visibility === 'enhanced'
+            ? 'Enhanced (larger border and text); non-color cue and text always shown'
+            : 'Default; non-color cue and text always shown'}</dd>
           <dt>Incident</dt><dd>{snapshot.activeIncident
             ? `${snapshot.activeIncident.behaviors.map((code) => behaviorLabels[code]).join(' + ')} · ${snapshot.activeIncident.id}`
             : 'None'}</dd>
           <dt>Recording</dt>
-          <dd>{clipChoice === 'saved' ? 'Saved clip choice would apply in a qualified build. No buffers are created here.'
+          <dd>{clipChoice === 'saved'
+            ? 'Recording armed by the saved choice. No clip buffers are created in this synthetic slice.'
             : 'Recording off for this session'}</dd>
           <dt>Private key</dt><dd>{keyState === 'ready'
             ? `Ready (${keyId.slice(0, 8)}…), memory-only; IndexedDB holds ciphertext and wrap.`
@@ -456,6 +530,19 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             {counts.retryable} retryable, {counts.blocked} blocked</dd>
         </dl>
       </section>
+      <section className="session-emergency" aria-labelledby="session-emergency-heading">
+        <h2 id="session-emergency-heading">Emergency mode</h2>
+        <p data-state={snapshot.emergencyQualified ? 'pending' : 'unavailable'}>
+          Fixture drowsiness qualification: {snapshot.emergencyQualified
+            ? 'armed with no delivery. Observation loss, pause or end clears it immediately.'
+            : 'cleared or not met.'}
+        </p>
+        <p>Countdown, cancellation and delivery belong to Phase 4 and are not implemented here. No alert is sent.</p>
+      </section>
+      {passive && <p className="entry-notice" role="status">
+        Passive supervised presentation. Driver controls are removed; only the designated supervisor may pause,
+        acknowledge or cancel within the approved procedure.
+      </p>}
       <section className="session-records" aria-labelledby="session-records-heading">
         <h2 id="session-records-heading">Session records</h2>
         <p role="status" data-state={keyState}>{syncMessage}</p>
@@ -473,7 +560,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             aria-pressed={scenarioName === item.name} onClick={() => changeScenario(item.name)}>{item.label}</button>)}
         </div>
       </section>}
-      <div className="session-actions">
+      {!passive && <div className="session-actions">
         <button className="entry-action entry-secondary" type="button" onClick={pauseMonitoring}
           disabled={snapshot.paused}>Pause monitoring</button>
         <button className="entry-action entry-secondary" type="button" onClick={resumeMonitoring}
@@ -481,7 +568,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         <button className="entry-action entry-secondary" type="button" onClick={acknowledge}
           disabled={!snapshot.activeIncident}>Acknowledge warning</button>
         <button ref={endButton} className="entry-action" type="button" onClick={openEndDialog}>End session</button>
-      </div>
+      </div>}
       {error && <p role="alert">{error}</p>}
       <dialog ref={dialog} className="profile-dialog" onKeyDown={trapDialogFocus}
         onClose={() => endButton.current?.focus()}>
