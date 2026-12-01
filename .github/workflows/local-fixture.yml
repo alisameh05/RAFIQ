@@ -30,13 +30,14 @@ jobs:
           npm run lint
           npm run typecheck
           npm exec -- playwright install --with-deps chromium
-      - name: Verify public landing and driver access with signup held
+      - name: Verify public landing, driver access and monitoring journeys with signup held
         working-directory: web
         env:
           RAFIQ_LANDING_LOCAL: '1'
         run: |
           npm run build
-          npm run test:e2e -- landing.spec.ts driver-access.spec.ts controlled-use.spec.ts
+          npm run test:e2e -- landing.spec.ts driver-access.spec.ts controlled-use.spec.ts \
+            mon-01.spec.ts mon-02.spec.ts mon-03.spec.ts mon-04.spec.ts mon-05.spec.ts
       - name: Verify the gated landing film and accessible media fallback
         working-directory: web
         env:

@@ -38,6 +38,12 @@ export type SessionRecord = {
   analyticsState: 'pending' | 'ready' | 'unavailable';
   lastDurableObservationMs: number | null;
   versions: Versions;
+  finalizationKind: 'normal' | 'interrupted' | null;
+};
+
+export type SessionPage = {
+  items: SessionRecord[];
+  nextCursor: string | null;
 };
 
 export type SyncReceipt = {
@@ -67,11 +73,17 @@ function isVersions(value: unknown): value is Versions {
 export function parseSession(value: unknown): SessionRecord {
   if (!value || typeof value !== 'object') throw new Error('Invalid session');
   const session = value as Record<string, unknown>;
-  const { sessionId, startedAt, endedAt, state, analyticsState, lastDurableObservationMs, versions } = session;
-  if (Object.keys(session).length !== 7 || !isVersion(sessionId) || !isVersion(startedAt)
+  const {
+    sessionId, startedAt, endedAt, state, analyticsState, lastDurableObservationMs, versions,
+  } = session;
+  // Older fixtures omit finalizationKind; the strict union still rejects unknown end kinds.
+  const finalizationKind = session.finalizationKind === undefined ? null : session.finalizationKind;
+  if ((Object.keys(session).length !== 7 && Object.keys(session).length !== 8)
+      || !isVersion(sessionId) || !isVersion(startedAt)
       || (endedAt !== null && !isVersion(endedAt))
       || !['active', 'syncing', 'ended'].includes(state as string)
       || !['pending', 'ready', 'unavailable'].includes(analyticsState as string)
+      || (finalizationKind !== null && finalizationKind !== 'normal' && finalizationKind !== 'interrupted')
       || (lastDurableObservationMs !== null &&
           !(typeof lastDurableObservationMs === 'number' && Number.isSafeInteger(lastDurableObservationMs)
             && lastDurableObservationMs >= 0))
@@ -83,7 +95,19 @@ export function parseSession(value: unknown): SessionRecord {
     analyticsState: analyticsState as SessionRecord['analyticsState'],
     lastDurableObservationMs: lastDurableObservationMs as number | null,
     versions: versions as Versions,
+    finalizationKind: finalizationKind as SessionRecord['finalizationKind'],
   };
+}
+
+/** Newest-first owner page; the cursor is opaque and bounded. */
+export function parseSessionList(value: unknown): SessionPage {
+  if (!value || typeof value !== 'object') throw new Error('Invalid session list');
+  const page = value as Record<string, unknown>;
+  const { items, nextCursor } = page;
+  if (Object.keys(page).length !== 2 || !Array.isArray(items) || items.length > 50
+      || (nextCursor !== null && !(typeof nextCursor === 'string'
+        && /^[A-Za-z0-9_-]{1,512}$/.test(nextCursor)))) throw new Error('Invalid session list');
+  return { items: items.map(parseSession), nextCursor: nextCursor as string | null };
 }
 
 export function parseSyncState(value: unknown): SyncState {

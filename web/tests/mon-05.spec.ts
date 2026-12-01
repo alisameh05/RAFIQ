@@ -217,6 +217,11 @@ async function routeApi(page: Page, accountId = syntheticAccount) {
     if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
     const request = route.request();
     const suffix = new URL(request.url()).pathname.slice(sessionsPath.length);
+    if (request.method() === 'GET' && suffix === '') {
+      return route.fulfill({ json: {
+        items: [...sessions.values()].reverse(), nextCursor: null,
+      } });
+    }
     const match = /^\/([0-9a-f-]+)(\/(?:finalization|sync|analytics))?$/i.exec(suffix);
     if (!match) throw new Error('Unexpected session API request: ' + suffix);
     const sessionId = match[1];

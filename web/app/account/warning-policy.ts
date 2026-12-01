@@ -20,11 +20,25 @@ export const SYNTHETIC_POLICY: PolicyConfig = {
 
 export type PauseReason = 'deliberate' | 'observationLoss';
 
+/** A durable behavioural span with its original label, bounds and confidence. */
+export type PolicyDetection = {
+  id: string;
+  behavior: BehaviorCode;
+  startMs: number;
+  endMs: number;
+  confidence: number;
+};
+
 export type PolicyEvent = {
   type: 'warning' | 'escalation' | 'repeat' | 'recovery' | 'loss' | 'viewRestored'
-    | 'pause' | 'resume' | 'acknowledged' | 'incidentClosed';
+    | 'pause' | 'resume' | 'acknowledged' | 'incidentClosed' | 'detection';
   atMs: number;
   incidentId?: string;
+  incidentStartMs?: number;
+  warningId?: string;
+  detection?: PolicyDetection;
+  detections?: PolicyDetection[];
+  detectionIds?: string[];
   behaviors: BehaviorCode[];
   level?: 1 | 2;
   reason?: PauseReason;
@@ -45,7 +59,10 @@ export type PolicySnapshot = {
   emergencyQualified: boolean;
   viewUsable: boolean;
   classes: ClassSnapshot[];
-  activeIncident: { id: string; startMs: number; behaviors: BehaviorCode[] } | null;
+  activeIncident: {
+    id: string; startMs: number; behaviors: BehaviorCode[];
+    warningId: string | null; detectionIds: string[];
+  } | null;
 };
 
 type Runtime = {
@@ -57,15 +74,36 @@ type Runtime = {
   recoveryMs: number;
   level: 0 | 1 | 2;
   incidentId: string | null;
+  warningId: string | null;
   cooldownUntilMs: number | null;
   acknowledged: boolean;
+  detectionId: string | null;
+  detectionStartMs: number;
+  detectionConfidence: number;
+  lastPositiveMs: number;
 };
 
 function emptyRuntime(): Runtime {
   return {
     available: false, positive: false, onsetMs: null, dwellMs: 0, sincePositiveMs: 0,
-    recoveryMs: 0, level: 0, incidentId: null, cooldownUntilMs: null, acknowledged: false,
+    recoveryMs: 0, level: 0, incidentId: null, warningId: null, cooldownUntilMs: null,
+    acknowledged: false, detectionId: null, detectionStartMs: 0, detectionConfidence: 0,
+    lastPositiveMs: 0,
   };
+}
+
+let identifierCounter = 0;
+
+function identifier() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  // Deterministic RFC 4122-shaped fallback for environments without Web Crypto.
+  identifierCounter += 1;
+  const hex = (value: number, length: number) =>
+    value.toString(16).padStart(length, '0').slice(-length);
+  return `${hex(identifierCounter, 8)}-${hex(identifierCounter, 4)}-4${hex(identifierCounter, 3)}`
+    + `-8${hex(identifierCounter, 3)}-${hex(Date.now(), 12)}`;
 }
 
 /**
@@ -81,35 +119,86 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
   let restoredPending = false;
   let observationBlocked = false;
   let lastFrameAtMs: number | null = null;
-  let incidentCounter = 0;
-  let activeIncident: { id: string; startMs: number; lastMs: number; behaviors: Set<BehaviorCode> } | null = null;
+  let activeIncident: {
+    id: string; startMs: number; lastMs: number;
+    behaviors: Set<BehaviorCode>; detectionIds: Set<string>; warningId: string | null;
+  } | null = null;
+
+  function openDetection(code: BehaviorCode, runtime: Runtime, startMs: number) {
+    runtime.detectionId = identifier();
+    runtime.detectionStartMs = startMs;
+    runtime.detectionConfidence = 0;
+    runtime.lastPositiveMs = startMs;
+    return runtime.detectionId;
+  }
+
+  /** Finalizes the detection span at the last positive observation, never at a recovery or pause instant. */
+  function closeDetection(code: BehaviorCode, runtime: Runtime, events: PolicyEvent[]) {
+    if (!runtime.detectionId) return;
+    const startMs = Math.max(0, Math.round(runtime.detectionStartMs));
+    const endMs = Math.max(startMs + 1, Math.round(runtime.lastPositiveMs));
+    const detection: PolicyDetection = {
+      id: runtime.detectionId, behavior: code, startMs, endMs,
+      confidence: Math.max(0, Math.min(1, runtime.detectionConfidence)),
+    };
+    runtime.detectionId = null;
+    events.push({
+      type: 'detection', atMs: endMs, incidentId: runtime.incidentId ?? undefined,
+      detection, detectionIds: [detection.id], behaviors: [code],
+    });
+  }
 
   function closeIncident(atMs: number, events: PolicyEvent[]) {
     if (!activeIncident) return;
     events.push({
       type: 'incidentClosed', atMs, incidentId: activeIncident.id,
-      behaviors: [...activeIncident.behaviors],
+      incidentStartMs: activeIncident.startMs, behaviors: [...activeIncident.behaviors],
+      detectionIds: [...activeIncident.detectionIds],
     });
     activeIncident = null;
   }
 
+  function closeClass(code: BehaviorCode, runtime: Runtime, atMs: number, events: PolicyEvent[]) {
+    closeDetection(code, runtime, events);
+    runtime.level = 0;
+    runtime.incidentId = null;
+    runtime.warningId = null;
+    runtime.cooldownUntilMs = null;
+    runtime.acknowledged = false;
+    runtime.dwellMs = 0;
+    runtime.onsetMs = null;
+    if (![...classes.values()].some((value) => value.level > 0)) closeIncident(atMs, events);
+  }
+
   function clearAll(atMs: number, reason: PauseReason, events: PolicyEvent[]) {
+    for (const code of BEHAVIOR_CODES) {
+      const runtime = classes.get(code)!;
+      closeDetection(code, runtime, events);
+      Object.assign(runtime, emptyRuntime());
+    }
     closeIncident(atMs, events);
-    for (const code of BEHAVIOR_CODES) classes.set(code, emptyRuntime());
     emergencyQualified = false;
     pauseReason = reason;
   }
 
-  function openOrJoinIncident(code: BehaviorCode, atMs: number): string {
+  function openOrJoinIncident(code: BehaviorCode, atMs: number, detectionId: string): string {
     if (activeIncident && atMs - activeIncident.lastMs <= 1000) {
       activeIncident.lastMs = atMs;
       activeIncident.behaviors.add(code);
+      activeIncident.detectionIds.add(detectionId);
       return activeIncident.id;
     }
     closeIncident(atMs, []);
-    const id = 'synthetic-incident-' + (++incidentCounter);
-    activeIncident = { id, startMs: atMs, lastMs: atMs, behaviors: new Set([code]) };
+    const id = identifier();
+    activeIncident = {
+      id, startMs: atMs, lastMs: atMs, behaviors: new Set([code]),
+      detectionIds: new Set([detectionId]), warningId: null,
+    };
     return id;
+  }
+
+  function incidentIds(): string[] {
+    return activeIncident ? [...activeIncident.detectionIds] : [];
   }
 
   function step(now: number, stepMs: number): PolicyEvent[] {
@@ -122,6 +211,7 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
       runtime.available = available;
       runtime.positive = positive;
       if (!available) {
+        if (runtime.level > 0) closeClass(code, runtime, now, events);
         Object.assign(runtime, emptyRuntime());
         continue;
       }
@@ -135,30 +225,55 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
         }
         runtime.sincePositiveMs = 0;
         runtime.recoveryMs = 0;
+        runtime.lastPositiveMs = now;
+        if (runtime.detectionId) {
+          runtime.detectionConfidence = Math.max(runtime.detectionConfidence, cues.confidence);
+        }
         if (runtime.level > 0 && runtime.incidentId && activeIncident?.id === runtime.incidentId) {
           activeIncident.lastMs = now;
         }
-        if (runtime.dwellMs >= settings.strongMs && runtime.level < 2) {
-          runtime.level = 2;
-          runtime.incidentId = openOrJoinIncident(code, now);
-          events.push({
-            type: 'escalation', atMs: now, incidentId: runtime.incidentId,
-            behaviors: activeIncident ? [...activeIncident.behaviors] : [code], level: 2,
-          });
-        } else if (runtime.dwellMs >= settings.dwellMs && runtime.level === 0) {
+        if (runtime.level === 0 && runtime.dwellMs >= settings.dwellMs) {
           runtime.level = 1;
-          runtime.incidentId = openOrJoinIncident(code, now);
+          const detectionId = openDetection(code, runtime, runtime.onsetMs ?? now);
+          runtime.detectionConfidence = cues.confidence;
+          runtime.incidentId = openOrJoinIncident(code, now, detectionId);
+          runtime.warningId = identifier();
+          if (activeIncident) activeIncident.warningId = runtime.warningId;
           if (code === 'drowsiness') emergencyQualified = true;
           events.push({
             type: 'warning', atMs: now, incidentId: runtime.incidentId,
+            incidentStartMs: activeIncident?.startMs, warningId: runtime.warningId,
+            detection: runtime.detectionId ? {
+              id: runtime.detectionId, behavior: code, startMs: runtime.detectionStartMs,
+              endMs: runtime.lastPositiveMs, confidence: runtime.detectionConfidence,
+            } : undefined,
+            detectionIds: incidentIds(),
             behaviors: activeIncident ? [...activeIncident.behaviors] : [code], level: 1,
+          });
+        } else if (runtime.level === 1 && runtime.dwellMs >= settings.strongMs) {
+          runtime.level = 2;
+          runtime.warningId = identifier();
+          if (activeIncident) activeIncident.warningId = runtime.warningId;
+          events.push({
+            type: 'escalation', atMs: now, incidentId: runtime.incidentId ?? undefined,
+            incidentStartMs: activeIncident?.startMs, warningId: runtime.warningId,
+            detection: runtime.detectionId ? {
+              id: runtime.detectionId, behavior: code, startMs: runtime.detectionStartMs,
+              endMs: runtime.lastPositiveMs, confidence: runtime.detectionConfidence,
+            } : undefined,
+            detectionIds: incidentIds(),
+            behaviors: activeIncident ? [...activeIncident.behaviors] : [code], level: 2,
           });
         } else if (runtime.level > 0 && runtime.cooldownUntilMs !== null
           && now >= runtime.cooldownUntilMs && runtime.acknowledged) {
           runtime.cooldownUntilMs = null;
           runtime.acknowledged = false;
+          runtime.warningId = identifier();
+          if (activeIncident) activeIncident.warningId = runtime.warningId;
           events.push({
             type: 'repeat', atMs: now, incidentId: runtime.incidentId ?? undefined,
+            incidentStartMs: activeIncident?.startMs, warningId: runtime.warningId,
+            detectionIds: incidentIds(),
             behaviors: activeIncident ? [...activeIncident.behaviors] : [code], level: runtime.level as 1 | 2,
           });
         }
@@ -171,11 +286,18 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
         if (runtime.level > 0) {
           runtime.recoveryMs += stepMs;
           if (runtime.recoveryMs >= settings.recoveryMs) {
+            const closed = runtime.detectionId ? [runtime.detectionId] : [];
+            const incidentId = runtime.incidentId;
+            closeDetection(code, runtime, events);
             runtime.level = 0;
             runtime.incidentId = null;
+            runtime.warningId = null;
             runtime.cooldownUntilMs = null;
             runtime.acknowledged = false;
-            events.push({ type: 'recovery', atMs: now, behaviors: [code] });
+            events.push({
+              type: 'recovery', atMs: now, incidentId: incidentId ?? undefined,
+              detectionIds: closed, behaviors: [code],
+            });
             if (![...classes.values()].some((value) => value.level > 0)) closeIncident(now, events);
           }
         }
@@ -248,7 +370,10 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
         if (runtime.incidentId !== incidentId || runtime.level === 0) continue;
         runtime.cooldownUntilMs = atMs + config[code].cooldownMs;
         runtime.acknowledged = true;
-        events.push({ type: 'acknowledged', atMs, incidentId, behaviors: [code], level: runtime.level });
+        events.push({
+          type: 'acknowledged', atMs, incidentId, warningId: runtime.warningId ?? undefined,
+          behaviors: [code], level: runtime.level,
+        });
       }
       return events;
     },
@@ -270,6 +395,18 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
       emergencyQualified = false;
       return [{ type: 'resume', atMs, behaviors: [] }];
     },
+    /** Closes any live detection and incident at the session end marker so both are durable. */
+    finalize(atMs: number): PolicyEvent[] {
+      const events: PolicyEvent[] = [];
+      for (const code of BEHAVIOR_CODES) {
+        const runtime = classes.get(code)!;
+        if (runtime.detectionId) closeDetection(code, runtime, events);
+        Object.assign(runtime, emptyRuntime());
+      }
+      closeIncident(atMs, events);
+      emergencyQualified = false;
+      return events;
+    },
     snapshot(): PolicySnapshot {
       return {
         paused, pauseReason, emergencyQualified, viewUsable: viewUsable && !observationBlocked,
@@ -282,6 +419,7 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
         }),
         activeIncident: activeIncident ? {
           id: activeIncident.id, startMs: activeIncident.startMs, behaviors: [...activeIncident.behaviors],
+          warningId: activeIncident.warningId, detectionIds: [...activeIncident.detectionIds],
         } : null,
       };
     },
