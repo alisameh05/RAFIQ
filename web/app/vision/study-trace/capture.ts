@@ -1,6 +1,6 @@
 import { observeCamera, type VisionClient } from '../../account/vision-client';
-import { createWarningPolicy } from '../../account/warning-policy';
-import { createStudyTimeline, presentWarning, type WarningPresentation } from './trace';
+import { createWarningPolicy, LIVE_OBSERVATION_TIMING } from '../../account/warning-policy';
+import { createStudyTimeline, presentWarning, samplePeriodMs, type WarningPresentation } from './trace';
 
 export type CaptureStatus = 'waiting' | 'active' | 'loss' | 'restored' | 'paused' | 'pauseWithoutView';
 
@@ -8,7 +8,7 @@ export function captureStudyVideo(video: HTMLVideoElement, client: VisionClient,
   onStatus: (status: CaptureStatus) => void;
   onWarning: (warning: WarningPresentation | null) => void;
 }) {
-  const policy = createWarningPolicy();
+  const policy = createWarningPolicy(undefined, LIVE_OBSERVATION_TIMING);
   const timeline = createStudyTimeline();
   const clock = () => Math.max(0, Math.round(video.currentTime * 1000));
   let generation = 0;
@@ -36,11 +36,20 @@ export function captureStudyVideo(video: HTMLVideoElement, client: VisionClient,
     }
   }
 
+  function recordMissingFrames(atMs: number) {
+    if (lastFrameMs >= 0 && atMs - lastFrameMs > LIVE_OBSERVATION_TIMING.maxContinuousGapMs
+      && !deliberate && !policy.snapshot().paused) {
+      const firstMissingSample = (Math.floor(lastFrameMs / samplePeriodMs) + 1) * samplePeriodMs;
+      timeline.record(firstMissingSample, 'observationLoss');
+    }
+  }
+
   const stopObservation = observeCamera(video, client, {
     clock,
     generation: () => generation,
     onObservation(frame, cues) {
       if (stopped || video.ended || frame.capturedAtMs <= lastFrameMs) return;
+      recordMissingFrames(frame.capturedAtMs);
       lastFrameMs = frame.capturedAtMs;
       currentViewUsable = cues.feedUsable;
       if (deliberate) {
@@ -69,6 +78,7 @@ export function captureStudyVideo(video: HTMLVideoElement, client: VisionClient,
       if (forcedLoss) return;
       forcedLoss = true;
       const atMs = clock();
+      recordMissingFrames(atMs);
       const events = policy.forceObservationLoss(atMs);
       generation += 1;
       timeline.record(atMs, 'observationLoss');

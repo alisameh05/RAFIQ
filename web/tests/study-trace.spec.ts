@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import bundlePin from '../app/account/vision-bundle-pin.json';
 import { BEHAVIOR_CODES, deriveCues } from '../app/account/vision-frame';
-import { createWarningPolicy } from '../app/account/warning-policy';
+import { createWarningPolicy, LIVE_OBSERVATION_TIMING } from '../app/account/warning-policy';
 import { createStudyTimeline, presentWarning } from '../app/vision/study-trace/trace';
 
 const origin = process.env.RAFIQ_STUDY_TRACE_TEST_ORIGIN;
@@ -33,7 +33,7 @@ test('retains only usable class values on the contiguous scorer grid', () => {
 });
 
 test('combined policy events produce one visible warning per rendered identifier', () => {
-  const policy = createWarningPolicy();
+  const policy = createWarningPolicy(undefined, LIVE_OBSERVATION_TIMING);
   const timeline = createStudyTimeline();
   const cues = deriveCues({ feedUsable: true, eyeClosure: true, phoneContext: true, phoneInteraction: true });
   let presentation: ReturnType<typeof presentWarning> = null;
@@ -50,8 +50,8 @@ test('combined policy events produce one visible warning per rendered identifier
   }
   const { warnings } = timeline.finish(5_100);
   expect(warnings).toEqual([
-    { warningId: ids[0], kind: 'warning', level: 1, behaviors: ['drowsiness', 'phoneUse'], visibleMs: 1927 },
-    { warningId: ids[1], kind: 'escalation', level: 2, behaviors: ['drowsiness', 'phoneUse'], visibleMs: 4927 },
+    { warningId: ids[0], kind: 'warning', level: 1, behaviors: ['drowsiness', 'phoneUse'], visibleMs: 2027 },
+    { warningId: ids[1], kind: 'escalation', level: 2, behaviors: ['drowsiness', 'phoneUse'], visibleMs: 5027 },
   ]);
   expect(new Set(ids).size).toBe(2);
   const loss = policy.forceObservationLoss(5050);
