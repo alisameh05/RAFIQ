@@ -4,6 +4,33 @@ export type GateRequest = (
   path: string, signal: AbortSignal, method?: string, body?: object,
 ) => Promise<Record<string, unknown>>;
 
+export class GateProblem extends Error {
+  constructor(
+    readonly code: string,
+    readonly supportContact?: string,
+    readonly status?: number,
+    readonly retryAt = 0,
+  ) {
+    super(code);
+  }
+}
+
+export function retryAfterTime(header: string | null, now = Date.now()) {
+  const value = header?.trim();
+  if (!value) return 0;
+  if (/^\d+$/.test(value)) return Math.min(now + Number(value) * 1000, Number.MAX_SAFE_INTEGER);
+  // HTTP dates start with a weekday (including the two legacy HTTP date formats).
+  if (!/^[A-Za-z]{3}/.test(value)) return 0;
+  const date = Date.parse(value);
+  return Number.isFinite(date) && date > now ? date : 0;
+}
+
+export function canRetryRead(error: unknown) {
+  if (!(error instanceof GateProblem)) return true;
+  const status = error.status;
+  return status !== undefined && (status === 408 || status === 429 || status >= 500);
+}
+
 export type Versions = { catalog: string; model: string; policy: string };
 export type RecordingDecision = 'granted' | 'declined';
 

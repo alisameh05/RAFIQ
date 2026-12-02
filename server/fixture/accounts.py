@@ -292,7 +292,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(CORSMiddleware, allow_origins=[settings.web_origin], allow_methods=["GET", "PATCH", "PUT", "POST"],
-                       allow_headers=["Authorization", "Content-Type"], expose_headers=["X-Request-Id"])
+                       allow_headers=["Authorization", "Content-Type"], expose_headers=["X-Request-Id", "Retry-After"])
 
     @app.middleware("http")
     async def prevent_caching(request: Request, call_next):

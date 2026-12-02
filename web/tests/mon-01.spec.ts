@@ -1,4 +1,4 @@
-import { createHash, sign } from 'node:crypto';
+import { createHash, randomUUID, sign } from 'node:crypto';
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 const origin = process.env.RAFIQ_LANDING_PENDING_ORIGIN;
@@ -466,4 +466,189 @@ test('MON-04 injects synthetic cues, pauses on loss and resumes manually', async
   await main.getByRole('button', { name: 'Pause monitoring' }).click();
   await expect(status).toContainText('Deliberate pause');
   await expect(main.getByRole('button', { name: 'End session' })).toBeVisible();
+});
+
+function endedRecord(sessionId = randomUUID(), minute = 0) {
+  const startedAt = new Date(Date.UTC(2026, 10, 29, 10, minute)).toISOString();
+  const endedAt = new Date(Date.UTC(2026, 10, 29, 10, minute, 30)).toISOString();
+  return sessionRecord(sessionId, {
+    startedAt, versions: { catalog: 'fixture-1', model: 'fixture-1', policy: 'fixture-1' },
+  }, endedAt);
+}
+
+async function summaryFixture(page: Page, record: ReturnType<typeof endedRecord>) {
+  await routeApi(page);
+  await page.route(sessionsApi + '/' + record.sessionId, (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: record }));
+}
+
+const pendingAnalytics = { state: 'pending', reason: null, result: null };
+const terminalAnalytics = { state: 'unavailable', reason: 'No validated result is available.', result: null };
+
+test('D05 honors both Retry-After formats beyond the local backoff cap', async ({ page }) => {
+  test.setTimeout(70_000);
+  await signInFixture(page, 'd05-retry-after');
+  const record = endedRecord();
+  await summaryFixture(page, record);
+  const requests: number[] = [];
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', async (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    const calls = requests.push(Date.now());
+    if (calls === 2 || calls === 3) {
+      const retryAfter = calls === 2 ? '18' : new Date(requests[2] + 19_000).toUTCString();
+      return route.fulfill({
+        status: calls === 2 ? 429 : 503,
+        headers: { ...corsHeaders, 'access-control-expose-headers': 'Retry-After', 'retry-after': retryAfter },
+        body: '',
+      });
+    }
+    return route.fulfill({ json: calls === 1 ? pendingAnalytics : terminalAnalytics });
+  });
+
+  await page.goto(origin + '/account/summary?session=' + record.sessionId);
+  await expect(page.getByText('Pending — calculation has not completed.')).toBeVisible();
+  expect(requests).toHaveLength(1);
+  const checkAgain = page.getByRole('button', { name: 'Check again' });
+  await expect(checkAgain).toHaveAttribute('aria-disabled', 'true');
+  await expect.poll(() => requests.length, { timeout: 22_000 }).toBe(3);
+  expect(requests[2] - requests[1]).toBeGreaterThanOrEqual(18_000);
+  await expect(checkAgain).toHaveAttribute('aria-disabled', 'true');
+  await expect.poll(() => requests.length, { timeout: 22_000 }).toBe(4);
+  expect(requests[3] - requests[2]).toBeGreaterThanOrEqual(18_000);
+  await expect(page.getByText(/Unavailable — no validated result/)).toBeVisible();
+  await expect(checkAgain).toHaveCount(0);
+});
+
+test('D05 fences a hidden status read and keeps focus when a retry resolves', async ({ page }) => {
+  await signInFixture(page, 'd05-visibility');
+  const record = endedRecord();
+  await summaryFixture(page, record);
+  await page.addInitScript(() => {
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { get: () => hidden });
+    window.addEventListener('rafiq-fixture-visibility', (event) => {
+      hidden = (event as CustomEvent<boolean>).detail;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+  });
+  await page.clock.install();
+  let calls = 0;
+  let release: (() => void) | undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', async (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    calls += 1;
+    if (calls === 2) {
+      await held;
+      return route.fulfill({ json: terminalAnalytics }).catch(() => {});
+    }
+    if (calls === 3) {
+      return route.fulfill({ status: 503, json: { code: 'status_unavailable' } });
+    }
+    return route.fulfill({ json: calls === 1 ? pendingAnalytics : terminalAnalytics });
+  });
+  const hidden = (value: boolean) => page.evaluate((detail) =>
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-visibility', { detail })), value);
+  try {
+    await page.goto(origin + '/account/summary?session=' + record.sessionId);
+    await expect(page.getByText('Pending — calculation has not completed.')).toBeVisible();
+    await page.clock.fastForward(2_100);
+    await expect.poll(() => calls).toBe(2);
+    await hidden(true);
+    release?.();
+    await page.clock.fastForward(16_000);
+    expect(calls).toBe(2);
+    await hidden(false);
+    const retry = page.getByRole('button', { name: 'Check again' });
+    await expect(retry).toBeVisible();
+    expect(calls).toBe(3);
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Analytics' })).toBeFocused();
+    await expect(page.getByText(/Unavailable — no validated result/)).toBeVisible();
+    await page.clock.fastForward(16_000);
+    expect(calls).toBe(4);
+  } finally {
+    release?.();
+  }
+});
+
+test('D06 restores the same older row after Browser Back and authorized in-app Back', async ({ page }) => {
+  await signInFixture(page, 'd06-back');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const older = Array.from({ length: 18 }, (_, index) => endedRecord(randomUUID(), 30 - index));
+  const opened = older[10];
+  const newest = endedRecord(randomUUID(), 45);
+  await summaryFixture(page, opened);
+  let olderReads = 0;
+  let removeOpened = false;
+  let expireCursor = false;
+  await page.route((url) => url.origin + url.pathname === sessionsApi, async (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    const cursor = new URL(route.request().url()).searchParams.get('cursor');
+    if (!cursor) return route.fulfill({ json: { items: [newest], nextCursor: 'older' } });
+    olderReads += 1;
+    if (expireCursor) return route.fulfill({ status: 404, json: { code: 'resource_unavailable' } });
+    return route.fulfill({ json: {
+      items: removeOpened ? older.filter((row) => row !== opened) : older, nextCursor: null,
+    } });
+  });
+
+  await page.goto(origin + '/account/sessions');
+  await page.getByRole('button', { name: 'Older sessions' }).click();
+  await expect(page.getByRole('heading', { name: 'Session history' })).toBeFocused();
+  const row = page.locator(`[data-history-row="${opened.sessionId}"]`);
+  await row.scrollIntoViewIfNeeded();
+  const before = await row.evaluate((link) => link.closest('li')!.getBoundingClientRect().top);
+  await row.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+  await page.goBack();
+  await expect(row).toBeFocused();
+  expect(Math.abs(await row.evaluate((link) => link.closest('li')!.getBoundingClientRect().top) - before)).toBeLessThan(4);
+  expect(olderReads).toBe(2);
+
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+  removeOpened = true;
+  await page.getByRole('link', { name: 'Back to Sessions' }).click();
+  const nearby = page.locator(`[data-history-row="${older[9].sessionId}"]`);
+  await expect(nearby).toBeFocused();
+  await expect(row).toHaveCount(0);
+  expect(olderReads).toBe(3);
+
+  await nearby.click();
+  await expect(page.getByRole('link', { name: 'Back to Sessions' })).toBeVisible();
+  expireCursor = true;
+  await page.getByRole('link', { name: 'Back to Sessions' }).click();
+  await expect(page.getByRole('heading', { name: 'Session history' })).toBeFocused();
+  await expect(page.locator(`[data-history-row="${newest.sessionId}"]`)).toBeVisible();
+  await expect(nearby).toHaveCount(0);
+});
+
+test('D06 discards a saved return from another owner before requesting any older page', async ({ page }) => {
+  await signInFixture(page, 'd06-owner');
+  await routeApi(page);
+  const entryId = randomUUID();
+  const other = endedRecord();
+  const current = endedRecord();
+  let requestedOlder = false;
+  await page.addInitScript(({ entryId, sessionId }) => {
+    sessionStorage.setItem('rafiq-history-return', JSON.stringify({
+      entryId, accountId: 'another-account', authorityId: 'sess_another-driver',
+      sessionId, cursors: ['private-older-page'], rowIds: [sessionId], offset: 40,
+    }));
+  }, { entryId, sessionId: other.sessionId });
+  await page.route((url) => url.origin + url.pathname === sessionsApi, (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    requestedOlder ||= new URL(route.request().url()).searchParams.has('cursor');
+    return route.fulfill({ json: { items: [current], nextCursor: null } });
+  });
+
+  await page.goto(origin + '/account/sessions?historyReturn=' + entryId);
+  await expect(page.locator(`[data-history-row="${current.sessionId}"]`)).toBeVisible();
+  await expect(page.locator(`[data-history-row="${other.sessionId}"]`)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/account\/sessions$/);
+  expect(requestedOlder).toBe(false);
+  expect(await page.evaluate(() => sessionStorage.getItem('rafiq-history-return'))).toBeNull();
 });

@@ -107,6 +107,14 @@ def test_verified_session_resolves_one_durable_driver_across_concurrent_retries(
     assert client.get(ACCOUNT, headers=other_headers).json()["accountId"] != result["accountId"]
 
 
+def test_api_exposes_retry_after_to_the_authorized_web_origin(accounts):
+    client, _, _ = accounts
+    reply = client.get(ACCOUNT, headers={"Origin": WEB})
+    assert reply.status_code == 401
+    assert reply.headers["access-control-allow-origin"] == WEB
+    assert "retry-after" in reply.headers["access-control-expose-headers"].lower().split(", ")
+
+
 def test_unverified_and_invalid_sessions_do_not_create_or_read_accounts(accounts):
     client, session, engine = accounts
     assert client.get(ACCOUNT).status_code == 401

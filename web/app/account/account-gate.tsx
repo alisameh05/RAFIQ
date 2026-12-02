@@ -17,8 +17,8 @@ import { MonitoringSettings, ReadinessPreferences, parsePreferences, type Prefer
 import { SessionReadiness } from './session-readiness';
 import { LiveSession } from './live-session';
 import { SessionSummary } from './session-summary';
-import { RecentSessions, SessionHistory } from './session-history';
-import { GateRequest, sessionHref, sessionIdFromLocation } from './session-contract';
+import { clearHistoryReturn, historyBackHref, RecentSessions, SessionHistory } from './session-history';
+import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type GateRequest } from './session-contract';
 
 const sections = [
   ['stationary', 'Stationary setup'],
@@ -76,12 +76,6 @@ const titles: Record<View, string> = {
   signOutFailed: 'Couldn’t sign out',
 };
 
-class GateProblem extends Error {
-  constructor(readonly code: string, readonly supportContact?: string) {
-    super(code);
-  }
-}
-
 export function AccountGate(props: GateProps) {
   const { isLoaded, userId, sessionId } = useAuth();
   const previousAuthority = useRef<{ userId: string; sessionId: string } | null>(null);
@@ -89,8 +83,10 @@ export function AccountGate(props: GateProps) {
     if (!isLoaded) return;
     const previous = previousAuthority.current;
     if (previous && (previous.userId !== userId || previous.sessionId !== sessionId)) {
+      clearHistoryReturn();
       notifyPrivateAccess({ type: 'identityChanged', sessionId: previous.sessionId });
     }
+    if (!userId || !sessionId) clearHistoryReturn();
     previousAuthority.current = userId && sessionId ? { userId, sessionId } : null;
   }, [isLoaded, sessionId, userId]);
 
@@ -114,6 +110,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const [preferencesDraft, setPreferencesDraft] = useState<{ accountId: string; value: Preferences } | null>(null);
   const [preferencesResume, setPreferencesResume] = useState(0);
   const [settingsAccountId, setSettingsAccountId] = useState<string>();
+  const [sessionReadsActive, setSessionReadsActive] = useState(true);
   const [conditions, setConditions] = useState<Conditions | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
   const [acceptedVersion, setAcceptedVersion] = useState('');
@@ -202,7 +199,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           }
           if (target === 'profile' && destination === 'profile') applyProfile(profileAccount(account));
           await openDestination(target, account.accountId, signal);
+          if (!signal.aborted && !suspendedPage.current) setSessionReadsActive(true);
         } else if (account.status === 'onboardingRequired') {
+          clearHistoryReturn();
           await loadConditions(signal);
         } else {
           throw new Error();
@@ -245,17 +244,41 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     });
     deadline.throwIfAborted();
     if (response.status === 401) throw new GateProblem('authentication_required');
-    const result = await response.json();
+    const result = await response.json().catch((error) => {
+      if (response.ok) throw error;
+      return {};
+    });
     deadline.throwIfAborted();
     if (clerk.session?.id !== sessionId || hasPendingSignOut(sessionId)) throw new GateProblem('authentication_required');
-    if (!response.ok) throw new GateProblem(result.code, result.supportContact);
+    if (!response.ok) {
+      const fallbackCode = response.status === 403 || response.status === 404 ? 'resource_unavailable' : 'request_failed';
+      throw new GateProblem(result?.code ?? fallbackCode, result?.supportContact,
+        response.status, retryAfterTime(response.headers.get('Retry-After')));
+    }
     return result;
   }
+
+  const requestSessionView: GateRequest = async (path, signal, method, body) => {
+    const scope = requestScope.current?.signal;
+    if (!scope || suspendedPage.current) throw new DOMException('Private view is inactive', 'AbortError');
+    const scopedSignal = AbortSignal.any([scope, signal]);
+    try {
+      return await request(path, scopedSignal, method, body);
+    } catch (error) {
+      // The cursor endpoint uses the same 404 code for an invalid page as for a missing resource.
+      const unavailablePage = path.startsWith('/sessions?limit=20&cursor=')
+        && error instanceof GateProblem && error.code === 'resource_unavailable';
+      if (!scopedSignal.aborted && !unavailablePage) showAccessProblem(error);
+      throw error;
+    }
+  };
 
   function clearPrivateView(next: View, contact?: string) {
     requestScope.current?.abort();
     window.clearTimeout(linkExpiryTimer.current);
     if (panel.current && view !== next) panel.current.hidden = true;
+    if (next === 'signIn' || next === 'verification' || next === 'restricted'
+      || next === 'signingOut' || next === 'signOutFailed') clearHistoryReturn();
     currentAccount.current = null;
     setSettingsAccountId(undefined);
     inFlight.current = false;
@@ -290,6 +313,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         notifyPrivateAccess({ type: 'restricted', userId, sessionId, supportContact: error.supportContact });
         return true;
       case 'controlled_use_required':
+        clearHistoryReturn();
         setProfileDraft(null);
         setPreferencesDraft(null);
         clearPrivateView('checking');
@@ -497,6 +521,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     }
     if (change.type === 'restricted') {
       if (change.userId !== userId || view === 'signIn') return;
+      clearHistoryReturn();
       clearCurrent();
       sessionStorage.removeItem(returnKey);
       if (change.sessionId === sessionId) clearPrivateView('restricted', change.supportContact);
@@ -522,14 +547,17 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       if (panel.current) panel.current.hidden = false;
       return;
     }
-    if (isSettingsEntry(view)) {
+    if (isSettingsEntry(view) || view === 'summary') {
       const controller = new AbortController();
       requestScope.current = controller;
       const { signal } = controller;
       try {
-        await recheckSettings(view, currentAccount.current, signal);
+        const accountId = currentAccount.current;
+        await recheckSettings(view, accountId, signal);
+        if (view === 'summary' && accountId) await openDestination(view, accountId, signal);
         if (signal.aborted) return;
         if (view === 'monitoring' || view === 'privacy') setPreferencesResume((count) => count + 1);
+        setSessionReadsActive(true);
         if (panel.current) panel.current.hidden = false;
       } catch (error) {
         if (!signal.aborted && !showAccessProblem(error)) clearPrivateView('unavailable');
@@ -545,6 +573,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       suspendedPage.current = true;
       if (panel.current) panel.current.hidden = true;
       requestScope.current?.abort();
+      setSessionReadsActive(false);
       window.clearTimeout(linkExpiryTimer.current);
     };
     const onVisibility = () => {
@@ -688,7 +717,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     const id = sessionIdFromLocation();
     return <div ref={panel} className="driver-private">
       {view === 'summary' && id ? <SessionSummary sessionId={id} accountId={currentAccount.current ?? ''}
-        request={request as GateRequest} headingRef={heading} />
+        request={requestSessionView} active={sessionReadsActive} fixture={monitoringFixture} headingRef={heading} />
         : <>
           <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>
           {view === 'checking' ? <p role="status">Checking account status…</p>
@@ -723,7 +752,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       <SettingsLayout current={view} heading={heading}>
         {view === 'privacy' && settingsAccountId
           ? <RecordingPrivacy accountId={settingsAccountId} request={requestRecordingConsent} resume={preferencesResume} />
-          : settingsAccountId ? <SessionHistory request={request as GateRequest} />
+          : settingsAccountId ? <SessionHistory accountId={settingsAccountId} authorityId={sessionId}
+            request={requestSessionView} active={sessionReadsActive} />
             : <p>Session history is currently unavailable.</p>}
         <Link href={privatePath('profile')} prefetch={false}>Return to Profile</Link>
       </SettingsLayout>
@@ -790,7 +820,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       {view === 'restricted' && <RestrictedAccountMessage supportContact={supportContact} />}
       {view === 'unavailableLink' && <>
         <p>This item is unavailable.</p>
-        <p><Link href={privatePath('dashboard')} prefetch={false}>Return to Dashboard</Link></p>
+        <p>{destination === 'summary' || destination === 'session'
+          ? <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
+          : <Link href={privatePath('dashboard')} prefetch={false}>Return to Dashboard</Link>}</p>
       </>}
       {view === 'verification' && <p>Confirm your email with Clerk before continuing.</p>}
       {view === 'unavailable' && <button className="entry-action" onClick={retry}>Retry account check</button>}
