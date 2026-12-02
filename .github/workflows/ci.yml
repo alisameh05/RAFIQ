@@ -2,9 +2,9 @@ name: RAFIQ CI
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, feature/65-phase-2-integration]
   push:
-    branches: [master]
+    branches: [master, feature/65-phase-2-integration]
 
 permissions: {}
 
