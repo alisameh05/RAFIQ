@@ -1,6 +1,8 @@
 import { BEHAVIOR_CODES, type BehaviorCode, type FrameCues, type FrameResult } from './vision-frame';
 
 export const POLICY_VERSION = 'synthetic-policy-1';
+export const LIVE_OBSERVATION_TIMING = { firstFrameCreditMs: 0, maxContinuousGapMs: 160 };
+const fixtureObservationTiming = { firstFrameCreditMs: 100, maxContinuousGapMs: Infinity };
 
 export type PolicyConfig = Record<BehaviorCode, {
   dwellMs: number;
@@ -110,7 +112,7 @@ function identifier() {
  * Deterministic synthetic policy. It consumes only bounded cue results and
  * never infers behavior from frames, so it is not a detection or accuracy claim.
  */
-export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
+export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY, timing = fixtureObservationTiming) {
   const classes = new Map<BehaviorCode, Runtime>(BEHAVIOR_CODES.map((code) => [code, emptyRuntime()]));
   let paused = false;
   let pauseReason: PauseReason | null = null;
@@ -181,14 +183,14 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
     pauseReason = reason;
   }
 
-  function openOrJoinIncident(code: BehaviorCode, atMs: number, detectionId: string): string {
+  function openOrJoinIncident(code: BehaviorCode, atMs: number, detectionId: string, events: PolicyEvent[]): string {
     if (activeIncident && atMs - activeIncident.lastMs <= 1000) {
       activeIncident.lastMs = atMs;
       activeIncident.behaviors.add(code);
       activeIncident.detectionIds.add(detectionId);
       return activeIncident.id;
     }
-    closeIncident(atMs, []);
+    closeIncident(atMs, events);
     const id = identifier();
     activeIncident = {
       id, startMs: atMs, lastMs: atMs, behaviors: new Set([code]),
@@ -201,13 +203,14 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
     return activeIncident ? [...activeIncident.detectionIds] : [];
   }
 
-  function step(now: number, stepMs: number): PolicyEvent[] {
+  function step(now: number, stepMs: number, missingMs: number): PolicyEvent[] {
     const events: PolicyEvent[] = [];
     const cues: FrameCues = lastCues;
     for (const code of BEHAVIOR_CODES) {
       const runtime = classes.get(code)!;
       const available = cues.availability[code] === true;
       const positive = available && cues.positive[code] === true;
+      const confidence = cues.confidenceByBehavior?.[code] ?? cues.confidence;
       runtime.available = available;
       runtime.positive = positive;
       if (!available) {
@@ -216,6 +219,10 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
         continue;
       }
       const settings = config[code];
+      if (missingMs) {
+        runtime.sincePositiveMs += missingMs;
+        runtime.recoveryMs = 0;
+      }
       if (positive) {
         if (runtime.onsetMs === null || runtime.sincePositiveMs > settings.toleratedGapMs) {
           runtime.onsetMs = now;
@@ -227,7 +234,7 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
         runtime.recoveryMs = 0;
         runtime.lastPositiveMs = now;
         if (runtime.detectionId) {
-          runtime.detectionConfidence = Math.max(runtime.detectionConfidence, cues.confidence);
+          runtime.detectionConfidence = Math.max(runtime.detectionConfidence, confidence);
         }
         if (runtime.level > 0 && runtime.incidentId && activeIncident?.id === runtime.incidentId) {
           activeIncident.lastMs = now;
@@ -235,8 +242,9 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
         if (runtime.level === 0 && runtime.dwellMs >= settings.dwellMs) {
           runtime.level = 1;
           const detectionId = openDetection(code, runtime, runtime.onsetMs ?? now);
-          runtime.detectionConfidence = cues.confidence;
-          runtime.incidentId = openOrJoinIncident(code, now, detectionId);
+          runtime.detectionConfidence = confidence;
+          runtime.lastPositiveMs = now;
+          runtime.incidentId = openOrJoinIncident(code, now, detectionId, events);
           runtime.warningId = identifier();
           if (activeIncident) activeIncident.warningId = runtime.warningId;
           if (code === 'drowsiness') emergencyQualified = true;
@@ -316,7 +324,9 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
   return {
     ingest(frame: FrameResult): PolicyEvent[] {
       if (lastFrameAtMs !== null && frame.capturedAtMs <= lastFrameAtMs) return [];
-      const stepMs = lastFrameAtMs === null ? 100 : Math.min(250, frame.capturedAtMs - lastFrameAtMs);
+      const delta = lastFrameAtMs === null ? timing.firstFrameCreditMs : frame.capturedAtMs - lastFrameAtMs;
+      const missingMs = delta > timing.maxContinuousGapMs ? delta : 0;
+      const stepMs = missingMs ? 0 : Math.min(250, delta);
       lastFrameAtMs = frame.capturedAtMs;
       lastCues = frame.cues;
       viewUsable = frame.cues.feedUsable;
@@ -338,7 +348,7 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
         }
         return events;
       }
-      return step(frame.capturedAtMs, stepMs);
+      return step(frame.capturedAtMs, stepMs, missingMs);
     },
     /** Real camera or feed loss is observation loss even when no synthetic cue reported it. */
     forceObservationLoss(atMs: number): PolicyEvent[] {
