@@ -265,9 +265,10 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     try {
       return await request(path, scopedSignal, method, body);
     } catch (error) {
-      // The cursor endpoint uses the same 404 code for an invalid page as for a missing resource.
-      const unavailablePage = path.startsWith('/sessions?limit=20&cursor=')
-        && error instanceof GateProblem && error.code === 'resource_unavailable';
+      // A collection 404 stays in the authorized Sessions view, including stale cursors.
+      const historyList = path === '/sessions' || path.startsWith('/sessions?');
+      const unavailablePage = historyList && error instanceof GateProblem
+        && error.status === 404 && error.code === 'resource_unavailable';
       if (!scopedSignal.aborted && !unavailablePage) showAccessProblem(error);
       throw error;
     }

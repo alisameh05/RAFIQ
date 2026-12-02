@@ -199,7 +199,8 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
         .then(parseSessionList);
     }
     function cursorUnavailable(error: unknown) {
-      return cursors.length > 0 && error instanceof GateProblem && error.code === 'resource_unavailable';
+      return cursors.length > 0 && error instanceof GateProblem
+        && error.status === 404 && error.code === 'resource_unavailable';
     }
     try {
       let page: SessionPage;
@@ -317,7 +318,8 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
       <h2 ref={resultsHeading} tabIndex={-1}>Session history</h2>
       {busy && <p role="status">{history ? 'Loading another page…' : 'Loading sessions…'}</p>}
       {failure && <div className="profile-actions">
-        <p role="alert">{failure.expired ? 'This page is no longer available.' : 'Couldn’t load sessions.'}</p>
+        <p role="alert">{failure.expired ? 'This page is no longer available.'
+          : history ? 'Couldn’t load sessions.' : 'Session history is currently unavailable.'}</p>
         <button className="entry-action entry-secondary" type="button"
           onClick={() => changePage(failure.expired ? [] : failure.cursors, failure.saved)}>
           {failure.expired ? 'Reload sessions' : 'Retry'}
