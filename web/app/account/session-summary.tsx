@@ -36,9 +36,10 @@ const unknownDisposition: ReachingDisposition = {
   gates: [],
 };
 
-export function SessionSummary({ sessionId, accountId, request, headingRef }: {
+export function SessionSummary({ sessionId, accountId, fixture, request, headingRef }: {
   sessionId: string;
   accountId: string;
+  fixture: boolean;
   request: GateRequest;
   headingRef: RefObject<HTMLHeadingElement | null>;
 }) {
@@ -143,6 +144,11 @@ export function SessionSummary({ sessionId, accountId, request, headingRef }: {
   const durable = sync?.durableItemIds.length ?? 0;
 
   if (load === 'ready' && record && interrupted) {
+    if (!fixture) return <>
+      <h1 ref={headingRef} tabIndex={-1}>Session recovery</h1>
+      <p role="status">Private recovery is unavailable in this environment. The camera is off.</p>
+      <Link href={privatePath('sessions')}>Return to Sessions</Link>
+    </>;
     return <InterruptedRecovery record={record} accountId={accountId} request={request}
       headingRef={headingRef}
       onRecovered={() => { setInterrupted(false); setAttempt((value) => value + 1); }} />;

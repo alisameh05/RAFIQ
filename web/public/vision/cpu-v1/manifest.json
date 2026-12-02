@@ -1,0 +1,112 @@
+{
+  "format": 1,
+  "versions": {
+    "catalog": "rafiq-phase2-catalog-1",
+    "policy": "rafiq-phase2-policy-1"
+  },
+  "runtimes": {
+    "@mediapipe/tasks-vision": {
+      "version": "1.2.3",
+      "source": "https://registry.npmjs.org/@mediapipe/tasks-vision/-/tasks-vision-1.2.3.tgz",
+      "integrity": "sha512-sxJyfhbN+EamexhaaCmUlw7v8vWWMum7VDsORe6d4c8Dk/xlI4qiIgoSw9cE9hpvYhVRRVLIA8y605FbqWkNeQ=="
+    },
+    "onnxruntime-web": {
+      "version": "1.31.1",
+      "source": "https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.31.1.tgz",
+      "integrity": "sha512-5GeH+bWQ+HxM10z7erGlsWqryrwMbSvm/1tkIsKTT48g0fI19VXVVC435t4t7VsPdSQeS7NmuZPXrQ73k82URw=="
+    }
+  },
+  "assets": {
+    "faceModel": {
+      "filename": "face_landmarker.task",
+      "source": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+      "revision": "float16/1, GCS generation 1683136941468629",
+      "license": "Apache-2.0",
+      "licenseFile": "apache-2.0.txt",
+      "bytes": 3758596,
+      "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
+    },
+    "handModel": {
+      "filename": "hand_landmarker.task",
+      "source": "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      "revision": "float16/1, GCS generation 1682480005356399",
+      "license": "Apache-2.0",
+      "licenseFile": "apache-2.0.txt",
+      "bytes": 7819105,
+      "sha256": "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
+    },
+    "objectModel": {
+      "filename": "nanodet.onnx",
+      "source": "https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_nanodet/object_detection_nanodet_2022nov.onnx",
+      "revision": "48b10fa505aeb51fbd127fc60a5c660040e823b7",
+      "license": "Apache-2.0",
+      "licenseFile": "apache-2.0.txt",
+      "bytes": 3800954,
+      "sha256": "4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186"
+    },
+    "mediaPipeLoader": {
+      "filename": "vision_wasm_internal.js",
+      "source": "https://registry.npmjs.org/@mediapipe/tasks-vision/-/tasks-vision-1.2.3.tgz",
+      "revision": "1.2.3",
+      "license": "Apache-2.0",
+      "licenseFile": "apache-2.0.txt",
+      "bytes": 336624,
+      "sha256": "2aa5fd3fdd3d8208cd7587df0bb19fb6925c4ea16a76dd025aedc1f64d6a6309"
+    },
+    "mediaPipeWasm": {
+      "filename": "vision_wasm_internal.wasm",
+      "source": "https://registry.npmjs.org/@mediapipe/tasks-vision/-/tasks-vision-1.2.3.tgz",
+      "revision": "1.2.3",
+      "license": "Apache-2.0",
+      "licenseFile": "apache-2.0.txt",
+      "bytes": 14665716,
+      "sha256": "225bc06c0f51a9cf31fea0e9e0b0243e9e01fb5ef332cc1a7fa6656dbdfdaabf"
+    },
+    "onnxLoader": {
+      "filename": "ort-wasm-simd-threaded.mjs",
+      "source": "https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.31.1.tgz",
+      "revision": "1.31.1",
+      "license": "MIT",
+      "licenseFile": "onnxruntime-mit.txt",
+      "bytes": 24738,
+      "sha256": "30ed0b5cd1182ede931fea448afb567d4dc705ec957af09f108a2be5f770dac3"
+    },
+    "onnxWasm": {
+      "filename": "ort-wasm-simd-threaded.wasm",
+      "source": "https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.31.1.tgz",
+      "revision": "1.31.1",
+      "license": "MIT",
+      "licenseFile": "onnxruntime-mit.txt",
+      "bytes": 14848852,
+      "sha256": "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d"
+    },
+    "apacheLicense": {
+      "filename": "apache-2.0.txt",
+      "source": "https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_nanodet/LICENSE",
+      "revision": "48b10fa505aeb51fbd127fc60a5c660040e823b7",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "onnxLicense": {
+      "filename": "onnxruntime-mit.txt",
+      "source": "https://files.pythonhosted.org/packages/59/bf/a1d282b4c753ba3e9b31f4c11abd2bc2390513dc5e3792ca3b78e42401c3/onnxruntime-1.31.1-cp313-cp313-win_amd64.whl",
+      "revision": "1.31.1, onnxruntime/LICENSE",
+      "bytes": 1094,
+      "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+    },
+    "onnxNotices": {
+      "filename": "onnxruntime-third-party.txt",
+      "source": "https://files.pythonhosted.org/packages/59/bf/a1d282b4c753ba3e9b31f4c11abd2bc2390513dc5e3792ca3b78e42401c3/onnxruntime-1.31.1-cp313-cp313-win_amd64.whl",
+      "revision": "1.31.1, onnxruntime/ThirdPartyNotices.txt",
+      "bytes": 344457,
+      "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+    },
+    "bundleNotices": {
+      "filename": "NOTICES.txt",
+      "source": null,
+      "revision": "RAFIQ cpu-v1",
+      "bytes": 922,
+      "sha256": "ebed191156c07cf33274a8fca71b54b34e0e21881eddf18ba4e61e2d529a829a"
+    }
+  }
+}
