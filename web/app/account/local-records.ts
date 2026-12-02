@@ -197,27 +197,27 @@ export function makeMeasurement(base: ItemBase, seriesVersion: string,
 }
 
 export function makeDetection(base: ItemBase, behavior: BehaviorCode, startMs: number,
-  endMs: number, confidence: number, measurementRefs: string[] = []): Detection {
+  endMs: number, confidence: number, measurementRefs: string[] = [], id: string = crypto.randomUUID()): Detection {
   return parseLocalItem({
-    itemId: crypto.randomUUID(), sessionId: base.sessionId, schemaVersion: LOCAL_ITEM_SCHEMA,
+    itemId: id, sessionId: base.sessionId, schemaVersion: LOCAL_ITEM_SCHEMA,
     versions: base.versions, captureTime: new Date().toISOString(), kind: 'detection',
     behavior, startMs, endMs, confidence, measurementRefs,
   }) as Detection;
 }
 
 export function makeIncident(base: ItemBase, startMs: number, endMs: number,
-  detectionIds: string[]): Incident {
+  detectionIds: string[], id: string = crypto.randomUUID()): Incident {
   return parseLocalItem({
-    itemId: crypto.randomUUID(), sessionId: base.sessionId, schemaVersion: LOCAL_ITEM_SCHEMA,
+    itemId: id, sessionId: base.sessionId, schemaVersion: LOCAL_ITEM_SCHEMA,
     versions: base.versions, captureTime: new Date().toISOString(), kind: 'incident',
     startMs, endMs, detectionIds,
   }) as Incident;
 }
 
 export function makeWarning(base: ItemBase, incidentId: string, detectionIds: string[],
-  level: 1 | 2, atMs: number): Warning {
+  level: 1 | 2, atMs: number, id: string = crypto.randomUUID()): Warning {
   return parseLocalItem({
-    itemId: crypto.randomUUID(), sessionId: base.sessionId, schemaVersion: LOCAL_ITEM_SCHEMA,
+    itemId: id, sessionId: base.sessionId, schemaVersion: LOCAL_ITEM_SCHEMA,
     versions: base.versions, captureTime: new Date().toISOString(), kind: 'warning',
     incidentId, detectionIds, level, atMs,
   }) as Warning;

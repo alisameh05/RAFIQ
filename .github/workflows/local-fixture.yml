@@ -37,7 +37,8 @@ jobs:
         run: |
           npm run build
           npm run test:e2e -- landing.spec.ts driver-access.spec.ts controlled-use.spec.ts \
-            mon-01.spec.ts mon-02.spec.ts mon-03.spec.ts mon-04.spec.ts mon-05.spec.ts
+            mon-01.spec.ts mon-02.spec.ts mon-03.spec.ts mon-04.spec.ts mon-05.spec.ts \
+            nanodet.spec.ts vision-bundle.spec.ts
       - name: Verify the gated landing film and accessible media fallback
         working-directory: web
         env:

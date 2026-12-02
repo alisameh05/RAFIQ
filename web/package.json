@@ -8,7 +8,9 @@
   },
   "packageManager": "npm@11.19.1",
   "scripts": {
+    "prebuild": "npm run verify:vision",
     "build": "next build",
+    "verify:vision": "node scripts/verify-vision-bundle.mjs",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
@@ -16,7 +18,9 @@
   },
   "dependencies": {
     "@clerk/nextjs": "7.10.6",
+    "@mediapipe/tasks-vision": "1.2.3",
     "next": "16.4.6",
+    "onnxruntime-web": "1.31.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
