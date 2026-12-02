@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test';
 import {
-  createWarningPolicy, type PolicyEvent, SYNTHETIC_POLICY,
+  createWarningPolicy, LIVE_OBSERVATION_TIMING, type PolicyEvent, SYNTHETIC_POLICY,
 } from '../app/account/warning-policy';
 import { deriveCues, type FrameResult, type SyntheticCues } from '../app/account/vision-frame';
+import { createEmergencyFixture } from '../app/account/emergency-fixture';
 
 function frame(atMs: number, positives: Partial<SyntheticCues> = {}, feedUsable = true): FrameResult {
   return {
@@ -31,6 +32,39 @@ test('MON-04 applies exact dwell and stronger thresholds at synthetic times', ()
   expect(events.find((event) => event.type === 'escalation')?.atMs).toBe(
     SYNTHETIC_POLICY.drowsiness.strongMs,
   );
+});
+
+test('MON-04 gives missing live frames no dwell credit and preserves class confidence', () => {
+  const policy = createWarningPolicy(undefined, LIVE_OBSERVATION_TIMING);
+  function observed(atMs: number) {
+    const result = frame(atMs, { eyeClosure: true, confidence: 0.95 });
+    result.cues.confidenceByBehavior = { drowsiness: 0.63 };
+    return policy.ingest(result);
+  }
+  for (let atMs = 0; atMs <= 1_900; atMs += 100) expect(observed(atMs)).toEqual([]);
+  expect(observed(2_100)).toEqual([]);
+  const warning = observed(2_200).find((event) => event.type === 'warning');
+  expect(warning?.detection).toMatchObject({ startMs: 0, endMs: 2_200, confidence: 0.63 });
+});
+
+test('MON-04 fixture countdown survives acknowledgment and stops on loss or revocation', () => {
+  const policy = createWarningPolicy();
+  const emergency = createEmergencyFixture();
+  for (let time = 0; time <= 10_000; time += 100) {
+    policy.ingest(frame(time, { eyeClosure: true }));
+    emergency.observe(time, true);
+  }
+  const incident = policy.snapshot().activeIncident;
+  expect(incident).not.toBeNull();
+  expect(emergency.snapshot(10_000)).toEqual({ state: 'countdown', deadlineMs: 25_000 });
+  policy.acknowledge(incident!.id, 10_100);
+  expect(emergency.observe(10_100, true)).toEqual({ state: 'countdown', deadlineMs: 25_000 });
+  policy.forceObservationLoss(10_200);
+  expect(emergency.clear()).toEqual({ state: 'cleared', deadlineMs: null });
+  for (let time = 15_000; time <= 25_000; time += 100) emergency.observe(time, true);
+  expect(emergency.snapshot(25_000)).toEqual({ state: 'countdown', deadlineMs: 40_000 });
+  expect(emergency.revoke()).toEqual({ state: 'revoked', deadlineMs: null });
+  expect(emergency.observe(35_000, true)).toEqual({ state: 'revoked', deadlineMs: null });
 });
 
 test('MON-04 tolerates short gaps but clears longer gaps', () => {

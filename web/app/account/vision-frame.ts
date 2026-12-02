@@ -29,6 +29,7 @@ export type FrameCues = {
   availability: CueAvailability;
   positive: PositiveCues;
   confidence: number;
+  confidenceByBehavior?: Partial<Record<BehaviorCode, number>>;
 };
 
 export type FrameInput = {
