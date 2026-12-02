@@ -95,10 +95,10 @@ async function signInFixture(page: Page, driver: string) {
   }, { userId, sessionId, token });
 }
 
-async function installCamera(page: Page, initial: 'granted' | 'denied') {
-  await page.addInitScript(({ cameraId, initial }) => {
+async function installCamera(page: Page, initial: 'granted' | 'denied', dark = false) {
+  await page.addInitScript(({ cameraId, initial, dark }) => {
     const storedStops = Number(sessionStorage.getItem('syntheticCameraStopped') ?? 0);
-    const state = { mode: initial, stopped: Number.isFinite(storedStops) ? storedStops : 0 };
+    const state = { mode: initial, dark, stopped: Number.isFinite(storedStops) ? storedStops : 0 };
     Object.assign(window, { syntheticCamera: state });
     const originalContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
@@ -108,7 +108,7 @@ async function installCamera(page: Page, initial: 'granted' | 'denied') {
           getImageData() {
             const data = new Uint8ClampedArray(160 * 120 * 4);
             for (let index = 0; index < data.length; index += 4) {
-              const shade = (index / 4) % 2 === 0 ? 200 : 40;
+              const shade = state.dark ? 5 : (index / 4) % 2 === 0 ? 200 : 40;
               data[index] = shade;
               data[index + 1] = shade;
               data[index + 2] = shade;
@@ -144,7 +144,7 @@ async function installCamera(page: Page, initial: 'granted' | 'denied') {
       }
       return stream;
     };
-  }, { cameraId, initial });
+  }, { cameraId, initial, dark });
 }
 
 async function setCameraMode(page: Page, mode: 'granted' | 'denied') {
@@ -169,10 +169,12 @@ function sessionRecord(sessionId: string, payload: Record<string, unknown>, ende
   };
 }
 
-async function routeApi(page: Page, options: { failAdmission?: boolean } = {}) {
+async function routeApi(page: Page, options: { failAdmission?: boolean; admissionResponses?: Array<'lost' | 'malformed'> } = {}) {
   let failAdmission = options.failAdmission ?? false;
   let acceptedVersion = 'controlled-use-1';
   const starts: Record<string, unknown>[] = [];
+  const startRequests: Array<{ id: string; body: string | null }> = [];
+  const admissionResponses = [...(options.admissionResponses ?? [])];
   const ends: Record<string, unknown>[] = [];
   const sessions = new Map<string, Record<string, unknown>>();
   const syncs = new Map<string, { sessionId: string; receipts: Record<string, unknown>[]; durableItemIds: string[] }>();
@@ -232,10 +234,15 @@ async function routeApi(page: Page, options: { failAdmission?: boolean } = {}) {
     if (request.method() === 'PUT' && !match[2]) {
       const body = request.postDataJSON() as Record<string, unknown>;
       starts.push(body);
+      startRequests.push({ id: sessionId, body: request.postData() });
       if (failAdmission) return route.fulfill({ status: 503, json: { code: 'account_unavailable' } });
-      const record = sessionRecord(sessionId, body);
+      const existing = sessions.get(sessionId);
+      const record = existing ?? sessionRecord(sessionId, body);
       sessions.set(sessionId, record);
-      return route.fulfill({ status: 201, json: record });
+      const outcome = admissionResponses.shift();
+      if (outcome === 'lost') return route.abort('failed');
+      if (outcome === 'malformed') return route.fulfill({ status: existing ? 200 : 201, body: '{' });
+      return route.fulfill({ status: existing ? 200 : 201, json: record });
     }
     if (request.method() === 'PUT' && match[2] === '/sync') {
       const body = request.postDataJSON() as { items?: Array<{ itemId: string }> };
@@ -271,7 +278,7 @@ async function routeApi(page: Page, options: { failAdmission?: boolean } = {}) {
     return route.fulfill({ json: record });
   });
   return {
-    starts, ends, syncs,
+    starts, startRequests, ends, syncs, sessions,
     allowAdmission() { failAdmission = false; },
     setAcceptedVersion(value: string) { acceptedVersion = value; },
   };
@@ -362,7 +369,7 @@ test('MON-01 blocks a denied camera and retries failed admission without losing 
   await expect(start).toHaveAttribute('aria-disabled', 'false');
 
   await start.click();
-  await expect(main.getByRole('alert')).toContainText('The session was not started');
+  await expect(main.getByRole('alert')).toContainText('The session start could not be confirmed');
   await expect(page).toHaveURL(/\/account\/readiness$/);
   expect(starts).toHaveLength(1);
 
@@ -370,6 +377,83 @@ test('MON-01 blocks a denied camera and retries failed admission without losing 
   await start.click();
   await expect(page).toHaveURL(/\/account\/session\?session=/);
   expect(starts).toHaveLength(2);
+});
+
+test('MON-01 replays the exact admission after a lost or malformed response', async ({ page }) => {
+  await signInFixture(page, 'mon-replay');
+  await installCamera(page, 'granted');
+  const { startRequests, sessions } = await routeApi(page, { admissionResponses: ['lost', 'malformed'] });
+  const main = page.getByRole('main');
+
+  await page.goto(origin + '/account/readiness');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  const start = main.getByRole('button', { name: 'Start session' });
+  await expect(start).toHaveAttribute('aria-disabled', 'false');
+  await start.evaluate((button) => {
+    (button as HTMLButtonElement).click();
+    (button as HTMLButtonElement).click();
+  });
+
+  await expect(main.getByRole('alert')).toContainText('The session start could not be confirmed');
+  await expect(page).toHaveURL(/\/account\/readiness$/);
+  expect(startRequests).toHaveLength(1);
+  expect(sessions.size).toBe(1);
+
+  await start.click();
+  await expect(main.getByRole('alert')).toContainText('The session start could not be confirmed');
+  await expect(page).toHaveURL(/\/account\/readiness$/);
+  expect(startRequests).toHaveLength(2);
+  expect(startRequests[1]).toEqual(startRequests[0]);
+
+  await start.click();
+  await expect(page).toHaveURL(/\/account\/session\?session=/);
+  expect(new URL(page.url()).searchParams.get('session')).toBe(startRequests[0].id);
+  expect(startRequests).toHaveLength(3);
+  expect(startRequests[2]).toEqual(startRequests[0]);
+  expect(sessions.size).toBe(1);
+});
+
+test('MON-01 explains a dark preview and rechecks without dropping the live camera', async ({ page }) => {
+  await signInFixture(page, 'mon-dark');
+  await installCamera(page, 'granted', true);
+  await routeApi(page);
+  const main = page.getByRole('main');
+
+  await page.goto(origin + '/account/readiness');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await expect(main.getByRole('status').filter({ hasText: 'The image is too dark. Move into better light' })).toBeVisible();
+  const start = main.getByRole('button', { name: 'Start session' });
+  await expect(start).toHaveAttribute('aria-disabled', 'true');
+
+  await page.evaluate(() => {
+    (window as unknown as { syntheticCamera: { dark: boolean } }).syntheticCamera.dark = false;
+  });
+  await main.getByRole('button', { name: 'Recheck view' }).click();
+  await expect(main.getByRole('status').filter({ hasText: 'Camera view is usable' })).toBeVisible();
+  await expect(start).toHaveAttribute('aria-disabled', 'false');
+  expect(await cameraStopped(page)).toBe(0);
+});
+
+test('MON-01 hands a restriction during admission to the account gate and stops the camera', async ({ page }) => {
+  await signInFixture(page, 'mon-restricted');
+  await installCamera(page, 'granted');
+  const { sessions } = await routeApi(page);
+  await page.route(sessionsApi + '**', (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    if (route.request().method() !== 'PUT') return route.fallback();
+    return route.fulfill({ status: 403, json: { code: 'account_restricted' } });
+  });
+  const main = page.getByRole('main');
+  await page.goto(origin + '/account/readiness');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  const start = main.getByRole('button', { name: 'Start session' });
+  await expect(start).toHaveAttribute('aria-disabled', 'false');
+  await start.click();
+
+  await expect(main.getByRole('heading', { name: 'Account restricted' })).toBeFocused();
+  await expect(main.getByLabel('Live camera preview')).toHaveCount(0);
+  expect(await cameraStopped(page)).toBe(1);
+  expect(sessions.size).toBe(0);
 });
 
 test('MON-01 cancel stops the camera and restores dashboard focus', async ({ page }) => {
