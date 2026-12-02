@@ -573,6 +573,49 @@ test('D05 fences a hidden status read and keeps focus when a retry resolves', as
   }
 });
 
+test('D01 shows first use and opens the latest owned session from Dashboard', async ({ page }) => {
+  await signInFixture(page, 'd01-recent');
+  const newest = endedRecord(randomUUID(), 45);
+  const older = endedRecord(randomUUID(), 20);
+  await summaryFixture(page, newest);
+  let items: unknown[] = [];
+  await page.route((url) => url.origin + url.pathname === sessionsApi, (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    expect(new URL(route.request().url()).searchParams.get('limit')).toBe('5');
+    return route.fulfill({ json: { items, nextCursor: null } });
+  });
+
+  const main = page.getByRole('main');
+  await page.goto(origin + '/account/dashboard');
+  await expect(main.getByText('No sessions yet.')).toBeVisible();
+  await expect(main.getByRole('link', { name: 'Start session' })).toBeVisible();
+
+  items = [newest, older];
+  await page.reload();
+  await expect(main.getByRole('heading', { name: 'Recent sessions' })).toBeVisible();
+  await expect(main.getByRole('link', { name: 'View all sessions' })).toHaveAttribute('href', '/account/sessions');
+  const summaries = main.getByRole('link', { name: 'Check processing' });
+  await expect(summaries).toHaveCount(2);
+  await expect(summaries.first()).toHaveAttribute('href', '/account/summary?session=' + newest.sessionId);
+  await summaries.first().focus();
+  await page.keyboard.press('Enter');
+  await expect(main.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+});
+
+test('D01 reports a malformed history response and keeps Start session accessible', async ({ page }) => {
+  await signInFixture(page, 'd01-malformed-history');
+  await routeApi(page);
+  await page.route((url) => url.origin + url.pathname === sessionsApi, (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    return route.fulfill({ json: { items: null, nextCursor: null } });
+  });
+
+  await page.goto(origin + '/account/dashboard');
+  const main = page.getByRole('main');
+  await expect(main.getByRole('alert')).toHaveText('Recent sessions are unavailable. Open Sessions to retry.');
+  await expect(main.getByRole('link', { name: 'Start session' })).toBeVisible();
+});
+
 test('D06 restores the same older row after Browser Back and authorized in-app Back', async ({ page }) => {
   await signInFixture(page, 'd06-back');
   await page.emulateMedia({ reducedMotion: 'reduce' });

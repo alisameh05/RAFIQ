@@ -128,7 +128,7 @@ export function RecentSessions({ request }: { request: GateRequest }) {
       if (controller.signal.aborted) return;
       setPage(parseSessionList(result));
       setLoad('ready');
-    }, () => {
+    }).catch(() => {
       if (!controller.signal.aborted) setLoad('failed');
     });
     return () => controller.abort();
