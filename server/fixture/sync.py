@@ -126,11 +126,11 @@ def prior_item(connection: Connection, item_id: UUID):
     """), {"id": item_id}).mappings().one_or_none()
 
 
-def classify_prior_item(row, item: SyncItem, owner: UUID, session_id: UUID) -> dict:
+def classify_prior_item(row, item: SyncItem, owner: UUID, session_id: UUID) -> tuple[str, str | None]:
     if row["session_id"] != session_id or row["driver_id"] != owner:
-        return dict(row), "conflict", "A record ID belongs to another owner or session"
+        return "conflict", "A record ID belongs to another owner or session"
     if row["payload"] != item.payload:
-        return dict(row), "conflict", "A different payload was already committed for this ID"
+        return "conflict", "A different payload was already committed for this ID"
     metadata_differs = (
         row["kind"] != item.kind
         or row["schema_version"] != item.schemaVersion
@@ -138,16 +138,15 @@ def classify_prior_item(row, item: SyncItem, owner: UUID, session_id: UUID) -> d
         or row["end_ms"] != item.endMs
     )
     if metadata_differs:
-        return dict(row), "conflict", "A different record was already committed for this ID"
-    return dict(row), "duplicate", None
+        return "conflict", "A different record was already committed for this ID"
+    if row["status"] == "committed":
+        return "duplicate", None
+    return row["status"], row["detail"]
 
 
 def prior_receipt_response(row, item: SyncItem, owner: UUID, session_id: UUID) -> dict:
-    row, status, detail = classify_prior_item(row, item, owner, session_id)
-    return {
-        "itemId": str(item.itemId), "status": status, "detail": detail,
-        "durableAt": row["durable_at"].isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-    }
+    status, detail = classify_prior_item(row, item, owner, session_id)
+    return {**receipt_response(row), "status": status, "detail": detail}
 
 
 def store_device_key(connection: Connection, owner: UUID, wrapped: WrappedKey) -> dict:
@@ -228,16 +227,13 @@ def unwrap_device_key(connection: Connection, owner: UUID, request: KeyUnwrap) -
 
 
 def sync_items(connection: Connection, owner: UUID, session_id: UUID, batch: SyncBatch) -> dict:
-    session = owned_session(connection, owner, session_id)
+    session = owned_session(connection, owner, session_id, for_write=True)
     if session["state"] == "ended":
         raise SessionProblem(409, "session_ended", "This session has ended")
     key = connection.execute(text("""
         SELECT device_id FROM rafiq_fixture.device_keys WHERE id = :id AND driver_id = :owner
     """), {"id": batch.keyId, "owner": owner}).scalar_one_or_none()
-    device = connection.execute(text("""
-        SELECT device_id FROM rafiq_fixture.sessions WHERE id = :id AND driver_id = :owner
-    """), {"id": session_id, "owner": owner}).scalar_one()
-    if key is None or key != device:
+    if key is None or key != session["device_id"]:
         raise SessionProblem(409, "device_key_mismatch", "The key is not bound to this session device")
 
     receipts: list[dict] = []
@@ -301,16 +297,16 @@ def required_items_committed(connection: Connection, owner: UUID, session_id: UU
                               required: list[UUID]) -> tuple[bool, int | None]:
     if not required:
         return False, None
-    names = ", ".join(":" + f"id{index}" for index in range(len(required)))
-    parameters = {"owner": owner, "session": session_id}
-    parameters.update({f"id{index}": value for index, value in enumerate(required)})
-    rows = connection.execute(text(f"""
-        SELECT i.item_id, i.kind, i.end_ms, r.status
+    # Every committed kind on the current records route belongs in the manifest.
+    # Cap the read at one extra row to detect omissions on oversized sessions.
+    rows = connection.execute(text("""
+        SELECT i.item_id, i.kind, i.end_ms
         FROM rafiq_fixture.session_items i
-        JOIN rafiq_fixture.sync_receipts r ON r.item_id = i.item_id AND r.session_id = i.session_id
-        WHERE i.session_id = :session AND i.driver_id = :owner AND i.item_id IN ({names})
-    """), parameters).mappings().all()
-    committed = {row["item_id"] for row in rows if row["status"] == "committed"}
+        JOIN rafiq_fixture.sync_receipts r USING (item_id, session_id, driver_id)
+        WHERE i.session_id = :session AND i.driver_id = :owner AND r.status = 'committed'
+        LIMIT :limit
+    """), {"session": session_id, "owner": owner, "limit": len(required) + 1}).mappings().all()
+    committed = {row["item_id"] for row in rows}
     if committed != set(required):
         return False, None
     ends = [row["end_ms"] for row in rows if row["kind"] == "observationInterval" and row["end_ms"] is not None]

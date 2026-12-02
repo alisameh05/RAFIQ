@@ -1,0 +1,16 @@
+RAFIQ browser vision bundle cpu-v1
+
+MediaPipe Tasks Vision 1.2.3, Face Landmarker float16/1 and Hand Landmarker
+float16/1 are from Google. The Apache 2.0 license is included. Model identity
+and redistribution terms are documented in the upstream model cards.
+https://huggingface.co/litert-community/MediaPipe-FaceLandmarker
+https://huggingface.co/litert-community/MediaPipe-HandLandmarker-Full
+
+The NanoDet model is from OpenCV Zoo (Apache 2.0). RAFIQ's preprocessing and
+box decoder follow the Python reference at the pinned OpenCV Zoo revision.
+https://github.com/opencv/opencv_zoo/blob/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_nanodet/README.md
+
+ONNX Runtime Web 1.31.1 is from Microsoft Corporation under the MIT license.
+The MIT license and upstream third-party notices accompany this bundle.
+https://www.npmjs.com/package/onnxruntime-web/v/1.31.1
+https://pypi.org/project/onnxruntime/1.31.1/

@@ -1,15 +1,15 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState, type RefObject } from 'react';
-import { privatePath } from '../account-entry/return';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import {
   analyticsLabel, dispositionLabel, parseAnalyticsStatus, parseReachingDisposition,
   type AnalyticsStatus, type ReachingDisposition,
 } from './evaluation';
+import { historyBackHref } from './session-history';
 import { InterruptedRecovery } from './session-recovery';
 import {
-  GateRequest, parseSession, parseSyncState, type SessionRecord, type SyncState,
+  canRetryRead, GateProblem, parseSession, parseSyncState, type GateRequest, type SessionRecord, type SyncState,
 } from './session-contract';
 
 function displayTime(value: string | null) {
@@ -27,187 +27,310 @@ function stored(key: string) {
   }
 }
 
-const unavailableAnalytics: AnalyticsStatus = {
-  state: 'unavailable', reason: 'Analytics could not be checked.', result: null,
-};
 const unknownDisposition: ReachingDisposition = {
   state: 'pending', enabled: false, criteriaVersion: 'reaching-criteria-1',
   summary: 'Reaching is Pending until approved evidence passes every gate.',
   gates: [],
 };
 
-export function SessionSummary({ sessionId, accountId, request, headingRef }: {
+type StatusScope = 'session' | 'records' | 'analytics';
+type ReadFailure = { retryable: boolean };
+type SummaryData = {
+  record: SessionRecord | null;
+  sync: SyncState | null;
+  analytics: AnalyticsStatus | null;
+  disposition: ReachingDisposition | null;
+  failures: Partial<Record<StatusScope, ReadFailure>>;
+  interrupted: boolean;
+};
+
+const initialState: SummaryData = {
+  record: null, sync: null, analytics: null, disposition: null, failures: {}, interrupted: false,
+};
+const initialDelay = 2_000;
+const maximumDelay = 15_000;
+const timerLimit = 2_147_483_647;
+
+export function SessionSummary({ sessionId, accountId, request, active, fixture, headingRef }: {
   sessionId: string;
   accountId: string;
   request: GateRequest;
+  active: boolean;
+  fixture: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
 }) {
-  const [record, setRecord] = useState<SessionRecord | null>(null);
-  const [sync, setSync] = useState<SyncState | null>(null);
-  const [analytics, setAnalytics] = useState<AnalyticsStatus>(unavailableAnalytics);
-  const [disposition, setDisposition] = useState<ReachingDisposition>(unknownDisposition);
-  const [load, setLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
-  const [attempt, setAttempt] = useState(0);
-  const [interrupted, setInterrupted] = useState(false);
+  const [data, setData] = useState<SummaryData>(initialState);
+  const [recoveryRevision, setRecoveryRevision] = useState(0);
+  const [checking, setChecking] = useState<StatusScope | null>(null);
+  const [retryBlocked, setRetryBlocked] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
+  const snapshot = useRef(data);
+  const clock = useRef({ delay: initialDelay, dueAt: 0, retryAt: 0 });
+  const check = useRef<((scope: StatusScope) => void) | null>(null);
+  const focusAfterUpdate = useRef<StatusScope | null>(null);
+  const recordsHeading = useRef<HTMLHeadingElement>(null);
+  const analyticsHeading = useRef<HTMLHeadingElement>(null);
+  const read = useEffectEvent((path: string, signal: AbortSignal) => request(path, signal));
 
   useEffect(() => {
-    const controller = new AbortController();
-    request('/sessions/' + sessionId, controller.signal).then((result) => {
-      if (controller.signal.aborted) return;
-      const parsed = parseSession(result);
-      const marker = stored('rafiq-session-interrupted-' + sessionId);
-      const isInterrupted = parsed.state !== 'ended' && marker !== null;
-      setInterrupted(isInterrupted);
-      if (marker !== null && !isInterrupted) {
-        try { sessionStorage.removeItem('rafiq-session-interrupted-' + sessionId); } catch { /* nothing to clear */ }
-      }
-      setRecord(parsed);
-      setLoad('ready');
-    }, () => {
-      if (!controller.signal.aborted) setLoad('failed');
-    });
-    return () => controller.abort();
-    // The request is fenced by the gate's Clerk session and this explicit retry.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, attempt]);
+    if (!active) return;
+    let timer: number | undefined;
+    let current: AbortController | null = null;
+    let manual: StatusScope | null = null;
+    const timing = clock.current;
+    const sessionPath = '/sessions/' + sessionId;
 
-  useEffect(() => {
-    if (load !== 'ready' || interrupted) return;
-    const controller = new AbortController();
-    void Promise.allSettled([
-      request('/sessions/' + sessionId + '/sync', controller.signal),
-      request('/sessions/' + sessionId + '/analytics', controller.signal),
-      request('/qualification/reaching', controller.signal),
-    ]).then(([syncResult, analyticsResult, dispositionResult]) => {
-      if (controller.signal.aborted) return;
-      if (syncResult.status === 'fulfilled') {
-        try { setSync(parseSyncState(syncResult.value)); } catch { setSync(null); }
+    function abort() {
+      window.clearTimeout(timer);
+      current?.abort();
+      current = null;
+      manual = null;
+    }
+
+    function arm() {
+      window.clearTimeout(timer);
+      if (document.hidden || current) return;
+      const now = Date.now();
+      const waiting = timing.retryAt > now;
+      setRetryBlocked(waiting);
+      const wakeAt = waiting && timing.dueAt === Infinity
+        ? timing.retryAt : Math.max(timing.dueAt, timing.retryAt);
+      if (wakeAt === Infinity) return;
+      timer = window.setTimeout(() => {
+        if (document.hidden) return;
+        if (timing.retryAt > Date.now() || timing.dueAt > Date.now()) arm();
+        else void refresh();
+      }, Math.min(timerLimit, Math.max(0, wakeAt - now)));
+    }
+
+    async function refresh(scope?: StatusScope) {
+      if (document.hidden || timing.retryAt > Date.now()) return;
+      if (scope) {
+        if (manual) return;
+        abort();
+        manual = scope;
+        setChecking(scope);
+        setAnnouncement('');
+        timing.delay = initialDelay;
+      } else if (current) {
+        return;
       }
-      if (analyticsResult.status === 'fulfilled') {
-        try { setAnalytics(parseAnalyticsStatus(analyticsResult.value)); } catch {
-          setAnalytics({ state: 'unavailable', reason: 'The analytics response failed validation.', result: null });
+      const controller = new AbortController();
+      current = controller;
+      const { signal } = controller;
+      const previous = snapshot.current;
+      const next: SummaryData = { ...previous, failures: { ...previous.failures } };
+
+      async function status<T>(statusScope: StatusScope, path: string, parse: (result: unknown) => T) {
+        try {
+          const value = parse(await read(path, signal));
+          delete next.failures[statusScope];
+          return value;
+        } catch (error) {
+          if (!signal.aborted) {
+            if (error instanceof GateProblem) timing.retryAt = Math.max(timing.retryAt, error.retryAt);
+            next.failures[statusScope] = { retryable: canRetryRead(error) };
+          }
+          return null;
         }
       }
-      if (dispositionResult.status === 'fulfilled') {
-        try { setDisposition(parseReachingDisposition(dispositionResult.value)); } catch { /* keep Pending */ }
+
+      const record = await status('session', sessionPath, (result) => {
+        const parsed = parseSession(result);
+        if (parsed.sessionId !== sessionId) throw new GateProblem('invalid_session', undefined, 422);
+        return parsed;
+      });
+      if (signal.aborted) return;
+      if (record) {
+        next.record = record;
+        const marker = stored('rafiq-session-interrupted-' + sessionId);
+        next.interrupted = record.state !== 'ended' && marker !== null;
+        if (marker !== null && !next.interrupted) {
+          try { sessionStorage.removeItem('rafiq-session-interrupted-' + sessionId); } catch { /* optional storage */ }
+        }
+        if (!next.interrupted) {
+          const [sync, analytics, disposition] = await Promise.all([
+            status('records', sessionPath + '/sync', (result) => {
+              const parsed = parseSyncState(result);
+              if (parsed.sessionId !== sessionId) throw new GateProblem('invalid_sync', undefined, 422);
+              return parsed;
+            }),
+            status('analytics', sessionPath + '/analytics', (result) => {
+              const parsed = parseAnalyticsStatus(result);
+              if (parsed.result && parsed.result.sessionId !== sessionId) {
+                throw new GateProblem('invalid_analytics', undefined, 422);
+              }
+              return parsed;
+            }),
+            previous.disposition ?? read('/qualification/reaching', signal).then(parseReachingDisposition).catch(() => null),
+          ]);
+          if (signal.aborted) return;
+          next.sync = sync ?? previous.sync;
+          next.analytics = analytics ?? previous.analytics;
+          next.disposition = disposition ?? previous.disposition;
+        }
       }
-    });
-    return () => controller.abort();
-    // All reads are scoped to the same authorized session and explicit retry.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [load, sessionId, attempt, interrupted]);
 
-  // D05 status polling: 2 s, doubling to a 15 s cap with jitter, only while processing
-  // is still possible and the view is visible. Terminal and denied views stop polling.
-  useEffect(() => {
-    if (load !== 'ready' || interrupted || !record) return;
-    if (record.analyticsState !== 'pending' && analytics.state !== 'pending') return;
-    let active = true;
-    let timer = 0;
-    let delay = 2000;
-    const poll = async () => {
-      if (!active || document.hidden) return;
-      const controller = new AbortController();
-      try {
-        const result = await request('/sessions/' + sessionId + '/analytics', controller.signal);
-        if (!active) return;
-        try {
-          const next = parseAnalyticsStatus(result);
-          setAnalytics(next);
-          if (next.state !== 'pending') return;
-        } catch { /* keep the last validated status */ }
-      } catch { /* keep polling until a terminal state or a retry */ }
-      if (!active) return;
-      delay = Math.min(15000, delay * 2);
-      timer = window.setTimeout(() => void poll(), Math.round(delay * (0.85 + Math.random() * 0.3)));
+      const pending = !next.interrupted && next.record !== null
+        && (next.record.state === 'syncing' || next.record.state === 'active' ||
+          ((next.analytics?.state ?? next.record.analyticsState) === 'pending'
+            && next.failures.analytics?.retryable !== false))
+        && next.failures.session?.retryable !== false;
+      const delay = timing.delay === initialDelay ? initialDelay
+        : Math.min(maximumDelay, Math.round(timing.delay * (0.85 + Math.random() * 0.3)));
+      timing.dueAt = pending ? Date.now() + delay : Infinity;
+      timing.delay = Math.min(maximumDelay, timing.delay * 2);
+      current = null;
+      manual = null;
+      setChecking(null);
+      const focusedRetry = (document.activeElement as HTMLElement | null)?.dataset.summaryRetry as StatusScope | undefined;
+      if (focusedRetry && !next.failures[focusedRetry]?.retryable) focusAfterUpdate.current = focusedRetry;
+      if (next.record?.state === 'ended' && next.analytics?.state === 'ready'
+        && (previous.record?.state !== 'ended' || previous.analytics?.state !== 'ready')) {
+        setAnnouncement('Analytics ready.');
+      } else if (scope) {
+        setAnnouncement(next.failures[scope] ? 'Couldn’t check the status.' : 'Status checked.');
+      }
+      snapshot.current = next;
+      setData(next);
+      arm();
+    }
+
+    const onVisibility = () => {
+      if (document.hidden) pause();
     };
-    const onVisible = () => {
-      if (document.hidden || !active) return;
-      window.clearTimeout(timer);
-      void poll();
-    };
-    timer = window.setTimeout(() => void poll(), 2000);
-    document.addEventListener('visibilitychange', onVisible);
+    function pause() {
+      abort();
+      setChecking(null);
+    }
+    check.current = (scope) => void refresh(scope);
+    window.addEventListener('pagehide', pause);
+    document.addEventListener('visibilitychange', onVisibility);
+    arm();
     return () => {
-      active = false;
-      window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', onVisible);
+      abort();
+      check.current = null;
+      window.removeEventListener('pagehide', pause);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-    // Polling is scoped to one admitted session and stops on terminal or denied state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [load, record?.analyticsState, sessionId, attempt, interrupted]);
+  }, [active, accountId, sessionId, recoveryRevision]);
 
-  const elapsed = record?.endedAt && record.startedAt
-    ? Math.max(0, Date.parse(record.endedAt) - Date.parse(record.startedAt)) : 0;
+  useLayoutEffect(() => {
+    const focused = focusAfterUpdate.current;
+    if (focused) {
+      focusAfterUpdate.current = null;
+      (focused === 'records' ? recordsHeading : focused === 'analytics' ? analyticsHeading : headingRef)
+        .current?.focus({ preventScroll: true });
+    }
+  }, [data, headingRef]);
+
+  const { record, sync, analytics, interrupted, failures } = data;
+  const disposition = data.disposition ?? unknownDisposition;
+  const result = record?.state === 'ended' && analytics?.state === 'ready' ? analytics.result : null;
   const clipChoice = stored('rafiq-session-recording-' + sessionId);
   const durable = sync?.durableItemIds.length ?? 0;
+  const back = <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>;
+  const retry = (scope: StatusScope) => failures[scope]?.retryable && <button
+    className="entry-action entry-secondary" type="button" data-summary-retry={scope}
+    aria-disabled={checking !== null || retryBlocked} onClick={() => check.current?.(scope)}>
+    {checking === scope ? 'Checking…' : 'Check again'}
+  </button>;
 
-  if (load === 'ready' && record && interrupted) {
-    return <InterruptedRecovery record={record} accountId={accountId} request={request}
+  const elapsed = record?.endedAt && record.startedAt
+    ? Math.max(0, Date.parse(record.endedAt) - Date.parse(record.startedAt)) : null;
+
+  if (record && interrupted) {
+    if (!fixture) return <>
+      <h1 ref={headingRef} tabIndex={-1}>Session recovery</h1>
+      <p role="status">Private recovery is unavailable in this environment. The camera is off.</p>
+      <div className="session-actions">{back}</div>
+    </>;
+    return <><InterruptedRecovery record={record} accountId={accountId} request={request}
       headingRef={headingRef}
-      onRecovered={() => { setInterrupted(false); setAttempt((value) => value + 1); }} />;
+      onRecovered={() => {
+        clock.current = { delay: initialDelay, dueAt: 0, retryAt: clock.current.retryAt };
+        snapshot.current = { ...snapshot.current, interrupted: false };
+        setRecoveryRevision((revision) => revision + 1);
+      }} />
+      <div className="session-actions">{back}</div></>;
   }
 
   return <div className="session-summary">
-    <h1 ref={headingRef} tabIndex={-1}>Session ended</h1>
-    {load === 'loading' && <p role="status">Loading session summary…</p>}
-    {load === 'failed' && <div className="profile-actions">
-      <p role="alert">This session summary is unavailable.</p>
-      <button className="entry-action entry-secondary" type="button"
-        onClick={() => { setLoad('loading'); setAttempt((value) => value + 1); }}>Retry</button>
+    <h1 ref={headingRef} tabIndex={-1}>{record?.finalizationKind === 'interrupted'
+      ? 'Session interrupted' : record?.state === 'ended' ? 'Session ended' : 'Session status'}</h1>
+    <p role="status" className="entry-status">{announcement}</p>
+    {!record && !failures.session && <p role="status">Loading session summary…</p>}
+    {failures.session && <div className="profile-actions">
+      <p role="alert">Couldn’t load session status.</p>
+      {retry('session')}
     </div>}
-    {load === 'ready' && record && <>
-      <p className="entry-notice">Synthetic session record. Local fixtures and queued records are not validated analytics or detection evidence.</p>
-      {record.finalizationKind === 'interrupted' && <p role="status" data-state="pending">
-        This session was finalized as interrupted at its last durable observation. The camera was off during recovery.
-      </p>}
+    {record && <>
+      {fixture && <p className="entry-notice">Synthetic session record. Local fixtures and queued records are not validated analytics or detection evidence.</p>}
+      {record.state === 'ended' && <p><strong>Camera off.</strong> Stopped before finalization.</p>}
       <dl className="summary-grid">
         <dt>Started</dt><dd>{displayTime(record.startedAt)}</dd>
         <dt>Ended</dt><dd>{displayTime(record.endedAt)}</dd>
         <dt>Time zone</dt><dd>{Intl.DateTimeFormat().resolvedOptions().timeZone}</dd>
-        <dt>Elapsed</dt><dd>{Math.round(elapsed / 1000)} seconds</dd>
+        <dt>Elapsed</dt><dd>{elapsed === null || !Number.isFinite(elapsed)
+          ? 'Not available' : `${Math.round(elapsed / 1000)} seconds`}</dd>
         <dt>Last durable observation</dt><dd>{record.lastDurableObservationMs === null
           ? 'Not available' : `${Math.round(record.lastDurableObservationMs / 1000)} seconds into the session`}</dd>
       </dl>
-      <section aria-labelledby="session-records-heading">
-        <h2 id="session-records-heading">Session records</h2>
+      {record.finalizationKind === 'interrupted' && <details>
+        <summary>How this session ended</summary>
+        <p>{record.lastDurableObservationMs === null ? 'This session was finalized as interrupted.'
+          : 'This session was finalized as interrupted at its last durable observation.'}</p>
+      </details>}
+      <section aria-label="Session status">
         <ul className="readiness-list">
-          <li data-ready={durable > 0}>
-            <strong>Session records</strong>
-            <span data-state={durable > 0 ? 'ready' : 'pending'}>{durable > 0
-              ? `${durable} required record${durable === 1 ? '' : 's'} committed with durable receipts.`
-              : sync === null ? 'Record status could not be confirmed.' : 'No durable receipts are available yet.'}</span>
+          <li data-ready={record.state === 'ended'}>
+            <h2 ref={recordsHeading} tabIndex={-1}>Session records</h2>
+            <span data-state={record.state === 'ended' ? 'ready' : 'pending'}>
+              {record.state === 'ended' ? 'Session records synced.' : 'Syncing session records.'}
+              {durable > 0 ? ` ${durable} required record${durable === 1 ? '' : 's'} committed with durable receipts.` : ''}
+            </span>
+            {failures.records && <><span>Couldn’t check record receipts.</span>{retry('records')}</>}
           </li>
-          <li data-ready={analytics.state === 'ready'}>
-            <strong>Analytics</strong>
-            <span data-state={analytics.state}>{analyticsLabel(analytics.state)}. {analytics.reason ?? ''}</span>
+          <li data-ready={result !== null}>
+            <h2 ref={analyticsHeading} tabIndex={-1}>Analytics</h2>
+            <span data-state={record.state === 'ended' ? analytics?.state : 'pending'}>
+              {record.state !== 'ended' ? 'Waiting for session records.'
+                : analytics ? `${analyticsLabel(analytics.state)}. ${analytics.reason ?? ''}`
+                  : failures.analytics ? 'Analytics status unavailable.' : 'Checking analytics status…'}
+            </span>
+            {failures.analytics && <><span>Couldn’t check analytics status.</span>{retry('analytics')}</>}
           </li>
-          <li data-ready={true}><strong>Camera</strong><span>Stopped before finalization.</span></li>
-          <li data-ready={false}>
-            <strong>Clip uploads (optional)</strong>
-            <span data-state={clipChoice === 'saved' ? 'pending' : 'unavailable'}>{clipChoice === 'saved'
-              ? 'Saved clip choice is not applied in this synthetic slice.'
-              : 'Recording off for this session'}</span>
+          <li>
+            <h2>Clip uploads (optional)</h2>
+            <span>{clipChoice === 'decline' ? 'Recording off for this session'
+              : 'Clip status is unavailable for this session.'}</span>
           </li>
         </ul>
-        {analytics.state === 'ready' && analytics.result && <div className="analytics-result">
-          <p>Provenance: {analytics.result.provenance.inputRevision} ·
-            {analytics.result.provenance.methodVersion} ·
-            {analytics.result.provenance.analysisVersion}. Independent rerun verified with
-            absolute error {analytics.result.provenance.validation.maxAbsoluteError}.</p>
-          <table>
-            <caption>Validated metrics</caption>
-            <thead><tr><th scope="col">Metric</th><th scope="col">Value</th><th scope="col">Unit</th></tr></thead>
-            <tbody>{analytics.result.metrics.map((metric) => <tr key={metric.code}>
-              <td>{metric.code}</td><td>{metric.value}</td><td>{metric.unit}</td>
-            </tr>)}</tbody>
-          </table>
-        </div>}
       </section>
+    </>}
+    <div className="session-actions">
+      {result && <a href="#session-details">Open session details</a>}
+      {back}
+    </div>
+    {result && <section id="session-details" className="analytics-result" tabIndex={-1}>
+      <h2>Session details</h2>
+      <p>Provenance: {result.provenance.inputRevision} ·
+        {result.provenance.methodVersion} ·
+        {result.provenance.analysisVersion}. Independent rerun verified with
+        absolute error {result.provenance.validation.maxAbsoluteError}.</p>
+      <table>
+        <caption>Validated metrics</caption>
+        <thead><tr><th scope="col">Metric</th><th scope="col">Value</th><th scope="col">Unit</th></tr></thead>
+        <tbody>{result.metrics.map((metric) => <tr key={metric.code}>
+          <td>{metric.code}</td><td>{metric.value}</td><td>{metric.unit}</td>
+        </tr>)}</tbody>
+      </table>
+    </section>}
+    {record && <>
       <section aria-labelledby="reaching-heading">
         <h2 id="reaching-heading">Reaching disposition</h2>
         <p data-state={disposition.state}>{dispositionLabel(disposition.state)} — {disposition.summary}</p>
-        <p>Criteria {disposition.criteriaVersion}. Fixture records cannot satisfy approval or held-out evidence gates.</p>
+        {fixture && <p>Criteria {disposition.criteriaVersion}. Fixture records cannot satisfy approval or held-out evidence gates.</p>}
         <ul className="readiness-list">
           {disposition.gates.map((gate) => <li key={gate.id} data-ready={gate.status === 'passed'}>
             <strong>{gate.label}</strong>
@@ -216,8 +339,5 @@ export function SessionSummary({ sessionId, accountId, request, headingRef }: {
         </ul>
       </section>
     </>}
-    <div className="session-actions">
-      <Link href={privatePath('sessions')} prefetch={false}>Back to Sessions</Link>
-    </div>
   </div>;
 }
