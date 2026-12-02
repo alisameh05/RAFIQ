@@ -161,11 +161,14 @@ def validate_readiness(connection: Connection, owner: UUID, start: StartSession)
         raise SessionProblem(409, "recording_consent_changed", "Recording consent changed")
 
 
-def owned_session(connection: Connection, owner: UUID, session_id: UUID):
-    row = connection.execute(text("""
+def owned_session(connection: Connection, owner: UUID, session_id: UUID, *, for_write: bool = False):
+    # Sync and finalization take the same lock before reading or writing records.
+    lock = "FOR NO KEY UPDATE" if for_write else ""
+    row = connection.execute(text(f"""
         SELECT id, driver_id, device_id, started_at, ended_at, state, analytics_state,
-               last_durable_observation_ms, versions, admission_fingerprint, finalization_kind
-        FROM rafiq_fixture.sessions WHERE id = :id AND driver_id = :owner
+               last_durable_observation_ms, versions, admission_fingerprint, finalization_kind,
+               finalization_fingerprint
+        FROM rafiq_fixture.sessions WHERE id = :id AND driver_id = :owner {lock}
     """), {"id": session_id, "owner": owner}).mappings().one_or_none()
     if row is None:
         raise SessionProblem(404, "resource_unavailable", "Session unavailable")
@@ -202,20 +205,23 @@ def admit_session(connection: Connection, owner: UUID, session_id: UUID, start: 
     return session_response(existing), False
 
 
-def finalize_session(connection: Connection, owner: UUID, session_id: UUID, end: Finalization) -> dict:
-    existing = owned_session(connection, owner, session_id)
-    fingerprint = finalization_fingerprint(end)
-    stored = connection.execute(text("""
-        SELECT finalization_fingerprint FROM rafiq_fixture.sessions
-        WHERE id = :id AND driver_id = :owner
-    """), {"id": session_id, "owner": owner}).scalar_one_or_none()
+def replay_finalization(row, fingerprint: str) -> dict | None:
+    stored = row["finalization_fingerprint"]
     if stored is not None:
         if stored != fingerprint:
             raise SessionProblem(409, "session_conflict", "Finalization ID was reused with different inputs")
-        return session_response(existing)
-
-    if existing["state"] == "ended":
+        return session_response(row)
+    if row["state"] == "ended":
         raise SessionProblem(409, "session_ended", "This session has ended")
+    return None
+
+
+def finalize_session(connection: Connection, owner: UUID, session_id: UUID, end: Finalization) -> dict:
+    existing = owned_session(connection, owner, session_id, for_write=True)
+    fingerprint = finalization_fingerprint(end)
+    replay = replay_finalization(existing, fingerprint)
+    if replay is not None:
+        return replay
     from fixture.sync import required_items_committed
 
     complete, last_durable = required_items_committed(connection, owner, session_id, end.requiredItemIds)
@@ -229,7 +235,7 @@ def finalize_session(connection: Connection, owner: UUID, session_id: UUID, end:
         SET state = 'ended', ended_at = :ended_at, elapsed_ms = :elapsed_ms,
             finalization_fingerprint = :fingerprint, finalization_kind = :kind,
             last_durable_observation_ms = :last_durable
-        WHERE id = :id AND driver_id = :owner AND finalization_fingerprint IS NULL
+        WHERE id = :id AND driver_id = :owner AND state <> 'ended' AND finalization_fingerprint IS NULL
         RETURNING id, driver_id, started_at, ended_at, state, analytics_state,
                   last_durable_observation_ms, versions, finalization_kind
     """), {
@@ -238,7 +244,10 @@ def finalize_session(connection: Connection, owner: UUID, session_id: UUID, end:
     }).mappings().one_or_none()
     if updated is None:
         current = owned_session(connection, owner, session_id)
-        return session_response(current)
+        replay = replay_finalization(current, fingerprint)
+        if replay is not None:
+            return replay
+        raise SessionProblem(409, "session_conflict", "Finalization could not be committed")
     return session_response(updated)
 
 
