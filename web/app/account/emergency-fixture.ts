@@ -45,7 +45,8 @@ export function createEmergencyFixture() {
 
   return {
     observe, snapshot, clear,
-    cancel() {
+    cancel(now: number) {
+      snapshot(now);
       if (current.state === 'countdown') current = { state: 'canceled', deadlineMs: null };
       return current;
     },

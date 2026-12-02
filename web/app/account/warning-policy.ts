@@ -222,6 +222,9 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY, tim
       if (missingMs) {
         runtime.sincePositiveMs += missingMs;
         runtime.recoveryMs = 0;
+        if (runtime.level > 0 && runtime.sincePositiveMs > settings.toleratedGapMs) {
+          closeClass(code, runtime, now, events);
+        }
       }
       if (positive) {
         if (runtime.onsetMs === null || runtime.sincePositiveMs > settings.toleratedGapMs) {
