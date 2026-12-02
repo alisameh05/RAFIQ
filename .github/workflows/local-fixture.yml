@@ -37,7 +37,22 @@ jobs:
         run: |
           npm run build
           npm run test:e2e -- landing.spec.ts driver-access.spec.ts controlled-use.spec.ts \
-            mon-01.spec.ts mon-02.spec.ts mon-03.spec.ts mon-04.spec.ts mon-05.spec.ts
+            mon-01.spec.ts mon-02.spec.ts mon-03.spec.ts mon-04.spec.ts mon-05.spec.ts \
+            nanodet.spec.ts vision-bundle.spec.ts
+      - name: Verify the controlled local observation trace
+        working-directory: web
+        env:
+          RAFIQ_STUDY_TRACE_TEST_ORIGIN: 'http://127.0.0.1:3131'
+          RAFIQ_STUDY_TRACE_DISABLED_TEST_ORIGIN: 'http://127.0.0.1:3132'
+        run: |
+          RAFIQ_STUDY_TRACE=1 node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3131 &
+          enabled_pid=$!
+          RAFIQ_STUDY_TRACE=0 node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3132 &
+          disabled_pid=$!
+          trap 'kill "$enabled_pid" "$disabled_pid" 2>/dev/null || true' EXIT
+          curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 "$RAFIQ_STUDY_TRACE_TEST_ORIGIN/healthz"
+          curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 "$RAFIQ_STUDY_TRACE_DISABLED_TEST_ORIGIN/healthz"
+          npm run test:e2e -- study-trace.spec.ts --output=test-results/study-trace
       - name: Verify the gated landing film and accessible media fallback
         working-directory: web
         env:

@@ -36,12 +36,23 @@ CONDITIONS = {
 
 
 @pytest.fixture
-def accounts():
+def accounts(request):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     ).decode()
-    settings = AccountSettings(WEB, ISSUER, public, "sk_test_synthetic", "controlled-use-1", "support@example.net")
+    mode = getattr(request, "param", "local-fixture")
+    environment = {
+        "RAFIQ_WEB_ORIGIN": WEB,
+        "CLERK_ISSUER": ISSUER,
+        "CLERK_JWT_KEY": public,
+        "CLERK_SECRET_KEY": "sk_test_synthetic",
+        "RAFIQ_CONTROLLED_USE_VERSION": "controlled-use-1",
+        "RAFIQ_SUPPORT_CONTACT": "support@example.net",
+    }
+    if mode is not None:
+        environment["RAFIQ_MODE"] = mode
+    settings = AccountSettings.from_environment(environment)
     engine = engine_for("api")
     callback_engine = engine_for("callback")
     subjects, users = {}, {}
@@ -187,6 +198,76 @@ def published_conditions():
         with engine.begin() as connection:
             connection.execute(text("DELETE FROM rafiq_fixture.controlled_use_publication"))
         engine.dispose()
+
+
+@pytest.mark.parametrize("accounts", ["hosted-validation", None], indirect=True)
+def test_monitoring_fixture_keys_and_session_admission_require_explicit_local_mode(accounts, published_conditions):
+    from fixture.sync import WrappedKey, store_device_key
+    from test_sessions import SESSIONS, admitted_driver, start_body
+    from test_sync import DEVICE_KEYS, registration
+
+    client, session, engine = accounts
+    subject, credentials = session()
+    headers, owner = admitted_driver(client, lambda: (subject, credentials))
+    other_headers, _ = admitted_driver(client, session)
+    _, revoked_headers = session(subject=subject, status="revoked")
+    _, restricted_headers = session(banned=True)
+    _, onboarding_headers = session()
+    existing_device, new_device = uuid4(), uuid4()
+    existing_key, new_key = registration(existing_device), registration(new_device)
+    with engine.begin() as connection:
+        connection.execute(text("SELECT set_config('rafiq.driver_subject', :subject, true)"), {"subject": subject})
+        store_device_key(connection, owner, WrappedKey.model_validate(existing_key))
+
+    canonical_existing = f"/api/v1/devices/{existing_device}/key"
+    canonical_new = f"/api/v1/devices/{new_device}/key"
+    key_id = existing_key["keyId"]
+    protected_reads = [
+        ("GET", f"{DEVICE_KEYS}/{key_id}", None),
+        ("POST", f"{DEVICE_KEYS}/unwrap", existing_key),
+        ("GET", f"{canonical_existing}/{key_id}", None),
+        ("POST", f"{canonical_existing}/unwrap", existing_key),
+    ]
+    admission_url = f"{SESSIONS}/{uuid4()}"
+    start = start_body(device=new_device)
+    withheld_operations = [
+        *protected_reads,
+        ("PUT", DEVICE_KEYS, new_key),
+        ("PUT", canonical_new, new_key),
+        ("PUT", admission_url, start),
+    ]
+    for credentials, expected_status, expected_code in (
+        (headers, 503, "monitoring_unavailable"),
+        ({}, 401, "authentication_required"),
+        (revoked_headers, 401, "authentication_required"),
+        (restricted_headers, 403, "account_restricted"),
+    ):
+        for method, path, body in withheld_operations:
+            denied = client.request(method, path, headers=credentials, json=body)
+            assert denied.status_code == expected_status
+            assert denied.json()["code"] == expected_code
+            assert "dataKey" not in denied.json() and "wrappedKey" not in denied.json()
+            assert denied.headers["cache-control"] == "private, no-store"
+
+    for method, path, body in protected_reads:
+        foreign = client.request(method, path, headers=other_headers, json=body)
+        assert foreign.status_code == 404 and foreign.json()["code"] == "resource_unavailable"
+    wrong_device = client.get(f"{canonical_new}/{key_id}", headers=headers)
+    assert wrong_device.status_code == 404 and wrong_device.json()["code"] == "resource_unavailable"
+    wrong_device_key = {**existing_key, "deviceId": str(new_device)}
+    for path in (f"{DEVICE_KEYS}/unwrap", f"{canonical_new}/unwrap"):
+        wrong_device_unwrap = client.post(path, headers=headers, json=wrong_device_key)
+        assert wrong_device_unwrap.status_code == 404
+        assert wrong_device_unwrap.json()["code"] == "resource_unavailable"
+    stale_conditions = client.post(f"{canonical_existing}/unwrap", headers=onboarding_headers, json=existing_key)
+    assert stale_conditions.status_code == 403 and stale_conditions.json()["code"] == "controlled_use_required"
+
+    assert client.get(ACCOUNT, headers=headers).json()["status"] == "active"
+    assert client.get(f"{ACCOUNT}/preferences", headers=headers).status_code == 200
+    assert client.get(SESSIONS, headers=headers).json()["items"] == []
+    assert client.get(admission_url, headers=headers).status_code == 404
+    for path in (f"{DEVICE_KEYS}/{new_key['keyId']}", f"{canonical_new}/{new_key['keyId']}"):
+        assert client.get(path, headers=headers).status_code == 404
 
 
 def test_private_workspace_link_resolves_only_for_its_eligible_owner(accounts, published_conditions):

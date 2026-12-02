@@ -2,6 +2,7 @@
 
 import { useAuth, useClerk, useUser } from '@clerk/nextjs';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { accountPath, privateDestination, privatePath, privateTitles, signInPath, type EntryContext, type PrivateDestination } from '../account-entry/return';
 import { RestrictedAccountMessage } from '../account-entry/restricted-account';
@@ -14,11 +15,12 @@ import { parseRecordingConsent, RecordingRevisionConflict, type RecordingChange 
 import { clearPrivateStores, clearPrivateStoreForOwner } from './private-store';
 import { RecordingPrivacy } from './recording-settings';
 import { MonitoringSettings, ReadinessPreferences, parsePreferences, type Preferences } from './monitoring-preferences';
-import { SessionReadiness } from './session-readiness';
+import { SessionReadiness, type RequestAdmission } from './session-readiness';
 import { LiveSession } from './live-session';
 import { SessionSummary } from './session-summary';
 import { clearHistoryReturn, historyBackHref, RecentSessions, SessionHistory } from './session-history';
 import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type GateRequest } from './session-contract';
+import { offerVisionHandoff } from './vision-handoff';
 
 const sections = [
   ['stationary', 'Stationary setup'],
@@ -102,6 +104,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
 }) {
   const { user } = useUser();
   const clerk = useClerk();
+  const router = useRouter();
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<View>('checking');
   const [verified, setVerified] = useState(false);
@@ -275,6 +278,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   };
 
   function clearPrivateView(next: View, contact?: string) {
+    if (view === 'readiness' || view === 'session') window.dispatchEvent(new Event('rafiq:camera-cleanup'));
     requestScope.current?.abort();
     window.clearTimeout(linkExpiryTimer.current);
     if (panel.current && view !== next) panel.current.hidden = true;
@@ -478,14 +482,33 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     const signal = AbortSignal.any([scope.signal, localSignal]);
     try {
       const result = await request('/account/workspace', signal);
-      if (owner !== currentAccount.current) throw new GateProblem('authentication_required');
+      if (owner !== currentAccount.current || result.accountId !== owner) throw new GateProblem('authentication_required');
       if (typeof result.acceptedVersion !== 'string' || !result.acceptedVersion) throw new Error();
+      setAcceptedVersion(result.acceptedVersion);
       return result.acceptedVersion;
     } catch (error) {
       if (!signal.aborted) showAccessProblem(error);
       throw error;
     }
   }
+
+  const requestAdmission: RequestAdmission = async (sessionId, localSignal, payload) => {
+    const scope = requestScope.current;
+    const owner = currentAccount.current;
+    if (!scope || !owner) throw new Error();
+    const signal = AbortSignal.any([scope.signal, localSignal]);
+    try {
+      const value = await request('/sessions/' + sessionId, signal, 'PUT', payload);
+      if (owner !== currentAccount.current) throw new GateProblem('authentication_required');
+      return { state: 'received', value };
+    } catch (error) {
+      if (!signal.aborted && showAccessProblem(error)) signal.throwIfAborted();
+      if (error instanceof GateProblem && error.status !== undefined && error.status >= 400 && error.status < 500
+        && error.status !== 408 && error.status !== 429
+        && typeof error.code === 'string') return { state: 'rejected', code: error.code };
+      throw error;
+    }
+  };
 
   async function recheckSettings(view: View, owner: string | null, signal: AbortSignal) {
     const version = profileRequestVersion.current;
@@ -572,6 +595,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     const unsubscribe = listenForPrivateAccess((change) => onPrivateAccessChange(change));
     const conceal = () => {
       suspendedPage.current = true;
+      if (window.location.pathname === privatePath('readiness')) {
+        window.dispatchEvent(new Event('rafiq:camera-cleanup'));
+      }
       if (panel.current) panel.current.hidden = true;
       requestScope.current?.abort();
       setSessionReadsActive(false);
@@ -814,8 +840,18 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         {currentAccount.current && <SessionReadiness accountId={currentAccount.current} fixture={monitoringFixture}
           acceptedVersion={acceptedVersion} request={request as GateRequest}
           requestPreferences={requestPreferences} requestRecordingConsent={requestRecordingConsent}
-          requestAcceptedVersion={requestAcceptedVersion} onCancel={leaveReadiness}
-          onAdmitted={(sessionId) => window.location.assign(sessionHref('session', sessionId))} />}
+          requestAcceptedVersion={requestAcceptedVersion} requestAdmission={requestAdmission} onCancel={leaveReadiness}
+          onAdmitted={(id, client, stream) => {
+            if (monitoringFixture) {
+              window.location.assign(sessionHref('session', id));
+              return;
+            }
+            const accountId = currentAccount.current;
+            if (!accountId || !client || !stream) return false;
+            offerVisionHandoff(accountId, id, { client, stream });
+            router.push(sessionHref('session', id));
+            return true;
+          }} />}
         <p><Link href={privatePath('dashboard')} prefetch={false} onClick={leaveReadiness}>Return to Dashboard</Link></p>
       </>}
       {view === 'restricted' && <RestrictedAccountMessage supportContact={supportContact} />}

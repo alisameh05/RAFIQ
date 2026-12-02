@@ -240,6 +240,11 @@ export function SessionSummary({ sessionId, accountId, request, active, fixture,
     ? Math.max(0, Date.parse(record.endedAt) - Date.parse(record.startedAt)) : null;
 
   if (record && interrupted) {
+    if (!fixture) return <>
+      <h1 ref={headingRef} tabIndex={-1}>Session recovery</h1>
+      <p role="status">Private recovery is unavailable in this environment. The camera is off.</p>
+      <div className="session-actions">{back}</div>
+    </>;
     return <><InterruptedRecovery record={record} accountId={accountId} request={request}
       headingRef={headingRef}
       onRecovered={() => {

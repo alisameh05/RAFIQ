@@ -123,12 +123,20 @@ def test_sync_receipts_preserve_original_writes_and_finalization_requires_commit
     ]}
     result = client.put(SESSIONS + "/" + session_id + "/sync", headers=headers_a, json=batch)
     assert result.status_code == 200
-    statuses = {receipt["itemId"]: receipt["status"] for receipt in result.json()["receipts"]}
-    assert statuses == {str(committed_id): "committed", str(invalid_id): "invalid"}
+    committed_receipt, invalid_receipt = result.json()["receipts"]
+    assert (committed_receipt["itemId"], committed_receipt["status"]) == (str(committed_id), "committed")
+    assert (invalid_receipt["itemId"], invalid_receipt["status"]) == (str(invalid_id), "invalid")
+    assert invalid_receipt["detail"] == "Versions are incompatible with this session"
 
     same = client.put(SESSIONS + "/" + session_id + "/sync", headers=headers_a,
                       json={"keyId": key["keyId"], "items": [sync_item(committed_id)]})
-    assert same.json()["receipts"][0]["status"] == "duplicate"
+    assert same.json()["receipts"] == [{**committed_receipt, "status": "duplicate"}]
+    same_invalid = client.put(SESSIONS + "/" + session_id + "/sync", headers=headers_a,
+                              json={"keyId": key["keyId"], "items": [batch["items"][1]]})
+    assert same_invalid.json()["receipts"] == [invalid_receipt]
+    changed_invalid = client.put(SESSIONS + "/" + session_id + "/sync", headers=headers_a,
+                                 json={"keyId": key["keyId"], "items": [sync_item(invalid_id)]})
+    assert changed_invalid.json()["receipts"][0]["status"] == "conflict"
     changed = client.put(SESSIONS + "/" + session_id + "/sync", headers=headers_a,
                          json={"keyId": key["keyId"], "items": [sync_item(committed_id, payload=token(b"different-" + b"1" * 32))]})
     assert changed.json()["receipts"][0]["status"] == "conflict"
@@ -141,7 +149,11 @@ def test_sync_receipts_preserve_original_writes_and_finalization_requires_commit
 
     denied_state = client.get(SESSIONS + "/" + session_id + "/sync", headers=headers_b)
     denied_sync = client.put(SESSIONS + "/" + session_id + "/sync", headers=headers_b, json=batch)
-    assert denied_state.status_code == denied_sync.status_code == 404
+    denied_finalize = client.put(SESSIONS + "/" + session_id + "/finalization", headers=headers_b, json={
+        "kind": "interrupted", "requiredItemIds": [str(committed_id)],
+    })
+    for denied in (denied_state, denied_sync, denied_finalize):
+        assert denied.status_code == 404 and denied.json()["code"] == "resource_unavailable"
     state = client.get(SESSIONS + "/" + session_id + "/sync", headers=headers_a)
     assert state.json()["durableItemIds"] == [str(committed_id)]
 

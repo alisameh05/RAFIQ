@@ -1,6 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from uuid import uuid4
+from time import monotonic, sleep
+from uuid import UUID, uuid4
 
+import pytest
+from sqlalchemy import text
+
+from fixture.sessions import Finalization, finalize_session
+from fixture.sync import SyncBatch, sync_items
 from test_accounts import ACCOUNT, accounts, published_conditions
 
 SESSIONS = "/api/v1/sessions"
@@ -122,6 +129,99 @@ def test_normal_end_replays_safely_and_rejects_unverified_records(accounts, publ
     assert changed.status_code == 409 and changed.json()["code"] == "session_conflict"
     reopened = client.put(SESSIONS + "/" + session_id, headers=headers, json=start_body())
     assert reopened.status_code == 409 and reopened.json()["code"] == "session_ended"
+
+
+@pytest.fixture
+def session_for_race(accounts, published_conditions):
+    from test_sync import registration, sync_item
+
+    client, session, engine = accounts
+    subject, credentials = session()
+    headers, owner = admitted_driver(client, lambda: (subject, credentials))
+    device, session_id, item_id = uuid4(), uuid4(), uuid4()
+    key = registration(device)
+    assert client.put("/api/v1/device-keys", headers=headers, json=key).status_code == 200
+    url = SESSIONS + "/" + str(session_id)
+    assert client.put(url, headers=headers, json=start_body(device=device)).status_code == 201
+    assert client.put(url + "/sync", headers=headers, json={
+        "keyId": key["keyId"], "items": [sync_item(item_id)],
+    }).json()["receipts"][0]["status"] == "committed"
+    end = {"kind": "normal", "endedAt": datetime.now(timezone.utc).isoformat(),
+           "elapsedMs": 1800, "requiredItemIds": [str(item_id)]}
+    pending_batch = {"keyId": key["keyId"], "items": [sync_item(uuid4(), end_ms=1800)]}
+    return client, engine, headers, subject, UUID(owner), session_id, end, pending_batch
+
+
+def wait_for_blocked_session_write(connection, contender):
+    """Hold the first transaction until PostgreSQL sees the API request waiting for it."""
+    deadline = monotonic() + 3
+    while monotonic() < deadline:
+        if contender.done():
+            pytest.fail(f"Concurrent request completed before the lock was released: {contender.result().status_code}")
+        connection.execute(text("SELECT pg_stat_clear_snapshot()"))
+        if connection.execute(text("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                AND pg_backend_pid() = ANY (pg_blocking_pids(pid))
+            )
+        """)).scalar_one():
+            return
+        sleep(0.02)
+    pytest.fail("PostgreSQL did not report the concurrent session request waiting for the first transaction")
+
+
+@pytest.mark.parametrize(("competing_request", "expected_status", "expected_code"), [
+    ("same", 200, None),
+    ("different", 409, "session_conflict"),
+    ("sync", 409, "session_ended"),
+])
+def test_concurrent_requests_classify_the_winning_finalization(
+    session_for_race, competing_request, expected_status, expected_code,
+):
+    client, engine, headers, subject, owner, session_id, end, pending_batch = session_for_race
+    url = SESSIONS + "/" + str(session_id)
+    endpoint = url + ("/sync" if competing_request == "sync" else "/finalization")
+    body = {
+        "same": end,
+        "different": {**end, "kind": "interrupted", "endedAt": None, "elapsedMs": None},
+        "sync": pending_batch,
+    }[competing_request]
+
+    with ThreadPoolExecutor(max_workers=1) as caller:
+        with engine.begin() as connection:
+            connection.execute(text("SELECT set_config('rafiq.driver_subject', :subject, true)"), {"subject": subject})
+            winner = finalize_session(connection, owner, session_id, Finalization.model_validate(end))
+            contender = caller.submit(client.put, endpoint, headers=headers, json=body)
+            wait_for_blocked_session_write(connection, contender)
+        response = contender.result(timeout=5)
+
+    assert response.status_code == expected_status
+    if expected_code is None:
+        assert response.json() == winner
+    else:
+        assert response.json()["code"] == expected_code
+    assert client.get(url, headers=headers).json() == winner
+    assert client.get(url + "/sync", headers=headers).json()["durableItemIds"] == end["requiredItemIds"]
+
+
+def test_finalization_waits_for_sync_and_rejects_an_incomplete_manifest(session_for_race):
+    client, engine, headers, subject, owner, session_id, end, pending_batch = session_for_race
+    url = SESSIONS + "/" + str(session_id) + "/finalization"
+    with ThreadPoolExecutor(max_workers=1) as caller:
+        with engine.begin() as connection:
+            connection.execute(text("SELECT set_config('rafiq.driver_subject', :subject, true)"), {"subject": subject})
+            synced = sync_items(connection, owner, session_id, SyncBatch.model_validate(pending_batch))
+            late_receipt = synced["receipts"][0]
+            assert late_receipt["status"] == "committed"
+            contender = caller.submit(client.put, url, headers=headers, json=end)
+            wait_for_blocked_session_write(connection, contender)
+        incomplete = contender.result(timeout=5)
+
+    assert incomplete.status_code == 409 and incomplete.json()["code"] == "sync_incomplete"
+    full = {**end, "requiredItemIds": [*end["requiredItemIds"], late_receipt["itemId"]]}
+    ended = client.put(url, headers=headers, json=full)
+    assert ended.status_code == 200
+    assert ended.json()["lastDurableObservationMs"] == 1800
 
 
 def test_finalization_manifest_must_be_non_empty_and_unique(accounts, published_conditions):
