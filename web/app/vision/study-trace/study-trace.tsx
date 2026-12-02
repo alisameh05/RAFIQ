@@ -4,7 +4,6 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { verifyVisionAssets, type AssetCheck } from '../../account/vision-assets';
 import { createVisionClient, type VisionClient } from '../../account/vision-client';
 import bundlePin from '../../account/vision-bundle-pin.json';
-import { POLICY_VERSION } from '../../account/warning-policy';
 import manifest from '../../../public/vision/cpu-v1/manifest.json';
 import { captureStudyVideo, type CaptureStatus } from './capture';
 import { samplePeriodMs, type WarningPresentation } from './trace';
@@ -206,7 +205,6 @@ export function StudyTrace() {
         bundle: bundlePin.directory,
         model,
         policy,
-        policyImplementation: POLICY_VERSION,
         catalog,
         runtime: `CPU MediaPipe ${manifest.runtimes['@mediapipe/tasks-vision'].version} + ONNX Runtime Web ${manifest.runtimes['onnxruntime-web'].version}`,
       },
