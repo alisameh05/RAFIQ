@@ -47,6 +47,20 @@ test('MON-04 gives missing live frames no dwell credit and preserves class confi
   expect(warning?.detection).toMatchObject({ startMs: 0, endMs: 2_200, confidence: 0.63 });
 });
 
+test('MON-04 closes a live detection when the blind gap exceeds its tolerance', () => {
+  const policy = createWarningPolicy(undefined, LIVE_OBSERVATION_TIMING);
+  const first = ticks(0, 2_000, { eyeClosure: true }).flatMap((item) => policy.ingest(item));
+  const initialWarning = first.find((event) => event.type === 'warning');
+  const afterGap = policy.ingest(frame(2_300, { eyeClosure: true }));
+  expect(afterGap.find((event) => event.type === 'detection')?.detection)
+    .toMatchObject({ id: initialWarning?.detection?.id, endMs: 2_000 });
+  expect(policy.snapshot().activeIncident).toBeNull();
+  const next = ticks(2_400, 4_300, { eyeClosure: true }).flatMap((item) => policy.ingest(item));
+  const nextWarning = next.find((event) => event.type === 'warning');
+  expect(nextWarning?.atMs).toBe(4_300);
+  expect(nextWarning?.detection?.id).not.toBe(initialWarning?.detection?.id);
+});
+
 test('MON-04 fixture countdown survives acknowledgment and stops on loss or revocation', () => {
   const policy = createWarningPolicy();
   const emergency = createEmergencyFixture();
@@ -65,6 +79,17 @@ test('MON-04 fixture countdown survives acknowledgment and stops on loss or revo
   expect(emergency.snapshot(25_000)).toEqual({ state: 'countdown', deadlineMs: 40_000 });
   expect(emergency.revoke()).toEqual({ state: 'revoked', deadlineMs: null });
   expect(emergency.observe(35_000, true)).toEqual({ state: 'revoked', deadlineMs: null });
+});
+
+test('MON-04 fixture cancellation evaluates the deadline even when the screen has not ticked', () => {
+  const before = createEmergencyFixture();
+  const after = createEmergencyFixture();
+  for (let time = 0; time <= 10_000; time += 100) {
+    before.observe(time, true);
+    after.observe(time, true);
+  }
+  expect(before.cancel(24_999).state).toBe('canceled');
+  expect(after.cancel(25_000).state).toBe('completed');
 });
 
 test('MON-04 tolerates short gaps but clears longer gaps', () => {
