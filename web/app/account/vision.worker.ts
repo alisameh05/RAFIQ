@@ -160,6 +160,8 @@ class BrowserVision {
     }
 
     const cues = noObservation();
+    const behaviorConfidence: NonNullable<VisionObservation['confidenceByBehavior']> = {};
+    cues.confidenceByBehavior = behaviorConfidence;
     const [landmarks] = face.faceLandmarks;
     const [expressions] = face.faceBlendshapes;
     const [pose] = face.facialTransformationMatrixes;
@@ -170,7 +172,7 @@ class BrowserVision {
     if (landmarks && projected(landmarks[33]) && projected(landmarks[263]) && left !== undefined && right !== undefined) {
       cues.availability.drowsiness = true;
       cues.positive.drowsiness = left >= 0.55 && right >= 0.55;
-      if (cues.positive.drowsiness) cues.confidence = Math.min(left, right);
+      if (cues.positive.drowsiness) cues.confidence = behaviorConfidence.drowsiness = Math.min(left, right);
     }
     if (pose?.data.length === 16 && landmarks && projected(landmarks[1])) {
       const yaw = Math.atan2(pose.data[8], pose.data[10]);
@@ -181,7 +183,10 @@ class BrowserVision {
       const gaze = Math.max(Math.min(horizontal, otherEye), down);
       cues.availability.distraction = true;
       cues.positive.distraction = Math.abs(yaw) >= 0.43 || Math.abs(pitch) >= 0.38 || gaze >= 0.65;
-      if (cues.positive.distraction) cues.confidence = Math.max(cues.confidence, gaze, 0.6);
+      if (cues.positive.distraction) {
+        behaviorConfidence.distraction = Math.max(gaze, 0.6);
+        cues.confidence = Math.max(cues.confidence, behaviorConfidence.distraction);
+      }
     }
 
     const hands = this.handSample && now - this.handSample.at <= handFreshness ? this.handSample.value : undefined;
@@ -210,7 +215,10 @@ class BrowserVision {
       const positive = behavior === 'phoneUse' ? interaction.nearest <= context.maximum
         : this.approachesMouth(behavior, interaction.nearest, context.maximum, now);
       cues.positive[behavior] = positive;
-      if (positive) cues.confidence = Math.max(cues.confidence, interaction.confidence);
+      if (positive) {
+        behaviorConfidence[behavior] = interaction.confidence;
+        cues.confidence = Math.max(cues.confidence, interaction.confidence);
+      }
     }
     cues.feedUsable ||= cues.availability.phoneUse || cues.availability.eating || cues.availability.drinking;
     return cues;
