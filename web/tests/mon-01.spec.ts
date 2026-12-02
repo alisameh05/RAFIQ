@@ -798,3 +798,32 @@ test('D06 discards a saved return from another owner before requesting any older
   expect(requestedOlder).toBe(false);
   expect(await page.evaluate(() => sessionStorage.getItem('rafiq-history-return'))).toBeNull();
 });
+
+for (const denial of [
+  { status: 401, code: 'authentication_required', heading: 'Sign in to continue' },
+  { status: 403, code: 'account_restricted', heading: 'Account restricted' },
+]) {
+  test(`D06 keeps a list 404 in Settings and routes ${denial.code}`, async ({ page }) => {
+    await signInFixture(page, 'd06-list-access');
+    await routeApi(page);
+    let unavailable = true;
+    await page.route((url) => url.origin + url.pathname === sessionsApi, (route) => {
+      if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+      return route.fulfill({
+        status: unavailable ? 404 : denial.status,
+        json: { code: unavailable ? 'resource_unavailable' : denial.code },
+      });
+    });
+
+    await page.goto(origin + '/account/sessions');
+    const neutralFailure = page.getByRole('alert').filter({ hasText: 'Session history is currently unavailable.' });
+    await expect(neutralFailure).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeFocused();
+    await expect(page.getByRole('link', { name: 'Return to Profile' })).toBeVisible();
+
+    unavailable = false;
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.getByRole('heading', { name: denial.heading })).toBeFocused();
+    await expect(neutralFailure).toHaveCount(0);
+  });
+}
