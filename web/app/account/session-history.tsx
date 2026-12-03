@@ -10,7 +10,7 @@ import {
 
 const historyPath = privatePath('sessions');
 const historyReturnKey = 'rafiq-history-return';
-const sessionPagePath = '/sessions?limit=20';
+const sessionPagePath = '/sessions?limit=25';
 const returnIdPattern = /^[0-9a-f-]{36}$/i;
 
 type HistoryReturn = {
@@ -32,6 +32,12 @@ function returnIdFromLocation(): string | null {
 export function historyBackHref() {
   const id = returnIdFromLocation();
   return id ? historyPath + '?historyReturn=' + encodeURIComponent(id) : historyPath;
+}
+
+export function historyDetailHref(sessionId: string) {
+  const href = sessionHref('detail', sessionId);
+  const id = returnIdFromLocation();
+  return id ? href + '&historyReturn=' + encodeURIComponent(id) : href;
 }
 
 export function clearHistoryReturn() {
@@ -60,21 +66,54 @@ function readHistoryReturn(accountId: string, authorityId: string): HistoryRetur
 export function sessionStateLabel(record: SessionRecord) {
   if (record.state === 'active') return 'Active';
   if (record.state === 'syncing') return 'Syncing records';
-  if (record.analyticsState === 'ready') return 'Summary ready';
+  if (record.analyticsState === 'ready') return 'Ready';
   if (record.analyticsState === 'pending') return 'Processing';
-  return 'Summary unavailable';
+  return 'Unavailable';
 }
 
 export function sessionActionLabel(record: SessionRecord) {
   if (record.state === 'active') return 'Return to session';
   if (record.state === 'syncing') return 'Review summary';
   if (record.finalizationKind === 'interrupted') return 'Review interrupted session';
-  if (record.analyticsState === 'ready') return 'View summary';
+  if (record.analyticsState === 'ready') return 'View details';
   if (record.analyticsState === 'pending') return 'Check processing';
-  return 'View summary';
+  return 'View status';
 }
 
 function noSubscription() { return () => {}; }
+
+function localDateTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return {
+    date: new Intl.DateTimeFormat(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric',
+    }).format(date),
+    time: new Intl.DateTimeFormat(undefined, {
+      hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+    }).format(date),
+  };
+}
+
+function sessionDuration(startedAt: string, endedAt: string | null) {
+  if (!endedAt) return 'Duration unavailable';
+  const milliseconds = Date.parse(endedAt) - Date.parse(startedAt);
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return 'Duration unavailable';
+  let remainder = Math.trunc(milliseconds);
+  const hours = Math.floor(remainder / 3_600_000);
+  remainder %= 3_600_000;
+  const minutes = Math.floor(remainder / 60_000);
+  remainder %= 60_000;
+  const seconds = Math.floor(remainder / 1000);
+  const millisecondsRemainder = remainder % 1000;
+  const parts: string[] = [];
+  if (hours) parts.push(`${hours} hr`);
+  if (minutes) parts.push(`${minutes} min`);
+  if (seconds) parts.push(`${seconds} sec`);
+  if (millisecondsRemainder) parts.push(`${millisecondsRemainder} ms`);
+  if (!parts.length) parts.push(milliseconds === 0 ? '0 sec' : `${remainder} ms`);
+  return parts.join(' ');
+}
 
 function interruptedSnapshot(sessionId: string) {
   if (typeof window === 'undefined') return false;
@@ -92,28 +131,42 @@ export function SessionRow({ record, onOpen, restored }: {
   onOpen?: OpenRow;
   restored?: boolean;
 }) {
-  const started = new Date(record.startedAt);
   const recovery = useSyncExternalStore(noSubscription,
     () => interruptedSnapshot(record.sessionId), () => false);
-  const date = Number.isNaN(started.getTime()) ? 'this session' : started.toLocaleString();
+  const startedLocal = localDateTime(record.startedAt);
+  const endedLocal = record.endedAt ? localDateTime(record.endedAt) : null;
+  const startLabel = startedLocal ? `${startedLocal.date} ${startedLocal.time}` : 'this session';
+  const endLabel = !record.endedAt || !endedLocal ? 'End time unavailable'
+    : `${endedLocal.date !== startedLocal?.date ? `${endedLocal.date} ` : ''}${endedLocal.time}`;
+  const detail = !recovery && record.state === 'ended' && record.analyticsState === 'ready';
   const summary = recovery || record.state !== 'active';
-  const href = sessionHref(summary ? 'summary' : 'session', record.sessionId);
-  const action = recovery ? 'Recover interrupted session' : onOpen && summary
-    ? record.analyticsState === 'ready' ? 'View details' : 'View status' : sessionActionLabel(record);
-  return <li data-state={record.state} data-analytics={record.analyticsState} data-recovery={recovery}
+  const href = detail ? sessionHref('detail', record.sessionId)
+    : sessionHref(summary ? 'summary' : 'session', record.sessionId);
+  const action = recovery ? 'Recover interrupted session'
+    : detail ? 'View details' : onOpen && summary ? 'View status' : sessionActionLabel(record);
+  return <li className="session-history-row" data-state={record.state} data-analytics={record.analyticsState} data-recovery={recovery}
     data-restored={restored ? 'true' : undefined}
     style={restored ? { borderInlineStart: '3px solid var(--settings-stone)' } : undefined}>
-    <strong>{date}</strong>
-    <span>{sessionStateLabel(record)}{record.finalizationKind === 'interrupted'
-      ? ' · Interrupted; finalized at the last durable observation' : ''}</span>
-    <Link href={href} data-history-row={onOpen ? record.sessionId : undefined}
-      aria-label={onOpen ? `${action} for ${date}` : undefined} prefetch={false}
-      onClick={onOpen ? (event) => {
-        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey
-          || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        onOpen(event.currentTarget, href, record.sessionId, summary);
-      } : undefined}>{action}</Link>
+    <dl className="session-row-data">
+      <div><dt>Started</dt><dd>{startedLocal
+        ? <><time dateTime={record.startedAt}>{startedLocal.date}</time> <time dateTime={record.startedAt}>{startedLocal.time}</time></>
+        : 'Start time unavailable'}</dd></div>
+      <div><dt>Ended</dt><dd>{endedLocal && record.endedAt
+        ? <><time dateTime={record.endedAt}>{endedLocal.date !== startedLocal?.date ? endedLocal.date : ''}</time>{' '}
+          <time dateTime={record.endedAt}>{endedLocal.time}</time></>
+        : endLabel}</dd></div>
+      <div><dt>Duration</dt><dd>{sessionDuration(record.startedAt, record.endedAt)}</dd></div>
+      <div><dt>Review status</dt><dd>{sessionStateLabel(record)}{record.finalizationKind === 'interrupted'
+        ? ' · Interrupted; finalized at the last durable observation' : ''}</dd></div>
+      <div><dt>Open</dt><dd><Link href={href} data-history-row={onOpen ? record.sessionId : undefined}
+        aria-label={onOpen ? `${action} for ${startLabel}` : undefined} prefetch={false}
+        onClick={onOpen ? (event) => {
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey
+            || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          onOpen(event.currentTarget, href, record.sessionId, summary);
+        } : undefined}>{action}</Link></dd></div>
+    </dl>
   </li>;
 }
 

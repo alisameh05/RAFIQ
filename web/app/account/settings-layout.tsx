@@ -27,10 +27,11 @@ function SettingsLinks({ current }: { current: Exclude<Section, 'sessions'> }) {
   </nav>;
 }
 
-export function SettingsLayout({ current, heading, children }: {
+export function SettingsLayout({ current, heading, children, title = privateTitles[current] }: {
   current: Section;
   heading: Ref<HTMLHeadingElement>;
   children: ReactNode;
+  title?: string;
 }) {
   return <>
     <a className="driver-skip" href="#driver-content">Skip to content</a>
@@ -44,7 +45,7 @@ export function SettingsLayout({ current, heading, children }: {
         </details>
       </>}
       <div className="settings-content">
-        <h1 id="driver-content" ref={heading} tabIndex={-1}>{privateTitles[current]}</h1>
+        <h1 id="driver-content" ref={heading} tabIndex={-1}>{title}</h1>
         {children}
       </div>
     </div>

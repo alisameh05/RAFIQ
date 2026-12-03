@@ -1,0 +1,670 @@
+'use client';
+
+import Link from 'next/link';
+import {
+  useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject,
+} from 'react';
+import { historyBackHref } from './session-history';
+import {
+  canRetryRead, GateProblem, parseSession, sessionHref, type GateRequest, type SessionRecord,
+} from './session-contract';
+import { parseAnalyticsStatus, type AnalyticsStatus, type ValidatedAnalytics } from './evaluation';
+import {
+  createIndexedDbPrivateStore, PrivateEvidenceReadError, privateStoreCallbacks,
+  type SessionEvidenceRead,
+} from './private-store';
+import type {
+  Detection, Incident, LocalItem, Measurement, ObservationInterval, Warning, WarningAcknowledgment,
+} from './local-records';
+
+type TimelineRange = { start: number; end: number };
+type TimelineEvent =
+  | { kind: 'incident'; item: Incident }
+  | { kind: 'warning'; item: Warning };
+type AnalyticsFailure = 'retryable' | 'unavailable' | null;
+
+const behaviorLabels: Record<string, string> = {
+  drowsiness: 'Drowsiness',
+  distraction: 'Distraction',
+  phoneUse: 'Phone use',
+  eating: 'Eating',
+  drinking: 'Drinking',
+};
+
+const metricCards = [
+  { title: 'Monitored time', codes: ['monitoredTime', 'monitoredMs'] },
+  { title: 'Incidents', codes: ['incidents', 'incidentCount'] },
+  { title: 'Time with detected behavior', codes: ['detectedBehaviorTime', 'behaviorDurationMs'] },
+  { title: 'Observation coverage', codes: ['observationCoverage', 'coverage'] },
+  { title: 'Warnings', codes: ['warnings', 'warningCount'] },
+] as const;
+
+const unavailableEvidence: SessionEvidenceRead = {
+  items: [], state: 'unavailable', unavailableRecords: 0, reason: 'no-local-records',
+};
+
+function elapsedExact(value: number) {
+  const milliseconds = Math.max(0, Math.round(value));
+  const hours = Math.floor(milliseconds / 3_600_000);
+  const minutes = Math.floor((milliseconds % 3_600_000) / 60_000);
+  const seconds = Math.floor((milliseconds % 60_000) / 1000);
+  const remainder = milliseconds % 1000;
+  return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(remainder).padStart(3, '0')}`;
+}
+
+function durationExact(value: number) {
+  return `${(Math.max(0, value) / 1000).toFixed(3)} s`;
+}
+
+function sessionEnd(record: SessionRecord, items: LocalItem[]) {
+  if (record.endedAt) {
+    const elapsed = Date.parse(record.endedAt) - Date.parse(record.startedAt);
+    if (Number.isFinite(elapsed) && elapsed >= 0) return Math.round(elapsed);
+  }
+  return items.reduce((maximum, item) => {
+    if (item.kind === 'observationInterval' || item.kind === 'detection' || item.kind === 'incident') {
+      return Math.max(maximum, item.endMs);
+    }
+    if (item.kind === 'warning' || item.kind === 'warningAcknowledgment') {
+      return Math.max(maximum, item.atMs);
+    }
+    if (item.kind === 'measurement') {
+      return Math.max(maximum, item.samples.at(-1)?.atMs ?? 0);
+    }
+    return maximum;
+  }, record.lastDurableObservationMs ?? 0);
+}
+
+function localDateTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Time unavailable';
+  return new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric',
+    minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+  }).format(date);
+}
+
+function timelineEvents(items: LocalItem[]): TimelineEvent[] {
+  return [
+    ...items.filter((item): item is Incident => item.kind === 'incident')
+      .map((item) => ({ kind: 'incident' as const, item })),
+    ...items.filter((item): item is Warning => item.kind === 'warning')
+      .map((item) => ({ kind: 'warning' as const, item })),
+  ].sort((left, right) => {
+    const leftAt = left.kind === 'incident' ? left.item.startMs : left.item.atMs;
+    const rightAt = right.kind === 'incident' ? right.item.startMs : right.item.atMs;
+    return leftAt - rightAt || left.item.itemId.localeCompare(right.item.itemId);
+  });
+}
+
+function eventTime(event: TimelineEvent) {
+  return event.kind === 'incident' ? event.item.startMs : event.item.atMs;
+}
+
+function eventLabel(event: TimelineEvent, items: LocalItem[]) {
+  if (event.kind === 'incident') return `Incident · ${elapsedExact(event.item.startMs)}`;
+  const names = event.item.detectionIds.map((id) =>
+    items.find((item): item is Detection => item.kind === 'detection' && item.itemId === id))
+    .filter((item): item is Detection => item !== undefined)
+    .map((item) => behaviorLabels[item.behavior] ?? item.behavior);
+  const behaviorText = names.length ? names.join(' and ') : 'recorded behaviors unavailable';
+  const combined = event.item.detectionIds.length > 1 ? 'Combined warning' : 'Warning';
+  return `${combined}: ${behaviorText}`;
+}
+
+function metricValue(metric: ValidatedAnalytics['metrics'][number]) {
+  if (metric.unit === 'ratio') {
+    return `${(metric.value * 100).toLocaleString(undefined, { maximumFractionDigits: 3 })}% (${metric.value} ratio)`;
+  }
+  return `${metric.value.toLocaleString()} ${metric.unit}`;
+}
+
+function metricDenominator(metric: ValidatedAnalytics['metrics'][number]) {
+  if (metric.denominator === null) return null;
+  return metric.code === 'coverage' || metric.code === 'observationCoverage'
+    ? `Usable-time denominator: ${metric.denominator.toLocaleString()} monitored ms`
+    : `Denominator ${metric.denominator.toLocaleString()}`;
+}
+
+function selectedCenter(selected: TimelineEvent | null) {
+  if (!selected) return null;
+  return eventTime(selected);
+}
+
+function clampRange(start: number, width: number, domain: number): TimelineRange {
+  const boundedWidth = Math.min(Math.max(1, width), domain);
+  const boundedStart = Math.min(Math.max(0, start), Math.max(0, domain - boundedWidth));
+  return { start: Math.round(boundedStart), end: Math.round(boundedStart + boundedWidth) };
+}
+
+function intervalStyle(item: { startMs: number; endMs: number }, range: TimelineRange) {
+  const width = range.end - range.start;
+  const start = Math.max(range.start, item.startMs);
+  const end = Math.min(range.end, item.endMs);
+  if (end <= start || width <= 0) return undefined;
+  return {
+    left: `${((start - range.start) / width) * 100}%`,
+    width: `${((end - start) / width) * 100}%`,
+  };
+}
+
+function pointStyle(atMs: number, range: TimelineRange) {
+  const width = range.end - range.start;
+  if (atMs < range.start || atMs > range.end || width <= 0) return undefined;
+  return { left: `${((atMs - range.start) / width) * 100}%` };
+}
+
+function metricFor(analytics: AnalyticsStatus, codes: readonly string[]) {
+  return analytics.result?.metrics.find((metric) => codes.includes(metric.code));
+}
+
+function spanOrder(left: { startMs: number; itemId: string }, right: { startMs: number; itemId: string }) {
+  return left.startMs - right.startMs || left.itemId.localeCompare(right.itemId);
+}
+
+function evidenceMessage(evidence: SessionEvidenceRead) {
+  if (evidence.reason === 'storage-unavailable') {
+    return 'Private session evidence storage is unavailable on this device.';
+  }
+  if (evidence.reason === 'no-local-records') {
+    return 'Historical evidence is unavailable on this device. Required session status remains visible.';
+  }
+  if (evidence.state === 'partial') {
+    return `${evidence.unavailableRecords} local record${evidence.unavailableRecords === 1 ? '' : 's'} could not be read. Other authorized evidence remains available.`;
+  }
+  if (evidence.state === 'unavailable') {
+    return 'Local evidence could not be decrypted. Required session status remains visible.';
+  }
+  return '';
+}
+
+function analyticsMessage(
+  analytics: AnalyticsStatus | null, failure: AnalyticsFailure, retrying: boolean,
+) {
+  if (analytics?.reason) return analytics.reason;
+  if (!analytics) {
+    if (retrying) return 'Loading validated analytics…';
+    return failure === 'retryable'
+      ? 'Validated analytics could not be loaded. Retry the analytics request.'
+      : 'Validated analytics are unavailable for this session.';
+  }
+  return analytics.state === 'pending' ? 'Analytics are still processing.'
+    : 'Validated analytics are unavailable.';
+}
+
+export function SessionDetail({ sessionId, accountId, request, active, headingRef }: {
+  sessionId: string;
+  accountId: string;
+  request: GateRequest;
+  active: boolean;
+  headingRef: RefObject<HTMLHeadingElement | null>;
+}) {
+  const [record, setRecord] = useState<SessionRecord | null>(null);
+  const [analytics, setAnalytics] = useState<AnalyticsStatus | null>(null);
+  const [analyticsFailure, setAnalyticsFailure] = useState<AnalyticsFailure>(null);
+  const [analyticsRetrying, setAnalyticsRetrying] = useState(false);
+  const [evidence, setEvidence] = useState<SessionEvidenceRead>(unavailableEvidence);
+  const [loading, setLoading] = useState(true);
+  const [failure, setFailure] = useState(false);
+  const [reviewReady, setReviewReady] = useState(false);
+  const [domain, setDomain] = useState(0);
+  const [range, setRange] = useState<TimelineRange | null>(null);
+  const [selected, setSelected] = useState<TimelineEvent | null>(null);
+  const [announcement, setAnnouncement] = useState('');
+  const [retryCount, setRetryCount] = useState(0);
+  const panelHeading = useRef<HTMLHeadingElement>(null);
+  const plot = useRef<HTMLDivElement>(null);
+  const metricsRegion = useRef<HTMLElement>(null);
+  const analyticsRetry = useRef<AbortController | null>(null);
+  const restoreMetricsFocus = useRef(false);
+  const [focusedMarker, setFocusedMarker] = useState<string | null>(null);
+  const read = useEffectEvent((path: string, signal: AbortSignal, method?: string, body?: object) =>
+    request(path, signal, method, body));
+
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const sessionValue = await read('/sessions/' + encodeURIComponent(sessionId), controller.signal);
+        if (controller.signal.aborted) return;
+        const session = parseSession(sessionValue);
+        if (session.sessionId !== sessionId) throw new GateProblem('invalid_session', undefined, 422);
+        setRecord(session);
+        setFailure(false);
+        if (session.state !== 'ended') {
+          setReviewReady(false);
+          setAnalytics(null);
+          setAnalyticsFailure(null);
+          setEvidence(unavailableEvidence);
+          return;
+        }
+
+        let status: AnalyticsStatus | null = null;
+        try {
+          const analyticsValue = await read(
+            '/sessions/' + encodeURIComponent(sessionId) + '/analytics', controller.signal);
+          if (controller.signal.aborted) return;
+          status = parseAnalyticsStatus(analyticsValue);
+          if (status.result && status.result.sessionId !== sessionId) {
+            throw new GateProblem('invalid_analytics', undefined, 422);
+          }
+        } catch (error) {
+          if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+            return;
+          }
+          setAnalyticsFailure(
+            error instanceof GateProblem && !canRetryRead(error) ? 'unavailable' : 'retryable');
+        }
+        if (controller.signal.aborted) return;
+        setAnalytics(status);
+        if (status) setAnalyticsFailure(null);
+
+        const store = createIndexedDbPrivateStore(privateStoreCallbacks(read, sessionId));
+        let localEvidence: SessionEvidenceRead;
+        try {
+          localEvidence = await store.readSessionEvidence(accountId, sessionId);
+        } catch (error) {
+          if (!(error instanceof PrivateEvidenceReadError)) throw error;
+          localEvidence = {
+            items: [], state: 'unavailable', unavailableRecords: 0, reason: 'storage-unavailable',
+          };
+        }
+        if (controller.signal.aborted) return;
+        const end = Math.max(1, sessionEnd(session, localEvidence.items));
+        setEvidence(localEvidence);
+        setDomain(end);
+        setRange({ start: 0, end });
+        setSelected(null);
+        setReviewReady(true);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
+          setFailure(error instanceof GateProblem ? canRetryRead(error) : true);
+          setReviewReady(false);
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    })();
+    return () => {
+      restoreMetricsFocus.current = false;
+      controller.abort();
+      analyticsRetry.current?.abort();
+    };
+  }, [accountId, active, retryCount, sessionId]);
+
+  useLayoutEffect(() => {
+    if (!loading) headingRef.current?.focus();
+  }, [headingRef, loading, record]);
+
+  useLayoutEffect(() => {
+    if (!restoreMetricsFocus.current || !analytics) return;
+    restoreMetricsFocus.current = false;
+    metricsRegion.current?.focus({ preventScroll: true });
+  }, [analytics]);
+
+  const items = evidence.items;
+  const intervals = items.filter((item): item is ObservationInterval => item.kind === 'observationInterval')
+    .sort(spanOrder);
+  const detections = items.filter((item): item is Detection => item.kind === 'detection').sort(spanOrder);
+  const incidents = items.filter((item): item is Incident => item.kind === 'incident');
+  const warnings = items.filter((item): item is Warning => item.kind === 'warning');
+  const acknowledgments = items.filter((item): item is WarningAcknowledgment =>
+    item.kind === 'warningAcknowledgment');
+  const events = timelineEvents(items);
+  const visibleEvents = events.filter((event) => {
+    if (!range) return false;
+    return event.kind === 'incident'
+      ? event.item.startMs <= range.end && event.item.endMs >= range.start
+      : event.item.atMs >= range.start && event.item.atMs <= range.end;
+  });
+  const visibleEventIds = new Set(visibleEvents.map((event) => event.item.itemId));
+  const rovingMarkerId = focusedMarker && visibleEventIds.has(focusedMarker)
+    ? focusedMarker
+    : selected && visibleEventIds.has(selected.item.itemId) ? selected.item.itemId
+      : visibleEvents[0]?.item.itemId ?? null;
+  const selectedIncident = selected?.kind === 'incident' ? selected.item : null;
+  const selectedWarning = selected?.kind === 'warning' ? selected.item : null;
+  const relatedIncident = selectedWarning
+    ? incidents.find((item) => item.itemId === selectedWarning.incidentId) ?? null : null;
+  const hasUsableObservations = intervals.some((interval) => interval.status === 'usable');
+  const noDetectionsDuringUsableObservation = evidence.state === 'available'
+    && hasUsableObservations && detections.length === 0;
+  const noUsableObservations = evidence.state === 'available'
+    && intervals.length > 0 && !hasUsableObservations;
+
+  function updateRange(next: TimelineRange, message: string) {
+    const bounded = clampRange(next.start, next.end - next.start, domain);
+    setRange(bounded);
+    setAnnouncement(`${message} ${elapsedExact(bounded.start)} to ${elapsedExact(bounded.end)}.`);
+  }
+
+  function zoom(factor: number) {
+    if (!range) return;
+    const currentWidth = range.end - range.start;
+    const nextWidth = Math.min(domain, Math.max(1, currentWidth * factor));
+    const chosen = selectedCenter(selected);
+    const center = chosen === null ? range.start + currentWidth / 2 : chosen;
+    updateRange(clampRange(center - nextWidth / 2, nextWidth, domain), 'Visible range');
+  }
+
+  function pan(direction: -1 | 1) {
+    if (!range) return;
+    const width = range.end - range.start;
+    updateRange({ start: range.start + direction * width * 0.5, end: range.end + direction * width * 0.5 },
+      'Visible range');
+  }
+
+  function resetZoom() {
+    if (domain <= 0) return;
+    updateRange({ start: 0, end: domain }, 'Full-session range restored');
+  }
+
+  function returnToSelected() {
+    if (!selected || !range) return;
+    const width = range.end - range.start;
+    const center = selectedCenter(selected) ?? 0;
+    updateRange(clampRange(center - width / 2, width, domain), 'Selected event in view');
+  }
+
+  function moveMarker(event: KeyboardEvent<HTMLDivElement>) {
+    if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(event.key)) return;
+    const markers = Array.from(plot.current?.querySelectorAll<HTMLButtonElement>('[data-timeline-marker]') ?? []);
+    if (!markers.length) return;
+    event.preventDefault();
+    const index = markers.indexOf(document.activeElement as HTMLButtonElement);
+    const direction = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
+    markers[(index + direction + markers.length) % markers.length]?.focus();
+  }
+
+  function selectEvent(event: TimelineEvent) {
+    setSelected(event);
+    setAnnouncement(`${event.kind === 'incident' ? 'Incident' : 'Warning'} selected at ${elapsedExact(eventTime(event))}.`);
+  }
+
+  function showSelectedDetails() {
+    panelHeading.current?.focus();
+  }
+
+  function retry() {
+    setFailure(false);
+    setLoading(true);
+    setRetryCount((count) => count + 1);
+  }
+
+  async function retryAnalytics() {
+    if (!record || analyticsRetrying) return;
+    analyticsRetry.current?.abort();
+    const controller = new AbortController();
+    analyticsRetry.current = controller;
+    setAnalyticsRetrying(true);
+    restoreMetricsFocus.current = true;
+    try {
+      const analyticsValue = await request(
+        '/sessions/' + encodeURIComponent(sessionId) + '/analytics', controller.signal);
+      if (controller.signal.aborted) return;
+      const status = parseAnalyticsStatus(analyticsValue);
+      if (status.result && status.result.sessionId !== sessionId) {
+        throw new GateProblem('invalid_analytics', undefined, 422);
+      }
+      setAnalytics(status);
+      setAnalyticsFailure(null);
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
+      restoreMetricsFocus.current = false;
+      setAnalyticsFailure(
+        error instanceof GateProblem && !canRetryRead(error) ? 'unavailable' : 'retryable');
+    } finally {
+      setAnalyticsRetrying(false);
+    }
+  }
+
+  if (loading) return <p role="status">Loading session detail…</p>;
+  if (failure || !record) return <>
+    <p role="alert">This session detail is unavailable.</p>
+    {failure && <button className="entry-action entry-secondary" type="button" onClick={retry}>Retry</button>}
+    <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
+  </>;
+  if (!reviewReady) return <>
+    <p role="status">
+      {record.state !== 'ended' || record.analyticsState === 'pending' || analytics?.state === 'pending'
+        ? 'Session review is still processing. Your authorized session status remains available.'
+        : 'Detailed review is unavailable for this session.'}
+    </p>
+    <p><Link href={sessionHref('summary', sessionId)} prefetch={false}>View session status</Link></p>
+    <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
+  </>;
+
+  const startedAt = localDateTime(record.startedAt);
+  const endedAt = record.endedAt ? localDateTime(record.endedAt) : 'End time unavailable';
+  const fullDuration = record.endedAt
+    ? Date.parse(record.endedAt) - Date.parse(record.startedAt) : null;
+  const selectedStart = selected ? eventTime(selected) : null;
+  const selectedEnd = selected?.kind === 'incident' ? selected.item.endMs : selectedStart;
+  const selectedOutOfRange = selected !== null && range !== null && selectedStart !== null
+    && (selectedStart < range.start || (selectedEnd ?? selectedStart) > range.end);
+  const analyticsReady = analytics?.state === 'ready';
+  const behaviors = [...new Set(detections.map((detection) => detection.behavior))].sort();
+  const totalMetrics = metricCards.map((card) => ({
+    ...card, metric: analytics && analytics.state === 'ready'
+      ? metricFor(analytics, card.codes) : undefined,
+  }));
+  const incidentRate = analyticsReady ? analytics.result?.metrics.find((metric) =>
+    ['incidentsPerHour', 'incidentsPerMonitoredHour'].includes(metric.code)) : undefined;
+  const behaviorRatio = analyticsReady ? analytics.result?.metrics.find((metric) =>
+    ['detectedBehaviorRatio', 'behaviorDurationRatio'].includes(metric.code)) : undefined;
+
+  return <div className="session-detail">
+    <p>{startedAt} — {endedAt}</p>
+    <p>
+      {record.finalizationKind === 'interrupted' ? 'Interrupted · ' : ''}
+      Ready · Catalog {record.versions.catalog} · Model {record.versions.model} · Policy {record.versions.policy}
+    </p>
+    {fullDuration !== null && Number.isFinite(fullDuration) && fullDuration >= 0
+      && <p>Session duration: {durationExact(fullDuration)}</p>}
+    {!analyticsReady && <div className="profile-actions">
+      <p role="status">{analyticsMessage(analytics, analyticsFailure, analyticsRetrying)}</p>
+      {analyticsFailure === 'retryable' && <button className="entry-action entry-secondary" type="button"
+        onClick={retryAnalytics} disabled={analyticsRetrying}>
+        {analyticsRetrying ? 'Retrying analytics…' : 'Retry analytics'}
+      </button>}
+    </div>}
+
+    <section ref={metricsRegion} tabIndex={-1} aria-label="Full-session metrics" className="session-kpis">
+      {totalMetrics.map(({ title, metric }) => <article key={title}>
+        <h2>{title}</h2>
+        {metric ? <>
+          <strong>{metricValue(metric)}</strong>
+          {title === 'Incidents' && <small>{incidentRate ? metricValue(incidentRate) : 'Rate unavailable · not supplied by analytics'}</small>}
+          {title === 'Time with detected behavior' && behaviorRatio && <small>{metricValue(behaviorRatio)}</small>}
+          {metric.denominator !== null && <small>{metricDenominator(metric)}</small>}
+        </> : <>
+          <strong>{analytics?.state === 'pending' ? 'Pending' : 'Unavailable'}</strong>
+          <small>{analytics?.state === 'ready'
+            ? 'This measure was not supplied by the validated result.'
+            : analyticsMessage(analytics, analyticsFailure, analyticsRetrying)}</small>
+        </>}
+      </article>)}
+    </section>
+
+    <section aria-labelledby="timeline-heading">
+      <h2 id="timeline-heading">Elapsed timeline</h2>
+      <p><strong>Elapsed time since session start</strong></p>
+      <div className="timeline-controls" aria-label="Timeline range controls">
+        <button type="button" onClick={() => zoom(0.5)} disabled={!range || range.end - range.start <= 1}>Zoom in</button>
+        <button type="button" onClick={() => zoom(2)} disabled={!range || range.end - range.start >= domain}>Zoom out</button>
+        <button type="button" onClick={resetZoom}>Reset zoom</button>
+        <button type="button" onClick={() => pan(-1)} disabled={!range || range.start <= 0}>Earlier</button>
+        <button type="button" onClick={() => pan(1)} disabled={!range || range.end >= domain}>Later</button>
+      </div>
+      {range && <p><strong>Visible range</strong> {elapsedExact(range.start)} — {elapsedExact(range.end)}</p>}
+
+      {evidence.state !== 'available' && <p role="status">{evidenceMessage(evidence)}</p>}
+      {noDetectionsDuringUsableObservation && <p role="status">No detections recorded during usable observation.</p>}
+      {noUsableObservations && <p role="status">No usable observations. No usable-feed interval is present in this session’s local evidence.</p>}
+      {range && items.length > 0 && <div className="timeline-scroll" role="region" aria-label="Timeline plot">
+        <ul className="timeline-legend" aria-label="Timeline marks">
+          <li><span className="timeline-swatch timeline-usable" />Usable observation</li>
+          <li><span className="timeline-swatch timeline-deliberatePause" />Deliberate pause</li>
+          <li><span className="timeline-swatch timeline-observationLoss" />Observation lost</li>
+          <li><span className="timeline-swatch timeline-cues-unavailable" />Behavior cues unavailable</li>
+          <li><span className="timeline-swatch timeline-marker-incident">I</span>Incident</li>
+          <li><span className="timeline-swatch timeline-marker-warning">W</span>Warning</li>
+        </ul>
+        <div className="timeline-grid" ref={plot} onKeyDown={moveMarker}>
+          <div className="timeline-row">
+            <strong>Observation</strong>
+            <div className="timeline-lane" aria-label="Observation intervals">
+              {intervals.map((interval) => {
+                const style = intervalStyle(interval, range);
+                if (!style) return null;
+                const label = interval.status === 'usable' ? 'Usable observation'
+                  : interval.status === 'deliberatePause' ? 'Deliberate pause' : 'Observation lost';
+                return <span key={interval.itemId} className={`timeline-segment timeline-${interval.status}`}
+                  style={style} title={`${label} · ${elapsedExact(interval.startMs)}—${elapsedExact(interval.endMs)}`}
+                  aria-label={`${label} ${elapsedExact(interval.startMs)} to ${elapsedExact(interval.endMs)}`} />;
+              })}
+            </div>
+          </div>
+          {behaviors.map((behavior) => <div className="timeline-row" key={behavior}>
+            <strong>{behaviorLabels[behavior] ?? behavior}</strong>
+            <div className="timeline-lane" aria-label={`${behaviorLabels[behavior] ?? behavior} detections`}>
+              {intervals.filter((interval) => interval.status === 'usable'
+                && !interval.observableBehaviors.includes(behavior))
+                .map((interval) => {
+                  const style = intervalStyle(interval, range);
+                  return style ? <span key={`unavailable-${interval.itemId}`}
+                    className="timeline-segment timeline-cues-unavailable" style={style}
+                    aria-label={`${behaviorLabels[behavior] ?? behavior} cues unavailable from ${elapsedExact(interval.startMs)} to ${elapsedExact(interval.endMs)}`} />
+                    : null;
+                })}
+              {detections.filter((detection) => detection.behavior === behavior).map((detection) => {
+                const style = intervalStyle(detection, range);
+                return style ? <span key={detection.itemId} className="timeline-segment timeline-detection"
+                  style={style} title={`${behaviorLabels[behavior] ?? behavior} detection · ${elapsedExact(detection.startMs)}—${elapsedExact(detection.endMs)}`}
+                  aria-label={`${behaviorLabels[behavior] ?? behavior} detection from ${elapsedExact(detection.startMs)} to ${elapsedExact(detection.endMs)}, confidence ${detection.confidence}`} />
+                  : null;
+              })}
+            </div>
+          </div>)}
+          <div className="timeline-row">
+            <strong>Incidents and warnings</strong>
+            <div className="timeline-lane timeline-event-lane" aria-label="Incident and warning markers">
+              {visibleEvents.map((event) => <button key={event.item.itemId} type="button"
+                data-timeline-marker={event.item.itemId}
+                tabIndex={rovingMarkerId === event.item.itemId ? 0 : -1}
+                aria-pressed={selected?.item.itemId === event.item.itemId}
+                aria-label={eventLabel(event, items)}
+                className={`timeline-marker timeline-marker-${event.kind}`}
+                style={pointStyle(eventTime(event), range)}
+                onFocus={() => setFocusedMarker(event.item.itemId)}
+                onClick={() => selectEvent(event)}>{event.kind === 'incident' ? 'I' : 'W'}</button>)}
+            </div>
+          </div>
+        </div>
+      </div>}
+      {items.length === 0 && <p>No timeline lanes are available without readable local evidence.</p>}
+
+      {items.length > 0 && <details>
+        <summary>Exact observation intervals and detection spans</summary>
+        <div className="timeline-table-scroll" role="region" aria-label="Exact interval evidence">
+          <table>
+            <thead><tr><th scope="col">Evidence</th><th scope="col">Start</th><th scope="col">End</th><th scope="col">Duration</th></tr></thead>
+            <tbody>
+              {intervals.map((item) => <tr key={item.itemId}>
+                <th scope="row">{item.status === 'usable' ? 'Usable observation'
+                  : item.status === 'deliberatePause' ? 'Deliberate pause' : 'Observation lost'}</th>
+                <td>{elapsedExact(item.startMs)}</td><td>{elapsedExact(item.endMs)}</td>
+                <td>{durationExact(item.endMs - item.startMs)}</td>
+              </tr>)}
+              {detections.map((item) => <tr key={item.itemId}>
+                <th scope="row">{behaviorLabels[item.behavior] ?? item.behavior} detection</th>
+                <td>{elapsedExact(item.startMs)}</td><td>{elapsedExact(item.endMs)}</td>
+                <td>{durationExact(item.endMs - item.startMs)}</td>
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+      </details>}
+    </section>
+
+    {selectedIncident && <section aria-labelledby="evidence-heading" className="incident-evidence">
+      <h2 id="evidence-heading" ref={panelHeading} tabIndex={-1}>Incident details · {elapsedExact(selectedIncident.startMs)}</h2>
+      <p><strong>Start:</strong> {elapsedExact(selectedIncident.startMs)} · <strong>End:</strong> {elapsedExact(selectedIncident.endMs)} · <strong>Duration:</strong> {durationExact(selectedIncident.endMs - selectedIncident.startMs)}</p>
+      {selectedIncident.detectionIds.map((id) => {
+        const detection = detections.find((item) => item.itemId === id);
+        if (!detection) return <p key={id}>Detection evidence unavailable for {id}.</p>;
+        return <div key={id}>
+          <p>{behaviorLabels[detection.behavior] ?? detection.behavior}: {elapsedExact(detection.startMs)}—{elapsedExact(detection.endMs)}, duration {durationExact(detection.endMs - detection.startMs)}, confidence {detection.confidence}</p>
+          <details>
+            <summary>Supporting measurements · {behaviorLabels[detection.behavior] ?? detection.behavior}</summary>
+            {items.filter((item): item is Measurement =>
+              item.kind === 'measurement' && detection.measurementRefs.includes(item.itemId))
+              .map((measurement) => <p key={measurement.itemId}>
+                {measurement.seriesVersion}: {measurement.samples.map((sample) =>
+                  `${elapsedExact(sample.atMs)} ${sample.code}=${sample.value} ${sample.unit}`).join('; ')}
+              </p>)}
+            {!items.some((item) => item.kind === 'measurement' && detection.measurementRefs.includes(item.itemId))
+              && <p>No supporting measurement was recorded for this detection.</p>}
+          </details>
+        </div>;
+      })}
+      <h3>Recorded overlap</h3>
+      {(() => {
+        const associated = selectedIncident.detectionIds
+          .map((id) => detections.find((item) => item.itemId === id)).filter((item): item is Detection => item !== undefined);
+        const overlaps = associated.flatMap((left, index) => associated.slice(index + 1).map((right) => ({
+          left, right, duration: Math.max(0, Math.min(left.endMs, right.endMs) - Math.max(left.startMs, right.startMs)),
+        })));
+        return overlaps.length ? overlaps.map(({ left, right, duration }) => <p key={`${left.itemId}:${right.itemId}`}>
+          Overlap: {durationExact(duration)} · {behaviorLabels[left.behavior] ?? left.behavior} and {behaviorLabels[right.behavior] ?? right.behavior}
+        </p>) : <p>No overlap evidence is available.</p>;
+      })()}
+      {warnings.filter((warning) => warning.incidentId === selectedIncident.itemId).map((warning) =>
+        <p key={warning.itemId}>{eventLabel({ kind: 'warning', item: warning }, items)} · severity {warning.level}</p>)}
+      <p>Clip status was not provided with local incident evidence.</p>
+      <p>Emergency delivery outcomes are not included in this session’s local review data.</p>
+      <div className="profile-actions">
+        <button type="button" onClick={showSelectedDetails}>Read selected details</button>
+        {selectedOutOfRange && <button type="button" onClick={returnToSelected}>Back to selected time</button>}
+        <button type="button" onClick={() => setSelected(null)}>Close details</button>
+      </div>
+    </section>}
+
+    {selectedWarning && <section aria-labelledby="warning-evidence-heading" className="incident-evidence">
+      <h2 id="warning-evidence-heading" ref={panelHeading} tabIndex={-1}>Warning details · {elapsedExact(selectedWarning.atMs)}</h2>
+      <p>Issued at {elapsedExact(selectedWarning.atMs)} · severity {selectedWarning.level}</p>
+      <p>Constituent behaviors: {eventLabel({ kind: 'warning', item: selectedWarning }, items).replace(/^Combined warning: |^Warning: /, '')}.</p>
+      {relatedIncident ? <div>
+        <h3>Related incident</h3>
+        <p><strong>Start:</strong> {elapsedExact(relatedIncident.startMs)} · <strong>End:</strong> {elapsedExact(relatedIncident.endMs)} · <strong>Duration:</strong> {durationExact(relatedIncident.endMs - relatedIncident.startMs)}</p>
+        {relatedIncident.detectionIds.map((id) => {
+          const detection = detections.find((item) => item.itemId === id);
+          if (!detection) return <p key={id}>Detection evidence unavailable for {id}.</p>;
+          return <p key={id}>{behaviorLabels[detection.behavior] ?? detection.behavior}: {elapsedExact(detection.startMs)}—{elapsedExact(detection.endMs)}, duration {durationExact(detection.endMs - detection.startMs)}, confidence {detection.confidence}</p>;
+        })}
+      </div> : <p>Associated incident evidence is unavailable.</p>}
+      {acknowledgments.filter((ack) => ack.warningId === selectedWarning.itemId)
+        .map((ack) => <p key={ack.itemId}>Acknowledged at {elapsedExact(ack.atMs)}</p>)}
+      <p>Clip status was not provided with local warning evidence.</p>
+      <p>Emergency delivery outcomes are not included in this session’s local review data.</p>
+      <div className="profile-actions">
+        <button type="button" onClick={showSelectedDetails}>Read selected details</button>
+        {selectedOutOfRange && <button type="button" onClick={returnToSelected}>Back to selected time</button>}
+        <button type="button" onClick={() => setSelected(null)}>Close details</button>
+      </div>
+    </section>}
+
+    <section aria-labelledby="event-list-heading">
+      <h2 id="event-list-heading">Visible range events</h2>
+      {visibleEvents.length ? <ol>{visibleEvents.map((event) => <li key={event.item.itemId}>
+        <button type="button" aria-pressed={selected?.item.itemId === event.item.itemId}
+          onClick={() => selectEvent(event)}>{eventLabel(event, items)}</button>
+      </li>)}</ol> : <p>No incidents or warnings in the visible range.</p>}
+    </section>
+
+    <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
+    <div className="session-actions"><Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link></div>
+  </div>;
+}

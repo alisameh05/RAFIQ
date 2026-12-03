@@ -18,6 +18,7 @@ import { MonitoringSettings, ReadinessPreferences, parsePreferences, type Prefer
 import { SessionReadiness, type RequestAdmission } from './session-readiness';
 import { LiveSession } from './live-session';
 import { SessionSummary } from './session-summary';
+import { SessionDetail } from './session-detail';
 import { clearHistoryReturn, historyBackHref, RecentSessions, SessionHistory } from './session-history';
 import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type GateRequest } from './session-contract';
 import { offerVisionHandoff } from './vision-handoff';
@@ -31,7 +32,7 @@ const sections = [
 
 type Conditions = { version: string } & Record<(typeof sections)[number][0], string>;
 type View = PrivateDestination | 'checking' | 'onboarding' | 'restricted' | 'verification' | 'signIn'
-  | 'unavailable' | 'unavailableLink' | 'signingOut' | 'signOutFailed';
+  | 'detail' | 'unavailable' | 'unavailableLink' | 'signingOut' | 'signOutFailed';
 type GateProps = {
   apiOrigin: string | null;
   entry: EntryContext;
@@ -272,7 +273,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       const historyList = path === '/sessions' || path.startsWith('/sessions?');
       const unavailablePage = historyList && error instanceof GateProblem
         && error.status === 404 && error.code === 'resource_unavailable';
-      if (!scopedSignal.aborted && !unavailablePage) showAccessProblem(error);
+      const missingLocalKey = path === '/device-keys/unwrap' && error instanceof GateProblem
+        && error.status === 404 && error.code === 'resource_unavailable';
+      if (!scopedSignal.aborted && !unavailablePage && !missingLocalKey) showAccessProblem(error);
       throw error;
     }
   };
@@ -363,18 +366,19 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       return;
     }
     const method = linkId === undefined && target === 'readiness' ? 'POST' : 'GET';
-    const routeSession = target === 'session' || target === 'summary' ? sessionIdFromLocation() : null;
-    if ((target === 'session' || target === 'summary') && !routeSession) throw new Error();
+    const routeSession = target === 'session' || target === 'summary' || target === 'detail' ? sessionIdFromLocation() : null;
+    if ((target === 'session' || target === 'summary' || target === 'detail') && !routeSession) throw new Error();
     const path = linkId !== undefined ? '/account/links/' + encodeURIComponent(linkId)
       : method === 'POST' ? '/account/readiness'
         : routeSession ? '/account/session-context?' + new URLSearchParams({
-          sessionId: routeSession, destination: target,
+          sessionId: routeSession, destination: target === 'detail' ? 'summary' : target,
         })
         : '/account/workspace';
     try {
       const requestStarted = performance.now();
       const context = await request(path, signal, method);
-      if (context.destination !== target || !accountId || !context.accountId || !context.acceptedVersion) throw new Error();
+      const contextDestination = target === 'detail' ? 'summary' : target;
+      if (context.destination !== contextDestination || !accountId || !context.accountId || !context.acceptedVersion) throw new Error();
       if (context.accountId !== accountId) throw new GateProblem('authentication_required');
       if (typeof context.deviceId === 'string' && /^[0-9a-f-]{36}$/i.test(context.deviceId)) {
         setContextDeviceId(context.deviceId);
@@ -571,14 +575,16 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       if (panel.current) panel.current.hidden = false;
       return;
     }
-    if (isSettingsEntry(view) || view === 'summary') {
+    if (isSettingsEntry(view) || view === 'summary' || view === 'detail') {
       const controller = new AbortController();
       requestScope.current = controller;
       const { signal } = controller;
       try {
         const accountId = currentAccount.current;
         await recheckSettings(view, accountId, signal);
-        if (view === 'summary' && accountId) await openDestination(view, accountId, signal);
+        if ((view === 'summary' || view === 'detail') && accountId) {
+          await openDestination(view, accountId, signal);
+        }
         if (signal.aborted) return;
         if (view === 'monitoring' || view === 'privacy') setPreferencesResume((count) => count + 1);
         setSessionReadsActive(true);
@@ -629,7 +635,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     try {
       if (isSettingsEntry(view)) {
         await recheckSettings(view, accountId, signal);
-      } else if (view === 'dashboard' || view === 'readiness' || view === 'session' || view === 'summary') {
+      } else if (view === 'dashboard' || view === 'readiness' || view === 'session'
+        || view === 'summary' || view === 'detail') {
         await openDestination(view, accountId, signal);
       }
     } catch (error) {
@@ -638,7 +645,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   });
 
   useEffect(() => {
-    if (view !== 'dashboard' && view !== 'readiness' && view !== 'session' && view !== 'summary' && !isSettingsEntry(view)) return;
+    if (view !== 'dashboard' && view !== 'readiness' && view !== 'session' && view !== 'summary'
+      && view !== 'detail' && !isSettingsEntry(view)) return;
     // Bound the lifetime of a visible view while Clerk and resource state can change remotely.
     const timer = window.setInterval(() => void recheckDestination(), destinationRecheckInterval);
     return () => window.clearInterval(timer);
@@ -756,6 +764,19 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     </div>;
   }
 
+  if (destination === 'detail' && (view === 'detail' || view === 'checking' || view === 'unavailable')) {
+    const id = sessionIdFromLocation();
+    return <div ref={panel} className="driver-private">
+      <SettingsLayout current="sessions" heading={heading} title="Session Detail">
+        {view === 'detail' && id ? <SessionDetail sessionId={id} accountId={currentAccount.current ?? ''}
+          request={requestSessionView} active={sessionReadsActive} headingRef={heading} />
+          : view === 'checking' ? <p role="status">Checking account status…</p>
+            : <><p role="alert">This session detail is unavailable.</p>
+              <button className="entry-action" type="button" onClick={retry}>Retry</button></>}
+      </SettingsLayout>
+    </div>;
+  }
+
   if (destination === 'monitoring' && (view === 'monitoring' || view === 'checking' || view === 'unavailable')) {
     return <div ref={panel} className="driver-private">
       <SettingsLayout current="monitoring" heading={heading}>
@@ -858,6 +879,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       {view === 'unavailableLink' && <>
         <p>This item is unavailable.</p>
         <p>{destination === 'summary' || destination === 'session'
+          || destination === 'detail'
           ? <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
           : <Link href={privatePath('dashboard')} prefetch={false}>Return to Dashboard</Link>}</p>
       </>}

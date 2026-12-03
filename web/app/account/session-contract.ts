@@ -185,7 +185,7 @@ export function sessionDeviceId(sessionId: string) {
   }
 }
 
-export function sessionHref(destination: 'session' | 'summary', sessionId: string) {
+export function sessionHref(destination: 'session' | 'summary' | 'detail', sessionId: string) {
   return privatePath(destination) + '?session=' + encodeURIComponent(sessionId);
 }
 

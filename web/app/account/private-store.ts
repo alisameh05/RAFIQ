@@ -1,6 +1,6 @@
 import { endMsOf, LOCAL_ITEM_SCHEMA, parseLocalItem, type LocalItem } from './local-records';
 import {
-  parseSyncState, type GateRequest, type SyncReceipt, type SyncState, type Versions,
+  GateProblem, parseSyncState, type GateRequest, type SyncReceipt, type SyncState, type Versions,
 } from './session-contract';
 
 export type { SyncReceipt, SyncState } from './session-contract';
@@ -50,6 +50,19 @@ export type QueueCounts = {
   duplicate: number;
   blocked: number;
 };
+
+export type SessionEvidenceRead = {
+  items: LocalItem[];
+  state: 'available' | 'partial' | 'unavailable';
+  unavailableRecords: number;
+  reason: 'no-local-records' | 'key-unavailable' | 'corrupt-record' | 'mixed' | 'storage-unavailable' | null;
+};
+
+export class PrivateEvidenceReadError extends Error {
+  constructor() {
+    super('Private session evidence storage is unavailable');
+  }
+}
 
 export type StoreCallbacks = {
   registerKey: (registration: KeyRegistration) => Promise<KeyRegistration>;
@@ -448,8 +461,94 @@ function createStore(callbacks: StoreCallbacks, adapter: StoreAdapter) {
     };
   }
 
+  async function readSessionEvidence(ownerId: string, sessionId: string): Promise<SessionEvidenceRead> {
+    let queued: QueuedItem[];
+    try {
+      queued = await adapter.listItems(ownerId, sessionId);
+    } catch {
+      throw new PrivateEvidenceReadError();
+    }
+    if (!queued.length) {
+      return { items: [], state: 'unavailable', unavailableRecords: 0, reason: 'no-local-records' };
+    }
+
+    const devices = [...new Set(queued.map((item) => item.deviceId))];
+    const handles = new Map<string, KeyHandle>();
+    const unavailableDevices = new Set<string>();
+    for (const deviceId of devices) {
+      let registration: KeyRegistration | null;
+      try {
+        registration = await adapter.loadKey(ownerId, deviceId);
+      } catch {
+        throw new PrivateEvidenceReadError();
+      }
+      if (!registration || !isRegistration(registration)) {
+        unavailableDevices.add(deviceId);
+        continue;
+      }
+      try {
+        handles.set(deviceId, await restoreKey(ownerId, registration));
+      } catch (error) {
+        if (error instanceof GateProblem && [
+          'authentication_required', 'verification_required', 'account_restricted', 'controlled_use_required',
+        ].includes(error.code)) throw error;
+        unavailableDevices.add(deviceId);
+      }
+    }
+
+    const items: LocalItem[] = [];
+    let unavailableRecords = 0;
+    let corruptRecords = 0;
+    for (const item of queued) {
+      if (item.ownerId !== ownerId || item.sessionId !== sessionId) continue;
+      const handle = handles.get(item.deviceId);
+      if (!handle || unavailableDevices.has(item.deviceId) || item.keyId !== handle.keyId) {
+        unavailableRecords += 1;
+        continue;
+      }
+      try {
+        const envelope = JSON.parse(new TextDecoder().decode(fromBase64Url(item.payload))) as {
+          iv?: unknown; ciphertext?: unknown;
+        };
+        if (typeof envelope.iv !== 'string' || typeof envelope.ciphertext !== 'string') {
+          throw new Error('Invalid encrypted record envelope');
+        }
+        const iv = fromBase64Url(envelope.iv);
+        if (iv.byteLength !== 12) throw new Error('Invalid encrypted record nonce');
+        const aad = encoder.encode(JSON.stringify({
+          ownerId, sessionId, deviceId: handle.deviceId, keyId: handle.keyId, itemId: item.itemId,
+        }));
+        const plaintext = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: new Uint8Array(iv), additionalData: aad },
+          handle.key, fromBase64Url(envelope.ciphertext));
+        const parsed = parseLocalItem(JSON.parse(new TextDecoder().decode(plaintext)));
+        if (parsed.itemId !== item.itemId || parsed.sessionId !== sessionId
+          || parsed.kind !== item.kind || endMsOf(parsed) !== item.endMs
+          || parsed.versions.catalog !== item.versions.catalog
+          || parsed.versions.model !== item.versions.model
+          || parsed.versions.policy !== item.versions.policy) {
+          throw new Error('Encrypted record metadata did not match');
+        }
+        items.push(parsed);
+      } catch {
+        unavailableRecords += 1;
+        corruptRecords += 1;
+      }
+    }
+    const reason = unavailableRecords === 0 ? null
+      : corruptRecords > 0 && corruptRecords < unavailableRecords ? 'mixed'
+        : corruptRecords > 0 ? 'corrupt-record' : 'key-unavailable';
+    return {
+      items,
+      state: items.length === 0 ? 'unavailable' : unavailableRecords > 0 ? 'partial' : 'available',
+      unavailableRecords,
+      reason,
+    };
+  }
+
   return {
     ensureKey, restoreKey, enqueue, pendingItems, flush, committedIds, counts,
+    readSessionEvidence,
     async items(ownerId: string, sessionId: string) {
       return adapter.listItems(ownerId, sessionId);
     },
