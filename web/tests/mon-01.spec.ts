@@ -1,4 +1,4 @@
-import { createHash, sign } from 'node:crypto';
+import { createHash, randomUUID, sign } from 'node:crypto';
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 const origin = process.env.RAFIQ_LANDING_PENDING_ORIGIN;
@@ -95,10 +95,10 @@ async function signInFixture(page: Page, driver: string) {
   }, { userId, sessionId, token });
 }
 
-async function installCamera(page: Page, initial: 'granted' | 'denied') {
-  await page.addInitScript(({ cameraId, initial }) => {
+async function installCamera(page: Page, initial: 'granted' | 'denied', dark = false) {
+  await page.addInitScript(({ cameraId, initial, dark }) => {
     const storedStops = Number(sessionStorage.getItem('syntheticCameraStopped') ?? 0);
-    const state = { mode: initial, stopped: Number.isFinite(storedStops) ? storedStops : 0 };
+    const state = { mode: initial, dark, stopped: Number.isFinite(storedStops) ? storedStops : 0 };
     Object.assign(window, { syntheticCamera: state });
     const originalContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
@@ -108,7 +108,7 @@ async function installCamera(page: Page, initial: 'granted' | 'denied') {
           getImageData() {
             const data = new Uint8ClampedArray(160 * 120 * 4);
             for (let index = 0; index < data.length; index += 4) {
-              const shade = (index / 4) % 2 === 0 ? 200 : 40;
+              const shade = state.dark ? 5 : (index / 4) % 2 === 0 ? 200 : 40;
               data[index] = shade;
               data[index + 1] = shade;
               data[index + 2] = shade;
@@ -144,7 +144,7 @@ async function installCamera(page: Page, initial: 'granted' | 'denied') {
       }
       return stream;
     };
-  }, { cameraId, initial });
+  }, { cameraId, initial, dark });
 }
 
 async function setCameraMode(page: Page, mode: 'granted' | 'denied') {
@@ -169,11 +169,16 @@ function sessionRecord(sessionId: string, payload: Record<string, unknown>, ende
   };
 }
 
-async function routeApi(page: Page, options: { failAdmission?: boolean } = {}) {
+async function routeApi(page: Page, options: {
+  failAdmission?: boolean; admissionResponses?: Array<'lost' | 'malformed'>; loseFirstEndResponse?: boolean;
+} = {}) {
   let failAdmission = options.failAdmission ?? false;
   let acceptedVersion = 'controlled-use-1';
   const starts: Record<string, unknown>[] = [];
+  const startRequests: Array<{ id: string; body: string | null }> = [];
+  const admissionResponses = [...(options.admissionResponses ?? [])];
   const ends: Record<string, unknown>[] = [];
+  const endRequests: Array<string | null> = [];
   const sessions = new Map<string, Record<string, unknown>>();
   const syncs = new Map<string, { sessionId: string; receipts: Record<string, unknown>[]; durableItemIds: string[] }>();
   await page.route(accountApi + '**', async (route) => {
@@ -221,16 +226,26 @@ async function routeApi(page: Page, options: { failAdmission?: boolean } = {}) {
     if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
     const request = route.request();
     const suffix = new URL(request.url()).pathname.slice(sessionsPath.length);
+    if (request.method() === 'GET' && suffix === '') {
+      return route.fulfill({ json: {
+        items: [...sessions.values()].reverse(), nextCursor: null,
+      } });
+    }
     const match = /^\/([0-9a-f-]+)(\/(?:finalization|sync|analytics))?$/i.exec(suffix);
     if (!match) throw new Error('Unexpected session API request: ' + suffix);
     const sessionId = match[1];
     if (request.method() === 'PUT' && !match[2]) {
       const body = request.postDataJSON() as Record<string, unknown>;
       starts.push(body);
+      startRequests.push({ id: sessionId, body: request.postData() });
       if (failAdmission) return route.fulfill({ status: 503, json: { code: 'account_unavailable' } });
-      const record = sessionRecord(sessionId, body);
+      const existing = sessions.get(sessionId);
+      const record = existing ?? sessionRecord(sessionId, body);
       sessions.set(sessionId, record);
-      return route.fulfill({ status: 201, json: record });
+      const outcome = admissionResponses.shift();
+      if (outcome === 'lost') return route.abort('failed');
+      if (outcome === 'malformed') return route.fulfill({ status: existing ? 200 : 201, body: '{' });
+      return route.fulfill({ status: existing ? 200 : 201, json: record });
     }
     if (request.method() === 'PUT' && match[2] === '/sync') {
       const body = request.postDataJSON() as { items?: Array<{ itemId: string }> };
@@ -246,8 +261,10 @@ async function routeApi(page: Page, options: { failAdmission?: boolean } = {}) {
     if (request.method() === 'PUT' && match[2] === '/finalization') {
       const body = request.postDataJSON() as Record<string, unknown>;
       ends.push(body);
+      endRequests.push(request.postData());
       const record = sessionRecord(sessionId, sessions.get(sessionId) ?? { startedAt: new Date().toISOString(), versions: {} }, body.endedAt as string);
       sessions.set(sessionId, record);
+      if (options.loseFirstEndResponse && ends.length === 1) return route.abort('failed');
       return route.fulfill({ json: record });
     }
     if (request.method() === 'GET' && match[2] === '/sync') {
@@ -266,7 +283,7 @@ async function routeApi(page: Page, options: { failAdmission?: boolean } = {}) {
     return route.fulfill({ json: record });
   });
   return {
-    starts, ends, syncs,
+    starts, startRequests, ends, endRequests, syncs, sessions,
     allowAdmission() { failAdmission = false; },
     setAcceptedVersion(value: string) { acceptedVersion = value; },
   };
@@ -338,6 +355,63 @@ test('MON-01 takes a synthetic session from camera readiness to an owner-scoped 
   expect(await cameraStopped(page)).toBeGreaterThanOrEqual(1);
 });
 
+test('MON-01 replays a lost End response without restarting the camera or changing the manifest', async ({ page }) => {
+  await signInFixture(page, 'end-replay');
+  await installCamera(page, 'granted');
+  const { endRequests } = await routeApi(page, { loseFirstEndResponse: true });
+  const main = page.getByRole('main');
+  await page.goto(origin + '/account/readiness');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  const start = main.getByRole('button', { name: 'Start session' });
+  await expect(start).toHaveAttribute('aria-disabled', 'false');
+  await start.click();
+  await expect(main.getByRole('heading', { name: 'Monitoring session' })).toBeVisible();
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await expect(main.getByText(/committed with durable receipts/)).toBeVisible({ timeout: 15_000 });
+
+  await main.getByRole('button', { name: 'End session' }).click();
+  await main.getByRole('dialog').getByRole('button', { name: 'End session' }).click();
+  await expect(main.getByRole('alert')).toHaveText(/The camera is off/);
+  await expect(main.getByRole('button', { name: 'Enable camera' })).toHaveCount(0);
+  const stopped = await cameraStopped(page);
+  expect(stopped).toBeGreaterThan(0);
+  await main.getByRole('button', { name: 'End session' }).click();
+  await main.getByRole('dialog').getByRole('button', { name: 'End session' }).click();
+  await expect(main.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+  expect(endRequests).toHaveLength(2);
+  expect(endRequests[1]).toBe(endRequests[0]);
+});
+
+test('MON-04 cancels a passive fixture countdown on observation loss while acknowledgment keeps it active', async ({ page }) => {
+  await signInFixture(page, 'fixture-countdown');
+  await installCamera(page, 'granted');
+  await routeApi(page);
+  await page.addInitScript(() => {
+    const session = new URL(location.href).searchParams.get('session');
+    if (session) sessionStorage.setItem('rafiq-session-supervised-' + session, 'approved');
+  });
+  await page.clock.install();
+  const main = page.getByRole('main');
+  await page.goto(origin + '/account/readiness');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  const start = main.getByRole('button', { name: 'Start session' });
+  await expect(start).toHaveAttribute('aria-disabled', 'false');
+  await start.click();
+  await expect(main.getByText(/Passive supervised presentation/)).toBeVisible();
+  await expect(main.getByRole('button', { name: 'Enable camera' })).toHaveCount(0);
+  await expect(main.getByRole('button', { name: 'End session' })).toHaveCount(0);
+  await main.getByRole('button', { name: 'Synthetic drowsiness' }).click();
+  await page.clock.runFor(10_500);
+  const cancellation = main.getByRole('button', { name: 'Cancel contact alert' });
+  await expect(cancellation).toBeVisible();
+  await main.getByRole('button', { name: 'Acknowledge warning' }).click();
+  await expect(cancellation).toBeVisible();
+  await main.getByRole('button', { name: 'Synthetic feed loss' }).click();
+  await page.clock.runFor(200);
+  await expect(cancellation).toHaveCount(0);
+  await expect(main.getByText('Fixture countdown cleared.')).toBeVisible();
+});
+
 test('MON-01 blocks a denied camera and retries failed admission without losing readiness', async ({ page }) => {
   await signInFixture(page, 'mon02');
   await installCamera(page, 'denied');
@@ -357,7 +431,7 @@ test('MON-01 blocks a denied camera and retries failed admission without losing 
   await expect(start).toHaveAttribute('aria-disabled', 'false');
 
   await start.click();
-  await expect(main.getByRole('alert')).toContainText('The session was not started');
+  await expect(main.getByRole('alert')).toContainText('The session start could not be confirmed');
   await expect(page).toHaveURL(/\/account\/readiness$/);
   expect(starts).toHaveLength(1);
 
@@ -365,6 +439,83 @@ test('MON-01 blocks a denied camera and retries failed admission without losing 
   await start.click();
   await expect(page).toHaveURL(/\/account\/session\?session=/);
   expect(starts).toHaveLength(2);
+});
+
+test('MON-01 replays the exact admission after a lost or malformed response', async ({ page }) => {
+  await signInFixture(page, 'mon-replay');
+  await installCamera(page, 'granted');
+  const { startRequests, sessions } = await routeApi(page, { admissionResponses: ['lost', 'malformed'] });
+  const main = page.getByRole('main');
+
+  await page.goto(origin + '/account/readiness');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  const start = main.getByRole('button', { name: 'Start session' });
+  await expect(start).toHaveAttribute('aria-disabled', 'false');
+  await start.evaluate((button) => {
+    (button as HTMLButtonElement).click();
+    (button as HTMLButtonElement).click();
+  });
+
+  await expect(main.getByRole('alert')).toContainText('The session start could not be confirmed');
+  await expect(page).toHaveURL(/\/account\/readiness$/);
+  expect(startRequests).toHaveLength(1);
+  expect(sessions.size).toBe(1);
+
+  await start.click();
+  await expect(main.getByRole('alert')).toContainText('The session start could not be confirmed');
+  await expect(page).toHaveURL(/\/account\/readiness$/);
+  expect(startRequests).toHaveLength(2);
+  expect(startRequests[1]).toEqual(startRequests[0]);
+
+  await start.click();
+  await expect(page).toHaveURL(/\/account\/session\?session=/);
+  expect(new URL(page.url()).searchParams.get('session')).toBe(startRequests[0].id);
+  expect(startRequests).toHaveLength(3);
+  expect(startRequests[2]).toEqual(startRequests[0]);
+  expect(sessions.size).toBe(1);
+});
+
+test('MON-01 explains a dark preview and rechecks without dropping the live camera', async ({ page }) => {
+  await signInFixture(page, 'mon-dark');
+  await installCamera(page, 'granted', true);
+  await routeApi(page);
+  const main = page.getByRole('main');
+
+  await page.goto(origin + '/account/readiness');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await expect(main.getByRole('status').filter({ hasText: 'The image is too dark. Move into better light' })).toBeVisible();
+  const start = main.getByRole('button', { name: 'Start session' });
+  await expect(start).toHaveAttribute('aria-disabled', 'true');
+
+  await page.evaluate(() => {
+    (window as unknown as { syntheticCamera: { dark: boolean } }).syntheticCamera.dark = false;
+  });
+  await main.getByRole('button', { name: 'Recheck view' }).click();
+  await expect(main.getByRole('status').filter({ hasText: 'Camera view is usable' })).toBeVisible();
+  await expect(start).toHaveAttribute('aria-disabled', 'false');
+  expect(await cameraStopped(page)).toBe(0);
+});
+
+test('MON-01 hands a restriction during admission to the account gate and stops the camera', async ({ page }) => {
+  await signInFixture(page, 'mon-restricted');
+  await installCamera(page, 'granted');
+  const { sessions } = await routeApi(page);
+  await page.route(sessionsApi + '**', (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    if (route.request().method() !== 'PUT') return route.fallback();
+    return route.fulfill({ status: 403, json: { code: 'account_restricted' } });
+  });
+  const main = page.getByRole('main');
+  await page.goto(origin + '/account/readiness');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  const start = main.getByRole('button', { name: 'Start session' });
+  await expect(start).toHaveAttribute('aria-disabled', 'false');
+  await start.click();
+
+  await expect(main.getByRole('heading', { name: 'Account restricted' })).toBeFocused();
+  await expect(main.getByLabel('Live camera preview')).toHaveCount(0);
+  expect(await cameraStopped(page)).toBe(1);
+  expect(sessions.size).toBe(0);
 });
 
 test('MON-01 cancel stops the camera and restores dashboard focus', async ({ page }) => {
@@ -462,3 +613,260 @@ test('MON-04 injects synthetic cues, pauses on loss and resumes manually', async
   await expect(status).toContainText('Deliberate pause');
   await expect(main.getByRole('button', { name: 'End session' })).toBeVisible();
 });
+
+function endedRecord(sessionId = randomUUID(), minute = 0) {
+  const startedAt = new Date(Date.UTC(2026, 10, 29, 10, minute)).toISOString();
+  const endedAt = new Date(Date.UTC(2026, 10, 29, 10, minute, 30)).toISOString();
+  return sessionRecord(sessionId, {
+    startedAt, versions: { catalog: 'fixture-1', model: 'fixture-1', policy: 'fixture-1' },
+  }, endedAt);
+}
+
+async function summaryFixture(page: Page, record: ReturnType<typeof endedRecord>) {
+  await routeApi(page);
+  await page.route(sessionsApi + '/' + record.sessionId, (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: record }));
+}
+
+const pendingAnalytics = { state: 'pending', reason: null, result: null };
+const terminalAnalytics = { state: 'unavailable', reason: 'No validated result is available.', result: null };
+
+test('D05 honors both Retry-After formats beyond the local backoff cap', async ({ page }) => {
+  test.setTimeout(70_000);
+  await signInFixture(page, 'd05-retry-after');
+  const record = endedRecord();
+  await summaryFixture(page, record);
+  const requests: number[] = [];
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', async (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    const calls = requests.push(Date.now());
+    if (calls === 2 || calls === 3) {
+      const retryAfter = calls === 2 ? '18' : new Date(requests[2] + 19_000).toUTCString();
+      return route.fulfill({
+        status: calls === 2 ? 429 : 503,
+        headers: { ...corsHeaders, 'access-control-expose-headers': 'Retry-After', 'retry-after': retryAfter },
+        body: '',
+      });
+    }
+    return route.fulfill({ json: calls === 1 ? pendingAnalytics : terminalAnalytics });
+  });
+
+  await page.goto(origin + '/account/summary?session=' + record.sessionId);
+  await expect(page.getByText('Pending — calculation has not completed.')).toBeVisible();
+  expect(requests).toHaveLength(1);
+  const checkAgain = page.getByRole('button', { name: 'Check again' });
+  await expect(checkAgain).toHaveAttribute('aria-disabled', 'true');
+  await expect.poll(() => requests.length, { timeout: 22_000 }).toBe(3);
+  expect(requests[2] - requests[1]).toBeGreaterThanOrEqual(18_000);
+  await expect(checkAgain).toHaveAttribute('aria-disabled', 'true');
+  await expect.poll(() => requests.length, { timeout: 22_000 }).toBe(4);
+  expect(requests[3] - requests[2]).toBeGreaterThanOrEqual(18_000);
+  await expect(page.getByText(/Unavailable — no validated result/)).toBeVisible();
+  await expect(checkAgain).toHaveCount(0);
+});
+
+test('D05 fences a hidden status read and keeps focus when a retry resolves', async ({ page }) => {
+  await signInFixture(page, 'd05-visibility');
+  const record = endedRecord();
+  await summaryFixture(page, record);
+  await page.addInitScript(() => {
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { get: () => hidden });
+    window.addEventListener('rafiq-fixture-visibility', (event) => {
+      hidden = (event as CustomEvent<boolean>).detail;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+  });
+  await page.clock.install();
+  let calls = 0;
+  let release: (() => void) | undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', async (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    calls += 1;
+    if (calls === 2) {
+      await held;
+      return route.fulfill({ json: terminalAnalytics }).catch(() => {});
+    }
+    if (calls === 3) {
+      return route.fulfill({ status: 503, json: { code: 'status_unavailable' } });
+    }
+    return route.fulfill({ json: calls === 1 ? pendingAnalytics : terminalAnalytics });
+  });
+  const hidden = (value: boolean) => page.evaluate((detail) =>
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-visibility', { detail })), value);
+  try {
+    await page.goto(origin + '/account/summary?session=' + record.sessionId);
+    await expect(page.getByText('Pending — calculation has not completed.')).toBeVisible();
+    await page.clock.fastForward(2_100);
+    await expect.poll(() => calls).toBe(2);
+    await hidden(true);
+    release?.();
+    await page.clock.fastForward(16_000);
+    expect(calls).toBe(2);
+    await hidden(false);
+    const retry = page.getByRole('button', { name: 'Check again' });
+    await expect(retry).toBeVisible();
+    expect(calls).toBe(3);
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Analytics' })).toBeFocused();
+    await expect(page.getByText(/Unavailable — no validated result/)).toBeVisible();
+    await page.clock.fastForward(16_000);
+    expect(calls).toBe(4);
+  } finally {
+    release?.();
+  }
+});
+
+test('D01 shows first use and opens the latest owned session from Dashboard', async ({ page }) => {
+  await signInFixture(page, 'd01-recent');
+  const newest = endedRecord(randomUUID(), 45);
+  const older = endedRecord(randomUUID(), 20);
+  await summaryFixture(page, newest);
+  let items: unknown[] = [];
+  await page.route((url) => url.origin + url.pathname === sessionsApi, (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    expect(new URL(route.request().url()).searchParams.get('limit')).toBe('5');
+    return route.fulfill({ json: { items, nextCursor: null } });
+  });
+
+  const main = page.getByRole('main');
+  await page.goto(origin + '/account/dashboard');
+  await expect(main.getByText('No sessions yet.')).toBeVisible();
+  await expect(main.getByRole('link', { name: 'Start session' })).toBeVisible();
+
+  items = [newest, older];
+  await page.reload();
+  await expect(main.getByRole('heading', { name: 'Recent sessions' })).toBeVisible();
+  await expect(main.getByRole('link', { name: 'View all sessions' })).toHaveAttribute('href', '/account/sessions');
+  const summaries = main.getByRole('link', { name: 'Check processing' });
+  await expect(summaries).toHaveCount(2);
+  await expect(summaries.first()).toHaveAttribute('href', '/account/summary?session=' + newest.sessionId);
+  await summaries.first().focus();
+  await page.keyboard.press('Enter');
+  await expect(main.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+});
+
+test('D01 reports a malformed history response and keeps Start session accessible', async ({ page }) => {
+  await signInFixture(page, 'd01-malformed-history');
+  await routeApi(page);
+  await page.route((url) => url.origin + url.pathname === sessionsApi, (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    return route.fulfill({ json: { items: null, nextCursor: null } });
+  });
+
+  await page.goto(origin + '/account/dashboard');
+  const main = page.getByRole('main');
+  await expect(main.getByRole('alert')).toHaveText('Recent sessions are unavailable. Open Sessions to retry.');
+  await expect(main.getByRole('link', { name: 'Start session' })).toBeVisible();
+});
+
+test('D06 restores the same older row after Browser Back and authorized in-app Back', async ({ page }) => {
+  await signInFixture(page, 'd06-back');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const older = Array.from({ length: 18 }, (_, index) => endedRecord(randomUUID(), 30 - index));
+  const opened = older[10];
+  const newest = endedRecord(randomUUID(), 45);
+  await summaryFixture(page, opened);
+  let olderReads = 0;
+  let removeOpened = false;
+  let expireCursor = false;
+  await page.route((url) => url.origin + url.pathname === sessionsApi, async (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    const cursor = new URL(route.request().url()).searchParams.get('cursor');
+    if (!cursor) return route.fulfill({ json: { items: [newest], nextCursor: 'older' } });
+    olderReads += 1;
+    if (expireCursor) return route.fulfill({ status: 404, json: { code: 'resource_unavailable' } });
+    return route.fulfill({ json: {
+      items: removeOpened ? older.filter((row) => row !== opened) : older, nextCursor: null,
+    } });
+  });
+
+  await page.goto(origin + '/account/sessions');
+  await page.getByRole('button', { name: 'Older sessions' }).click();
+  await expect(page.getByRole('heading', { name: 'Session history' })).toBeFocused();
+  const row = page.locator(`[data-history-row="${opened.sessionId}"]`);
+  await row.scrollIntoViewIfNeeded();
+  const before = await row.evaluate((link) => link.closest('li')!.getBoundingClientRect().top);
+  await row.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+  await page.goBack();
+  await expect(row).toBeFocused();
+  expect(Math.abs(await row.evaluate((link) => link.closest('li')!.getBoundingClientRect().top) - before)).toBeLessThan(4);
+  expect(olderReads).toBe(2);
+
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+  removeOpened = true;
+  await page.getByRole('link', { name: 'Back to Sessions' }).click();
+  const nearby = page.locator(`[data-history-row="${older[9].sessionId}"]`);
+  await expect(nearby).toBeFocused();
+  await expect(row).toHaveCount(0);
+  expect(olderReads).toBe(3);
+
+  await nearby.click();
+  await expect(page.getByRole('link', { name: 'Back to Sessions' })).toBeVisible();
+  expireCursor = true;
+  await page.getByRole('link', { name: 'Back to Sessions' }).click();
+  await expect(page.getByRole('heading', { name: 'Session history' })).toBeFocused();
+  await expect(page.locator(`[data-history-row="${newest.sessionId}"]`)).toBeVisible();
+  await expect(nearby).toHaveCount(0);
+});
+
+test('D06 discards a saved return from another owner before requesting any older page', async ({ page }) => {
+  await signInFixture(page, 'd06-owner');
+  await routeApi(page);
+  const entryId = randomUUID();
+  const other = endedRecord();
+  const current = endedRecord();
+  let requestedOlder = false;
+  await page.addInitScript(({ entryId, sessionId }) => {
+    sessionStorage.setItem('rafiq-history-return', JSON.stringify({
+      entryId, accountId: 'another-account', authorityId: 'sess_another-driver',
+      sessionId, cursors: ['private-older-page'], rowIds: [sessionId], offset: 40,
+    }));
+  }, { entryId, sessionId: other.sessionId });
+  await page.route((url) => url.origin + url.pathname === sessionsApi, (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    requestedOlder ||= new URL(route.request().url()).searchParams.has('cursor');
+    return route.fulfill({ json: { items: [current], nextCursor: null } });
+  });
+
+  await page.goto(origin + '/account/sessions?historyReturn=' + entryId);
+  await expect(page.locator(`[data-history-row="${current.sessionId}"]`)).toBeVisible();
+  await expect(page.locator(`[data-history-row="${other.sessionId}"]`)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/account\/sessions$/);
+  expect(requestedOlder).toBe(false);
+  expect(await page.evaluate(() => sessionStorage.getItem('rafiq-history-return'))).toBeNull();
+});
+
+for (const denial of [
+  { status: 401, code: 'authentication_required', heading: 'Sign in to continue' },
+  { status: 403, code: 'account_restricted', heading: 'Account restricted' },
+]) {
+  test(`D06 keeps a list 404 in Settings and routes ${denial.code}`, async ({ page }) => {
+    await signInFixture(page, 'd06-list-access');
+    await routeApi(page);
+    let unavailable = true;
+    await page.route((url) => url.origin + url.pathname === sessionsApi, (route) => {
+      if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+      return route.fulfill({
+        status: unavailable ? 404 : denial.status,
+        json: { code: unavailable ? 'resource_unavailable' : denial.code },
+      });
+    });
+
+    await page.goto(origin + '/account/sessions');
+    const neutralFailure = page.getByRole('alert').filter({ hasText: 'Session history is currently unavailable.' });
+    await expect(neutralFailure).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeFocused();
+    await expect(page.getByRole('link', { name: 'Return to Profile' })).toBeVisible();
+
+    unavailable = false;
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.getByRole('heading', { name: denial.heading })).toBeFocused();
+    await expect(neutralFailure).toHaveCount(0);
+  });
+}

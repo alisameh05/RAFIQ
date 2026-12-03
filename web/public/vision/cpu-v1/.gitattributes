@@ -1,0 +1,9 @@
+manifest.json text eol=lf
+NOTICES.txt text eol=lf
+*.task -text -diff
+*.onnx -text -diff
+*.wasm -text -diff
+*.js -text -diff -whitespace
+*.mjs -text -diff -whitespace
+apache-2.0.txt -text -diff -whitespace
+onnxruntime-*.txt -text -diff -whitespace

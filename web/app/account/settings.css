@@ -325,3 +325,29 @@
   .session-state dd,
   .summary-grid dd { margin-block-end: 0.75rem; }
 }
+
+.live-status {
+  display: grid;
+  gap: 0.5rem;
+  padding: 1rem;
+  border: 1px solid #858980;
+  border-inline-start-width: 4px;
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.live-status[data-warning-level="1"] { border-inline-start-style: dashed; border-inline-start-width: 6px; }
+.live-status[data-warning-level="2"] { border-inline-start-style: double; border-inline-start-width: 10px; }
+.live-status[data-visibility="enhanced"] { font-size: 1.15rem; border-width: 2px; }
+.live-status p { margin: 0; }
+.warning-cue { font-weight: 700; letter-spacing: 0.04em; }
+.live-status .readiness-list { margin-block-start: 0.5rem; }
+
+.session-emergency p { color: var(--settings-stone); overflow-wrap: anywhere; }
+.session-recovery { max-inline-size: 44rem; }
+.session-history ul { margin: 0; }
+.session-history li a { align-self: start; }
+
+@media (prefers-reduced-motion: reduce) {
+  .live-status, .live-status .warning-cue { transition: none; animation: none; }
+}

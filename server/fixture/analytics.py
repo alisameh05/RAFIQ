@@ -1,6 +1,5 @@
 """MON-06 owner-scoped analytics status built only from validated R outputs."""
 
-from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -8,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Vali
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from fixture.sessions import Label, Versions, owned_session
+from fixture.sessions import Label, Moment, Uuid, Versions, owned_session
 
 Behavior = Literal["drowsiness", "distraction", "phoneUse", "eating", "drinking"]
 Detail = Annotated[str, Field(min_length=1, max_length=200)]
@@ -21,7 +20,7 @@ class AnalyticsValidation(BaseModel):
     matchingCounts: StrictBool
     maxAbsoluteError: Annotated[StrictFloat, Field(ge=0, le=0.000001)]
     reviewer: Detail
-    reviewedAt: datetime
+    reviewedAt: Moment
     publicationRevision: Detail
 
 
@@ -48,7 +47,7 @@ class AnalyticsMetric(BaseModel):
 class ValidatedAnalytics(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    sessionId: UUID
+    sessionId: Uuid
     versions: Versions
     provenance: AnalyticsProvenance
     behaviors: list[Behavior] = Field(max_length=5)

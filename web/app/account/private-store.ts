@@ -1,4 +1,4 @@
-import { LOCAL_ITEM_SCHEMA, parseLocalItem, type LocalItem } from './local-records';
+import { endMsOf, LOCAL_ITEM_SCHEMA, parseLocalItem, type LocalItem } from './local-records';
 import {
   parseSyncState, type GateRequest, type SyncReceipt, type SyncState, type Versions,
 } from './session-contract';
@@ -362,8 +362,7 @@ function createStore(callbacks: StoreCallbacks, adapter: StoreAdapter) {
       itemId: validated.itemId, ownerId, sessionId, deviceId: handle.deviceId,
       keyId: handle.keyId, keyVersion: handle.keyVersion, kind: validated.kind,
       schemaVersion: LOCAL_ITEM_SCHEMA, versions: validated.versions, payload,
-      endMs: validated.kind === 'measurement' ? null
-        : (validated.kind === 'detection' ? validated.endMs : validated.endMs),
+      endMs: endMsOf(validated),
       createdAt: new Date().toISOString(), status: 'pending', attempts: 0, lastError: null,
     });
   }

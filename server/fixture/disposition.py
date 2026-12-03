@@ -1,9 +1,10 @@
 """MON-07 reaching disposition with independent approval and evidence gates."""
 
-from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
+
+from fixture.sessions import Moment
 
 GateStatus = Literal["passed", "failed", "pending"]
 GateId = Literal[
@@ -21,7 +22,7 @@ class DispositionGate(BaseModel):
     status: GateStatus
     evidenceRef: str | None = None
     approvedBy: str | None = None
-    approvedAt: datetime | None = None
+    approvedAt: Moment | None = None
 
 
 class ReachingDisposition(BaseModel):

@@ -4,6 +4,33 @@ export type GateRequest = (
   path: string, signal: AbortSignal, method?: string, body?: unknown,
 ) => Promise<Record<string, unknown>>;
 
+export class GateProblem extends Error {
+  constructor(
+    readonly code: string,
+    readonly supportContact?: string,
+    readonly status?: number,
+    readonly retryAt = 0,
+  ) {
+    super(code);
+  }
+}
+
+export function retryAfterTime(header: string | null, now = Date.now()) {
+  const value = header?.trim();
+  if (!value) return 0;
+  if (/^\d+$/.test(value)) return Math.min(now + Number(value) * 1000, Number.MAX_SAFE_INTEGER);
+  // HTTP dates start with a weekday (including the two legacy HTTP date formats).
+  if (!/^[A-Za-z]{3}/.test(value)) return 0;
+  const date = Date.parse(value);
+  return Number.isFinite(date) && date > now ? date : 0;
+}
+
+export function canRetryRead(error: unknown) {
+  if (!(error instanceof GateProblem)) return true;
+  const status = error.status;
+  return status !== undefined && (status === 408 || status === 429 || status >= 500);
+}
+
 export type Versions = { catalog: string; model: string; policy: string };
 export type RecordingDecision = 'granted' | 'declined';
 
@@ -38,6 +65,12 @@ export type SessionRecord = {
   analyticsState: 'pending' | 'ready' | 'unavailable';
   lastDurableObservationMs: number | null;
   versions: Versions;
+  finalizationKind: 'normal' | 'interrupted' | null;
+};
+
+export type SessionPage = {
+  items: SessionRecord[];
+  nextCursor: string | null;
 };
 
 export type SyncReceipt = {
@@ -67,11 +100,17 @@ function isVersions(value: unknown): value is Versions {
 export function parseSession(value: unknown): SessionRecord {
   if (!value || typeof value !== 'object') throw new Error('Invalid session');
   const session = value as Record<string, unknown>;
-  const { sessionId, startedAt, endedAt, state, analyticsState, lastDurableObservationMs, versions } = session;
-  if (Object.keys(session).length !== 7 || !isVersion(sessionId) || !isVersion(startedAt)
+  const {
+    sessionId, startedAt, endedAt, state, analyticsState, lastDurableObservationMs, versions,
+  } = session;
+  // Older fixtures omit finalizationKind; the strict union still rejects unknown end kinds.
+  const finalizationKind = session.finalizationKind === undefined ? null : session.finalizationKind;
+  if ((Object.keys(session).length !== 7 && Object.keys(session).length !== 8)
+      || !isVersion(sessionId) || !isVersion(startedAt)
       || (endedAt !== null && !isVersion(endedAt))
       || !['active', 'syncing', 'ended'].includes(state as string)
       || !['pending', 'ready', 'unavailable'].includes(analyticsState as string)
+      || (finalizationKind !== null && finalizationKind !== 'normal' && finalizationKind !== 'interrupted')
       || (lastDurableObservationMs !== null &&
           !(typeof lastDurableObservationMs === 'number' && Number.isSafeInteger(lastDurableObservationMs)
             && lastDurableObservationMs >= 0))
@@ -83,7 +122,19 @@ export function parseSession(value: unknown): SessionRecord {
     analyticsState: analyticsState as SessionRecord['analyticsState'],
     lastDurableObservationMs: lastDurableObservationMs as number | null,
     versions: versions as Versions,
+    finalizationKind: finalizationKind as SessionRecord['finalizationKind'],
   };
+}
+
+/** Newest-first owner page; the cursor is opaque and bounded. */
+export function parseSessionList(value: unknown): SessionPage {
+  if (!value || typeof value !== 'object') throw new Error('Invalid session list');
+  const page = value as Record<string, unknown>;
+  const { items, nextCursor } = page;
+  if (Object.keys(page).length !== 2 || !Array.isArray(items) || items.length > 50
+      || (nextCursor !== null && !(typeof nextCursor === 'string'
+        && /^[A-Za-z0-9_-]{1,512}$/.test(nextCursor)))) throw new Error('Invalid session list');
+  return { items: items.map(parseSession), nextCursor: nextCursor as string | null };
 }
 
 export function parseSyncState(value: unknown): SyncState {
