@@ -168,23 +168,28 @@ export function useCameraReadiness(preferredDeviceId?: string | null) {
     return enable();
   }
 
-  return { readiness, videoRef: video, enable, recheck, stop };
+  return { readiness, videoRef: video, streamRef: stream, enable, recheck, stop };
 }
 
-export function CameraPreview({ preferredDeviceId, onChange, registerStop }: {
+export function CameraPreview({ preferredDeviceId, onChange, registerStop, registerStream }: {
   preferredDeviceId?: string | null;
   onChange: (value: CameraReadiness) => void;
   registerStop?: (stop: () => void) => void;
+  registerStream?: (stream: MediaStream | null) => void;
 }) {
-  const { readiness: view, videoRef, enable, recheck, stop } = useCameraReadiness(preferredDeviceId);
+  const { readiness: view, videoRef, streamRef, enable, recheck, stop } = useCameraReadiness(preferredDeviceId);
   const notify = useEffectEvent((value: CameraReadiness) => onChange(value));
   const register = useEffectEvent((value: () => void) => registerStop?.(value));
+  const registerMedia = useEffectEvent((value: MediaStream | null) => registerStream?.(value));
   useEffect(() => {
     notify(view);
   }, [view]);
   useEffect(() => {
     register(stop);
   }, [stop]);
+  useEffect(() => {
+    registerMedia(streamRef.current);
+  }, [view, streamRef]);
 
   const requesting = view.state === 'requesting';
   const ready = view.state === 'ready';

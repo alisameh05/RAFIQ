@@ -10,6 +10,8 @@ import {
 import { GateRequest, parseSession, sessionDeviceId, type SessionRecord } from './session-contract';
 import { deriveCues, syntheticScenarioCues, VisionFrameScheduler, type SyntheticScenario } from './vision-frame';
 import { createWarningPolicy, type PolicyEvent, type PolicySnapshot } from './warning-policy';
+import { enqueueEncryptedClip, queuedClips, updateQueuedClip, decryptQueuedClip, clearClipStore } from './clip-private-store';
+import { IncidentClipCapture } from './incident-clips';
 
 const behaviorLabels = {
   drowsiness: 'Drowsiness', distraction: 'Distraction', phoneUse: 'Phone use',
@@ -83,6 +85,10 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const intervalCursor = useRef({ atMs: 0, status: 'usable' as IntervalStatus });
   const endingRef = useRef(false);
   const pendingWrites = useRef<Set<Promise<boolean>>>(new Set());
+  const clipCapture = useRef<IncidentClipCapture | null>(null);
+  const clipUploadInFlight = useRef(false);
+  const clipStream = useRef<MediaStream | null>(null);
+  const consentRevision = useRef('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -136,7 +142,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
 
   useEffect(() => {
     if (load !== 'ready' || ending || keyState !== 'ready') return;
-    const timer = window.setInterval(() => { void syncNow(); }, 2000);
+    uploadQueuedClips();
+    const timer = window.setInterval(() => { void syncNow(); uploadQueuedClips(); }, 2000);
     const online = () => { void syncNow(); };
     window.addEventListener('online', online);
     return () => {
@@ -188,6 +195,59 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     cursor.status = status;
   }
 
+  function prepareClipCapture(incidentId: string, behaviors: string[] = []) {
+    if (clipChoice !== 'saved' || !key.current || !clipStream.current) return;
+    let selected: string[] = [];
+    let context = { preSeconds: 3, postSeconds: 3 };
+    try {
+      selected = JSON.parse(sessionStorage.getItem('rafiq-session-record-categories-' + sessionId) ?? '[]');
+      context = JSON.parse(sessionStorage.getItem('rafiq-session-record-context-' + sessionId) ??
+        '{"preSeconds":3,"postSeconds":3}') as { preSeconds: number; postSeconds: number };
+    } catch { return; }
+    if (!behaviors.some((behavior) => selected.includes(behavior))) return;
+    const capture = new IncidentClipCapture(clipStream.current, consentRevision.current, incidentId);
+    if (capture.start(context)) clipCapture.current = capture;
+  }
+
+  function uploadQueuedClips() {
+    if (!store.current || !key.current || clipUploadInFlight.current) return;
+    clipUploadInFlight.current = true;
+    const activeKey = key.current.key;
+    void (async () => {
+      for (const clip of await queuedClips(accountId, sessionId)) {
+        if (clip.state === 'published' || clip.state === 'unavailable' || clip.state === 'uploading') continue;
+        await updateQueuedClip({ ...clip, state: clip.truncated ? 'truncated' : 'uploading' });
+        const blob = await decryptQueuedClip(activeKey, clip);
+        await request('/sessions/' + sessionId + '/incidents/' + clip.incidentId,
+          new AbortController().signal, 'PUT', undefined);
+        const registered = await request('/clips/' + clip.clipId, new AbortController().signal, 'PUT', {
+          incidentId: clip.incidentId,
+          consentRevision: clip.consentRevision,
+          capturedAt: clip.capturedAt,
+          durationMs: clip.durationMs,
+          byteLength: clip.byteLength,
+          truncated: clip.truncated,
+        });
+        if (registered.state === 'unavailable') {
+          await updateQueuedClip({ ...clip, state: 'unavailable', unavailableReason:
+            typeof registered.unavailableReason === 'string' ? registered.unavailableReason : 'quota' });
+          continue;
+        }
+        const result = await request('/clips/' + clip.clipId + '/content', new AbortController().signal, 'PUT', blob);
+        await updateQueuedClip({ ...clip, state: result.state === 'available'
+          ? clip.truncated ? 'truncated' : 'published'
+          : 'unavailable', unavailableReason: typeof result.unavailableReason === 'string'
+            ? result.unavailableReason : 'transferRejected' });
+      }
+    })().catch(async () => {
+      for (const clip of await queuedClips(accountId, sessionId)) {
+        if (clip.state !== 'published' && clip.state !== 'truncated' && clip.state !== 'unavailable') {
+          await updateQueuedClip({ ...clip, state: 'retryable', unavailableReason: 'transferInterrupted' });
+        }
+      }
+    }).finally(() => { clipUploadInFlight.current = false; });
+  }
+
   function applyEvents(events: PolicyEvent[]) {
     if (events.length === 0) return;
     for (const event of events) {
@@ -201,10 +261,27 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         setAnnouncement('Warning: ' + event.behaviors.map((code) => behaviorLabels[code]).join(' and ') + '.');
       } else if (event.type === 'escalation') {
         setAnnouncement('Stronger warning: ' + event.behaviors.map((code) => behaviorLabels[code]).join(' and ') + '.');
+        if (event.incidentId) {
+          const incidentUrl = '/sessions/' + sessionId + '/incidents/' + event.incidentId
+            + '?behaviors=' + encodeURIComponent(event.behaviors.join(','));
+          void request(incidentUrl, new AbortController().signal, 'PUT', undefined);
+          prepareClipCapture(event.incidentId, event.behaviors);
+        }
       } else if (event.type === 'repeat') {
         setAnnouncement('Warning repeated after cooldown.');
       } else if (event.type === 'recovery') {
         setAnnouncement('Incident closed after sustained recovery.');
+        const capture = clipCapture.current;
+        capture?.beginPostContext();
+        clipCapture.current = null;
+        if (capture) void capture.stop().then(async (descriptor) => {
+          if (!descriptor || !key.current) return;
+          const blob = await capture.blob();
+          if (!blob) return;
+          await enqueueEncryptedClip(key.current.key, accountId, deviceId.current, sessionId,
+            descriptor.incidentId, descriptor.consentRevision, blob, descriptor);
+          uploadQueuedClips();
+        });
       } else if (event.type === 'pause') {
         setAnnouncement('Monitoring paused.');
       } else if (event.type === 'resume') {
@@ -343,6 +420,16 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     }
   }
 
+  useEffect(() => {
+    const withdraw = () => {
+      void clipCapture.current?.stop();
+      clipCapture.current = null;
+      void clearClipStore(accountId);
+    };
+    window.addEventListener('rafiq:recording-withdrawal', withdraw);
+    return () => window.removeEventListener('rafiq:recording-withdrawal', withdraw);
+  }, [accountId]);
+
   function pauseMonitoring() {
     applyEvents(policy.current.pause('deliberate', performance.now()));
   }
@@ -401,6 +488,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     }
   }
 
+  consentRevision.current = typeof window === 'undefined' ? ''
+    : sessionStorage.getItem('rafiq-session-consent-' + sessionId) ?? '';
   const clipChoice = typeof window === 'undefined' ? null
     : sessionStorage.getItem('rafiq-session-recording-' + sessionId);
   const preferred = typeof window === 'undefined' ? null
@@ -432,7 +521,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       <p className="entry-notice">Synthetic cue fixture only. Camera frames are not analyzed by a model in this build.</p>
       {ending ? <p role="status">Stopping camera and ending session…</p>
         : <CameraPreview preferredDeviceId={preferred || null} onChange={(value) => setCamera(value)}
-          registerStop={(stop) => { stopCamera.current = stop; }} />}
+          registerStop={(stop) => { stopCamera.current = stop; }}
+          registerStream={(stream) => { clipStream.current = stream; }} />}
       <section className="live-status" data-warning-level={warningLevel} role="status" aria-live="polite">
         <p>{warningLevel > 0 && <span aria-hidden="true">⚠ </span>}{statusText}</p>
         <p className="visually-hidden" aria-live="polite">{announcement}</p>

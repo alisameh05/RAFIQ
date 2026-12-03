@@ -6,11 +6,34 @@ down_revision = "0011_session_records"
 
 def upgrade():
     op.execute("""
+        CREATE TABLE rafiq_fixture.session_incidents (
+            id uuid PRIMARY KEY,
+            driver_id uuid NOT NULL REFERENCES rafiq_fixture.driver_accounts(id),
+            session_id uuid NOT NULL REFERENCES rafiq_fixture.sessions(id),
+            behaviors jsonb NOT NULL DEFAULT '[]'
+        )
+    """)
+    op.execute("ALTER TABLE rafiq_fixture.session_incidents ENABLE ROW LEVEL SECURITY")
+    op.execute("ALTER TABLE rafiq_fixture.session_incidents FORCE ROW LEVEL SECURITY")
+    op.execute("""
+        CREATE POLICY session_incidents_owner ON rafiq_fixture.session_incidents
+        FOR ALL TO rafiq_api
+        USING (driver_id IN (
+            SELECT id FROM rafiq_fixture.driver_accounts
+            WHERE clerk_subject = current_setting('rafiq.driver_subject', true)
+        ))
+        WITH CHECK (driver_id IN (
+            SELECT id FROM rafiq_fixture.driver_accounts
+            WHERE clerk_subject = current_setting('rafiq.driver_subject', true)
+        ))
+    """)
+    op.execute("GRANT SELECT, INSERT ON rafiq_fixture.session_incidents TO rafiq_api")
+    op.execute("""
         CREATE TABLE rafiq_fixture.clips (
             id uuid PRIMARY KEY,
             driver_id uuid NOT NULL REFERENCES rafiq_fixture.driver_accounts(id),
             session_id uuid NOT NULL REFERENCES rafiq_fixture.sessions(id),
-            incident_id uuid NOT NULL,
+            incident_id uuid NOT NULL REFERENCES rafiq_fixture.session_incidents(id),
             captured_at timestamptz NOT NULL,
             expires_at timestamptz NOT NULL,
             duration_ms integer NOT NULL CHECK (duration_ms BETWEEN 1 AND 30000),
@@ -31,8 +54,15 @@ def upgrade():
     op.execute("ALTER TABLE rafiq_fixture.clips FORCE ROW LEVEL SECURITY")
     op.execute("""
         CREATE POLICY clips_owner ON rafiq_fixture.clips
-        USING (driver_id = rafiq_fixture.current_driver_id())
-        WITH CHECK (driver_id = rafiq_fixture.current_driver_id())
+        FOR ALL TO rafiq_api
+        USING (driver_id IN (
+            SELECT id FROM rafiq_fixture.driver_accounts
+            WHERE clerk_subject = current_setting('rafiq.driver_subject', true)
+        ))
+        WITH CHECK (driver_id IN (
+            SELECT id FROM rafiq_fixture.driver_accounts
+            WHERE clerk_subject = current_setting('rafiq.driver_subject', true)
+        ))
     """)
     op.execute("""
         GRANT SELECT, INSERT, UPDATE ON rafiq_fixture.clips TO rafiq_api
@@ -41,3 +71,4 @@ def upgrade():
 
 def downgrade():
     op.execute("DROP TABLE rafiq_fixture.clips")
+    op.execute("DROP TABLE rafiq_fixture.session_incidents")

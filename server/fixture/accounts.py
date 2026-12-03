@@ -536,6 +536,22 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             require_account_conditions(row, conditions)
             return sync_items(connection, row["id"], session_reference(session_id), batch)
 
+    @app.put("/api/v1/sessions/{session_id}/incidents/{incident_id}", operation_id="registerIncident")
+    def put_incident(session_id: str, incident_id: str,
+                     request: Request, authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        try:
+            session_reference = UUID(session_id)
+            incident_reference = UUID(incident_id)
+        except ValueError:
+            raise AccountProblem(404, "resource_unavailable", "Incident unavailable") from None
+        with account_access(engine, identity, settings,
+                            supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            behaviors = [entry for entry in request.query_params.get("behaviors", "").split(",") if entry]
+            register_incident(connection, row["id"], session_reference, incident_reference, behaviors)
+        return {"sessionId": session_id, "incidentId": incident_id, "state": "registered"}
+
     @app.put("/api/v1/clips/{clip_id}", operation_id="registerClip")
     def put_clip(clip_id: str, registration: ClipRegister, request: Request,
                  authorization: Annotated[str | None, Header()] = None):

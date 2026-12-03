@@ -1,7 +1,7 @@
 import { privatePath } from '../account-entry/return';
 
 export type GateRequest = (
-  path: string, signal: AbortSignal, method?: string, body?: object,
+  path: string, signal: AbortSignal, method?: string, body?: unknown,
 ) => Promise<Record<string, unknown>>;
 
 export type Versions = { catalog: string; model: string; policy: string };

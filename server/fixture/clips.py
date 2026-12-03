@@ -18,6 +18,12 @@ LOCAL_QUOTA_BYTES = 100 * 1024 * 1024
 PUBLIC_QUOTA_BYTES = 500 * 1024 * 1024
 
 
+class IncidentAdmission(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    incidentId: UUID
+    behaviors: list[str] = Field(default_factory=list, max_length=30)
+
+
 class ClipProblem(Exception):
     def __init__(self, status: int, code: str, title: str):
         self.status = status
@@ -74,13 +80,42 @@ def current_owned_session(connection: Connection, owner: UUID):
     return row["id"]
 
 
+def register_incident(connection: Connection, owner: UUID, session_id: UUID, incident_id: UUID,
+                      behaviors: list[str] | None = None) -> None:
+    session = connection.execute(text("""
+        SELECT id FROM rafiq_fixture.sessions WHERE id = :session_id AND driver_id = :owner
+    """), {"session_id": session_id, "owner": owner}).mappings().one_or_none()
+    if session is None:
+        raise ClipProblem(404, "resource_unavailable", "Session unavailable")
+    connection.execute(text("""
+        INSERT INTO rafiq_fixture.session_incidents (id, driver_id, session_id, behaviors)
+        VALUES (:incident_id, :owner, :session_id, CAST(:behaviors AS jsonb))
+        ON CONFLICT (id) DO UPDATE SET behaviors = EXCLUDED.behaviors
+        WHERE session_incidents.driver_id = :owner
+          AND session_incidents.session_id = :session_id
+    """), {"incident_id": incident_id, "owner": owner, "session_id": session_id,
+          "behaviors": __import__("json").dumps(behaviors or [])})
+
+
 def register_clip(connection: Connection, owner: UUID, clip_id: UUID, body: ClipRegister) -> tuple[dict, bool]:
     captured = body.capturedAt.astimezone(timezone.utc)
     now = datetime.now(timezone.utc)
     if captured > now or now - captured > timedelta(hours=24):
         raise ClipProblem(410, "capture_expired", "The eligible capture window has expired")
 
-    session_id = current_owned_session(connection, owner)
+    owned_incident = connection.execute(text("""
+        SELECT session_id, behaviors FROM rafiq_fixture.session_incidents
+        WHERE id = :incident_id AND driver_id = :owner
+    """), {"incident_id": body.incidentId, "owner": owner}).mappings().one_or_none()
+    session_id = owned_incident["session_id"] if owned_incident else None
+    if owned_incident is None:
+        raise ClipProblem(404, "resource_unavailable", "Incident unavailable")
+    owned_session = connection.execute(text("""
+        SELECT id FROM rafiq_fixture.sessions
+        WHERE id = :session_id AND driver_id = :owner
+    """), {"session_id": session_id, "owner": owner}).mappings().one_or_none()
+    if owned_session is None:
+        raise ClipProblem(404, "resource_unavailable", "Session unavailable")
     connection.execute(text("SELECT id FROM rafiq_fixture.driver_accounts WHERE id = :owner FOR UPDATE"), {"owner": owner})
     if not admits_recording_revision(connection, owner, body.consentRevision):
         raise ClipProblem(409, "recording_consent_changed", "Recording consent changed")
@@ -102,6 +137,16 @@ def register_clip(connection: Connection, owner: UUID, clip_id: UUID, body: Clip
         if existing["registration"] != fingerprint:
             raise ClipProblem(409, "clip_conflict", "Clip ID was used with different metadata")
         return clip_response(existing), False
+
+    consent = connection.execute(text("""
+        SELECT recording_settings FROM rafiq_fixture.driver_accounts WHERE id = :owner
+    """), {"owner": owner}).mappings().one_or_none()
+    if consent is None:
+        raise ClipProblem(409, "recording_consent_changed", "Recording consent changed")
+    selected = set(consent["recording_settings"]["behaviors"])
+    incident_behaviors = set(owned_incident["behaviors"] or [])
+    if not incident_behaviors or incident_behaviors.isdisjoint(selected):
+        raise ClipProblem(409, "recording_category_changed", "The incident does not match eligible recording categories")
 
     counts = connection.execute(text("""
         SELECT count(*) AS clip_count, coalesce(sum(byte_length), 0) AS byte_count
@@ -131,15 +176,79 @@ def register_clip(connection: Connection, owner: UUID, clip_id: UUID, body: Clip
     return clip_response(row), True
 
 
-def validate_webm(data: bytes) -> bool:
-    if len(data) < 16:
-        return False
+def read_vint(data: bytes, offset: int) -> tuple[int, int] | None:
+    if offset >= len(data):
+        return None
+    first = data[offset]
+    width = 0
+    for candidate in range(1, 9):
+        if first & (0x80 >> (candidate - 1)):
+            width = candidate
+            break
+    if width == 0:
+        return None
+    if offset + width > len(data):
+        return None
+    mask = (1 << (8 - width)) - 1
+    value = first & mask
+    for byte in data[offset + 1:offset + width]:
+        value = (value << 8) | byte
+    return value, offset + width
+
+
+def find_element(data: bytes, element_id: bytes, start: int = 0) -> bytes | None:
+    offset = start
+    while offset < len(data):
+        if data[offset:offset + len(element_id)] == element_id:
+            size_info = read_vint(data, offset + len(element_id))
+            if size_info is None:
+                return None
+            size, payload_offset = size_info
+            if payload_offset + size > len(data):
+                return None
+            return data[payload_offset:payload_offset + size]
+        offset += 1
+    return None
+
+
+def parse_webm_duration_ms(data: bytes) -> int | None:
     if not data.startswith(b"\x1a\x45\xdf\xa3"):
+        return None
+    duration_payload = find_element(data, b"\x44\x89")
+    if duration_payload is None or len(duration_payload) not in (4, 8):
+        return None
+    import struct
+    if len(duration_payload) == 4:
+        duration_ms = struct.unpack(">f", duration_payload)[0]
+    else:
+        duration_ms = struct.unpack(">d", duration_payload)[0]
+    if duration_ms < 0:
+        return None
+    return round(duration_ms)
+
+
+def validate_webm(data: bytes, declared_duration_ms: int | None = None) -> bool:
+    if len(data) < 16 or not data.startswith(b"\x1a\x45\xdf\xa3"):
         return False
-    if b"V_VP8" not in data and b"VP8" not in data:
+    if b"\x18\x53\x80\x67" not in data:
         return False
-    if any(marker in data for marker in (b"A_VORBIS", b"A_OPUS", b"A_MPEG", b"A_PCM")):
+    tracks = find_element(data, b"\x16\x54\xae\x6b")
+    if tracks is None:
+        tracks = data
+    track_count = tracks.count(b"\xD7\x81")
+    if track_count == 0:
         return False
+    if b"\x83\x81\x02" in tracks or b"A_VORBIS" in tracks or b"A_OPUS" in tracks:
+        return False
+    if b"V_VP8" not in tracks:
+        return False
+    duration_ms = parse_webm_duration_ms(data)
+    if duration_ms is None:
+        return False
+    if declared_duration_ms is not None:
+        tolerance_ms = 250
+        if abs(duration_ms - declared_duration_ms) > tolerance_ms:
+            return False
     return True
 
 
@@ -162,7 +271,7 @@ def upload_clip(connection: Connection, owner: UUID, clip_id: UUID, content_type
         raise ClipProblem(413, "clip_too_large", "The clip exceeds 20 MB")
     if len(data) != row["byte_length"]:
         raise ClipProblem(422, "media_length_mismatch", "Declared and actual clip lengths differ")
-    if not validate_webm(data):
+    if not validate_webm(data, row["duration_ms"]):
         raise ClipProblem(422, "invalid_media", "The clip must contain WebM/VP8 with no audio")
 
     digest = hashlib.sha256(data).digest()
@@ -170,6 +279,14 @@ def upload_clip(connection: Connection, owner: UUID, clip_id: UUID, content_type
         if bytes(row["content_sha256"] or b"") != digest:
             raise ClipProblem(409, "clip_conflict", "The stable clip ID was used with different bytes")
         return clip_response(row)
+
+    public_count = connection.execute(text("""
+        SELECT coalesce(sum(byte_length), 0) AS byte_count
+        FROM rafiq_fixture.clips
+        WHERE deleted_at IS NULL AND state = 'available'
+    """)).mappings().one()
+    if public_count["byte_count"] + len(data) > PUBLIC_QUOTA_BYTES:
+        raise ClipProblem(413, "public_clip_quota_exceeded", "The hosted clip quota is unavailable")
 
     if row["state"] == "pending":
         updated = connection.execute(text("""
@@ -181,6 +298,7 @@ def upload_clip(connection: Connection, owner: UUID, clip_id: UUID, content_type
                 state = 'available',
                 unavailable_reason = NULL
             WHERE id = :id AND driver_id = :owner
+              AND deleted_at IS NULL AND expires_at > now() AND published_at IS NULL
             RETURNING *
         """), {"content": data, "digest": digest, "id": clip_id, "owner": owner}).mappings().one()
         return clip_response(updated)

@@ -81,7 +81,6 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
   let restoredPending = false;
   let observationBlocked = false;
   let lastFrameAtMs: number | null = null;
-  let incidentCounter = 0;
   let activeIncident: { id: string; startMs: number; lastMs: number; behaviors: Set<BehaviorCode> } | null = null;
 
   function closeIncident(atMs: number, events: PolicyEvent[]) {
@@ -107,7 +106,7 @@ export function createWarningPolicy(config: PolicyConfig = SYNTHETIC_POLICY) {
       return activeIncident.id;
     }
     closeIncident(atMs, []);
-    const id = 'synthetic-incident-' + (++incidentCounter);
+    const id = crypto.randomUUID();
     activeIncident = { id, startMs: atMs, lastMs: atMs, behaviors: new Set([code]) };
     return id;
   }

@@ -57,6 +57,9 @@ export class IncidentClipCapture {
   private stopTimer: number | null = null;
   private capturedBytes = 0;
   private byteTruncated = false;
+  private preference: ClipPreferences = { preSeconds: 3, postSeconds: 3 };
+  private preBuffer: Blob[] = [];
+  private captureStartedAt = new Date();
 
   constructor(private stream: MediaStream, private consentRevision: string,
               private incidentId: string, private clipId = crypto.randomUUID()) {}
@@ -66,6 +69,8 @@ export class IncidentClipCapture {
     const tracks = this.stream.getVideoTracks();
     if (tracks.length !== 1 || this.stream.getAudioTracks().length !== 0) return false;
 
+    this.preference = preference;
+    this.captureStartedAt = new Date();
     this.chunks = [];
     this.capturedBytes = 0;
     this.byteTruncated = false;
@@ -92,8 +97,13 @@ export class IncidentClipCapture {
       }
     };
     this.recorder.start(250);
-    this.stopTimer = window.setTimeout(() => this.stop(), preference.postSeconds * 1000);
+    this.stopTimer = window.setTimeout(() => this.stop(), MAX_CLIP_DURATION_MS);
     return true;
+  }
+
+  beginPostContext() {
+    if (this.stopTimer !== null) window.clearTimeout(this.stopTimer);
+    this.stopTimer = window.setTimeout(() => this.stop(), this.preference.postSeconds * 1000);
   }
 
   stop(): Promise<ClipDescriptor | null> {
@@ -110,7 +120,7 @@ export class IncidentClipCapture {
           clipId: this.clipId,
           incidentId: this.incidentId,
           consentRevision: this.consentRevision,
-          capturedAt: new Date().toISOString(),
+          capturedAt: this.captureStartedAt.toISOString(),
           durationMs: limits.durationMs,
           byteLength: limits.byteLength,
           truncated: limits.truncated,
