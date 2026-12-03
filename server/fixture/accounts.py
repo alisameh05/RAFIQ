@@ -25,7 +25,9 @@ from fixture.account_lifecycle import (
 from fixture.analytics import analytics_status
 from fixture.disposition import reaching_disposition
 from fixture.callback import InvalidCallback
-from fixture.clips import ClipProblem, ClipRegister, delete_clip, get_clip, register_clip, upload_clip
+from fixture.clips import (
+    ClipProblem, ClipRegister, delete_clip, get_clip, register_clip, register_incident, upload_clip,
+)
 from fixture.database import (
     ACCOUNT_SCHEMA_REVISIONS, PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
     RECORDING_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
