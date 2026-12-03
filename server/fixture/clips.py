@@ -2,7 +2,8 @@
 
 from datetime import datetime, timedelta, timezone
 import hashlib
-from typing import Literal
+import json
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
@@ -11,16 +12,24 @@ from sqlalchemy.engine import Connection
 
 from fixture.recording_consent import admits_recording_revision
 
-MAX_CLIP_BYTES = 20 * 1024 * 1024
+MAX_CLIP_BYTES = 20_000_000
 MAX_CLIP_MS = 30_000
 LOCAL_CLIP_LIMIT = 20
-LOCAL_QUOTA_BYTES = 100 * 1024 * 1024
-PUBLIC_QUOTA_BYTES = 500 * 1024 * 1024
+LOCAL_QUOTA_BYTES = 100_000_000
+PUBLIC_QUOTA_BYTES = 500_000_000
+# Serializes publication so concurrent transfers cannot both observe the same
+# free capacity.
+CLIP_PUBLICATION_LOCK = 760_013
+
+# JSON request bodies carry UUID and timestamp values as strings. Keep the rest
+# of each model strict while allowing the documented wire representation.
+Uuid = Annotated[UUID, Field(strict=False)]
+Moment = Annotated[datetime, Field(strict=False)]
 
 
 class IncidentAdmission(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    incidentId: UUID
+    incidentId: Uuid
     behaviors: list[str] = Field(default_factory=list, max_length=30)
 
 
@@ -34,9 +43,9 @@ class ClipProblem(Exception):
 class ClipRegister(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    incidentId: UUID
+    incidentId: Uuid
     consentRevision: str = Field(min_length=1, max_length=64)
-    capturedAt: datetime
+    capturedAt: Moment
     durationMs: int = Field(ge=1, le=MAX_CLIP_MS)
     byteLength: int = Field(ge=1, le=MAX_CLIP_BYTES)
     truncated: StrictBool
@@ -97,9 +106,49 @@ def register_incident(connection: Connection, owner: UUID, session_id: UUID, inc
           "behaviors": __import__("json").dumps(behaviors or [])})
 
 
+def terminalize_expiry(connection: Connection, row):
+    """Persist the terminal expiry outcome before callers block access."""
+    if row["deleted_at"] is not None or row["expires_at"] > datetime.now(timezone.utc):
+        return row
+    if row["state"] == "unavailable" and row["unavailable_reason"] == "expired":
+        return row
+    return connection.execute(text("""
+        UPDATE rafiq_fixture.clips SET
+            state = 'unavailable', unavailable_reason = 'expired',
+            content = NULL, content_sha256 = NULL
+        WHERE id = :id
+        RETURNING *
+    """), {"id": row["id"]}).mappings().one()
+
+
+def replay_registration(connection: Connection, existing, owner: UUID, fingerprint: dict):
+    if existing["driver_id"] != owner:
+        raise ClipProblem(404, "resource_unavailable", "Clip unavailable")
+    if existing["registration"] != fingerprint:
+        raise ClipProblem(409, "clip_conflict", "Clip ID was used with different metadata")
+    # An identical retry converges on the current state, including terminal expiry.
+    return clip_response(terminalize_expiry(connection, existing)), False
+
+
 def register_clip(connection: Connection, owner: UUID, clip_id: UUID, body: ClipRegister) -> tuple[dict, bool]:
     captured = body.capturedAt.astimezone(timezone.utc)
     now = datetime.now(timezone.utc)
+    fingerprint = {
+        "incidentId": str(body.incidentId), "consentRevision": body.consentRevision,
+        "capturedAt": utc(captured), "durationMs": body.durationMs,
+        "byteLength": body.byteLength, "truncated": body.truncated,
+    }
+
+    # Serialize registrations and quota accounting for one driver. The existing
+    # lookup comes first so identical retries still converge after capture expiry.
+    connection.execute(text("SELECT id FROM rafiq_fixture.driver_accounts WHERE id = :owner FOR UPDATE"),
+                       {"owner": owner})
+    existing = connection.execute(text("""
+        SELECT * FROM rafiq_fixture.clips WHERE id = :id
+    """), {"id": clip_id}).mappings().one_or_none()
+    if existing:
+        return replay_registration(connection, existing, owner, fingerprint)
+
     if captured > now or now - captured > timedelta(hours=24):
         raise ClipProblem(410, "capture_expired", "The eligible capture window has expired")
 
@@ -107,36 +156,17 @@ def register_clip(connection: Connection, owner: UUID, clip_id: UUID, body: Clip
         SELECT session_id, behaviors FROM rafiq_fixture.session_incidents
         WHERE id = :incident_id AND driver_id = :owner
     """), {"incident_id": body.incidentId, "owner": owner}).mappings().one_or_none()
-    session_id = owned_incident["session_id"] if owned_incident else None
     if owned_incident is None:
         raise ClipProblem(404, "resource_unavailable", "Incident unavailable")
+    session_id = owned_incident["session_id"]
     owned_session = connection.execute(text("""
         SELECT id FROM rafiq_fixture.sessions
         WHERE id = :session_id AND driver_id = :owner
     """), {"session_id": session_id, "owner": owner}).mappings().one_or_none()
     if owned_session is None:
         raise ClipProblem(404, "resource_unavailable", "Session unavailable")
-    connection.execute(text("SELECT id FROM rafiq_fixture.driver_accounts WHERE id = :owner FOR UPDATE"), {"owner": owner})
     if not admits_recording_revision(connection, owner, body.consentRevision):
         raise ClipProblem(409, "recording_consent_changed", "Recording consent changed")
-
-    fingerprint = {
-        "incidentId": str(body.incidentId), "consentRevision": body.consentRevision,
-        "capturedAt": utc(captured), "durationMs": body.durationMs,
-        "byteLength": body.byteLength, "truncated": body.truncated,
-    }
-
-    existing = connection.execute(text("""
-        SELECT * FROM rafiq_fixture.clips
-        WHERE id = :id
-    """), {"id": clip_id}).mappings().one_or_none()
-    if existing:
-        if existing["driver_id"] != owner:
-            raise ClipProblem(404, "resource_unavailable", "Clip unavailable")
-        import json
-        if existing["registration"] != fingerprint:
-            raise ClipProblem(409, "clip_conflict", "Clip ID was used with different metadata")
-        return clip_response(existing), False
 
     consent = connection.execute(text("""
         SELECT recording_settings FROM rafiq_fixture.driver_accounts WHERE id = :owner
@@ -152,10 +182,11 @@ def register_clip(connection: Connection, owner: UUID, clip_id: UUID, body: Clip
         SELECT count(*) AS clip_count, coalesce(sum(byte_length), 0) AS byte_count
         FROM rafiq_fixture.clips
         WHERE driver_id = :owner AND deleted_at IS NULL AND expires_at > now()
+          AND state <> 'unavailable'
     """), {"owner": owner}).mappings().one()
     unavailable = counts["clip_count"] >= LOCAL_CLIP_LIMIT or counts["byte_count"] + body.byteLength > LOCAL_QUOTA_BYTES
 
-    row = connection.execute(text("""
+    inserted = connection.execute(text("""
         INSERT INTO rafiq_fixture.clips (
             id, driver_id, session_id, incident_id, captured_at, expires_at,
             duration_ms, byte_length, truncated, registration, state, unavailable_reason
@@ -163,17 +194,29 @@ def register_clip(connection: Connection, owner: UUID, clip_id: UUID, body: Clip
             :id, :owner, :session_id, :incident_id, :captured_at, :expires_at,
             :duration_ms, :byte_length, :truncated, CAST(:registration AS jsonb),
             :state, :unavailable_reason
-        ) RETURNING *
+        )
+        ON CONFLICT (id) DO NOTHING
+        RETURNING *
     """), {
         "id": clip_id, "owner": owner, "session_id": session_id, "incident_id": body.incidentId,
         "captured_at": captured, "expires_at": captured + timedelta(hours=24),
         "duration_ms": body.durationMs, "byte_length": body.byteLength,
         "truncated": body.truncated,
-        "registration": __import__("json").dumps(fingerprint, sort_keys=True, separators=(",", ":")),
+        "registration": json.dumps(fingerprint, sort_keys=True, separators=(",", ":")),
         "state": "unavailable" if unavailable else "pending",
-        "unavailable_reason": "quota" if unavailable else None,
-    }).mappings().one()
-    return clip_response(row), True
+        "unavailable_reason": "storageLimit" if unavailable else None,
+    }).mappings().one_or_none()
+    if inserted is None:
+        # Another driver inserted the same stable ID first. Resolve it as a
+        # replay for this owner or as a hidden cross-owner resource.
+        existing = connection.execute(text("""
+            SELECT * FROM rafiq_fixture.clips WHERE id = :id
+        """), {"id": clip_id}).mappings().one_or_none()
+        if existing is None:
+            # The stable ID is taken by a row outside this owner's RLS scope.
+            raise ClipProblem(404, "resource_unavailable", "Clip unavailable")
+        return replay_registration(connection, existing, owner, fingerprint)
+    return clip_response(inserted), True
 
 
 def read_vint(data: bytes, offset: int) -> tuple[int, int] | None:
@@ -245,6 +288,10 @@ def validate_webm(data: bytes, declared_duration_ms: int | None = None) -> bool:
     duration_ms = parse_webm_duration_ms(data)
     if duration_ms is None:
         return False
+    # The 30-second cap is immutable: declared length trimming cannot admit a
+    # longer container just because it falls inside the mismatch tolerance.
+    if duration_ms > MAX_CLIP_MS:
+        return False
     if declared_duration_ms is not None:
         tolerance_ms = 250
         if abs(duration_ms - declared_duration_ms) > tolerance_ms:
@@ -258,7 +305,12 @@ def upload_clip(connection: Connection, owner: UUID, clip_id: UUID, content_type
     """), {"id": clip_id}).mappings().one_or_none()
     if row is None or row["driver_id"] != owner:
         raise ClipProblem(404, "resource_unavailable", "Clip unavailable")
-    if row["expires_at"] <= datetime.now(timezone.utc) or row["deleted_at"] is not None:
+    if row["deleted_at"] is not None:
+        raise ClipProblem(404, "resource_unavailable", "Clip unavailable")
+    if row["state"] == "unavailable" and row["unavailable_reason"] == "expired":
+        raise ClipProblem(410, "capture_expired", "The eligible capture window has expired")
+    if row["expires_at"] <= datetime.now(timezone.utc):
+        terminalize_expiry(connection, row)
         raise ClipProblem(410, "capture_expired", "The eligible capture window has expired")
     capture_revision = row["registration"]["consentRevision"]
     if not admits_recording_revision(connection, owner, capture_revision):
@@ -280,29 +332,54 @@ def upload_clip(connection: Connection, owner: UUID, clip_id: UUID, content_type
             raise ClipProblem(409, "clip_conflict", "The stable clip ID was used with different bytes")
         return clip_response(row)
 
+    # One publication lock plus a fresh row read makes quota and lifecycle
+    # decisions atomic across concurrent transfers and same-ID races.
+    connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": CLIP_PUBLICATION_LOCK})
+    current = connection.execute(text("""
+        SELECT * FROM rafiq_fixture.clips WHERE id = :id FOR UPDATE
+    """), {"id": clip_id}).mappings().one_or_none()
+    if current is None or current["driver_id"] != owner:
+        raise ClipProblem(404, "resource_unavailable", "Clip unavailable")
+    if current["deleted_at"] is not None:
+        raise ClipProblem(404, "resource_unavailable", "Clip unavailable")
+    if current["state"] == "unavailable" and current["unavailable_reason"] == "expired":
+        raise ClipProblem(410, "capture_expired", "The eligible capture window has expired")
+    if current["expires_at"] <= datetime.now(timezone.utc):
+        terminalize_expiry(connection, current)
+        raise ClipProblem(410, "capture_expired", "The eligible capture window has expired")
+    if not admits_recording_revision(connection, owner, current["registration"]["consentRevision"]):
+        raise ClipProblem(409, "recording_consent_changed", "Recording consent changed")
+    if current["state"] == "unavailable":
+        return clip_response(current)
+    if current["published_at"] is not None:
+        if bytes(current["content_sha256"] or b"") != digest:
+            raise ClipProblem(409, "clip_conflict", "The stable clip ID was used with different bytes")
+        return clip_response(current)
+
+    # Hosted storage is bounded per driver, so keep the aggregate owner-scoped.
     public_count = connection.execute(text("""
         SELECT coalesce(sum(byte_length), 0) AS byte_count
         FROM rafiq_fixture.clips
-        WHERE deleted_at IS NULL AND state = 'available'
-    """)).mappings().one()
+        WHERE driver_id = :owner AND deleted_at IS NULL AND state = 'available'
+    """), {"owner": owner}).mappings().one()
     if public_count["byte_count"] + len(data) > PUBLIC_QUOTA_BYTES:
         raise ClipProblem(413, "public_clip_quota_exceeded", "The hosted clip quota is unavailable")
 
-    if row["state"] == "pending":
-        updated = connection.execute(text("""
-            UPDATE rafiq_fixture.clips SET
-                content = :content,
-                content_sha256 = :digest,
-                published_at = now(),
-                expires_at = now() + interval '7 days',
-                state = 'available',
-                unavailable_reason = NULL
-            WHERE id = :id AND driver_id = :owner
-              AND deleted_at IS NULL AND expires_at > now() AND published_at IS NULL
-            RETURNING *
-        """), {"content": data, "digest": digest, "id": clip_id, "owner": owner}).mappings().one()
-        return clip_response(updated)
-    raise ClipProblem(409, "clip_conflict", "The clip state changed")
+    updated = connection.execute(text("""
+        UPDATE rafiq_fixture.clips SET
+            content = :content,
+            content_sha256 = :digest,
+            published_at = now(),
+            expires_at = now() + interval '7 days',
+            state = 'available',
+            unavailable_reason = NULL
+        WHERE id = :id AND driver_id = :owner
+          AND deleted_at IS NULL AND expires_at > now() AND published_at IS NULL
+        RETURNING *
+    """), {"content": data, "digest": digest, "id": clip_id, "owner": owner}).mappings().one_or_none()
+    if updated is None:
+        raise ClipProblem(409, "clip_conflict", "The clip state changed")
+    return clip_response(updated)
 
 
 def get_clip(connection: Connection, owner: UUID, clip_id: UUID) -> dict:
@@ -310,13 +387,14 @@ def get_clip(connection: Connection, owner: UUID, clip_id: UUID) -> dict:
     if row is None or row["driver_id"] != owner or row["deleted_at"] is not None:
         raise ClipProblem(404, "resource_unavailable", "Clip unavailable")
     if row["expires_at"] <= datetime.now(timezone.utc):
+        terminalize_expiry(connection, row)
         raise ClipProblem(410, "capture_expired", "The eligible capture window has expired")
     return clip_response(row)
 
 
 def delete_clip(connection: Connection, owner: UUID, clip_id: UUID) -> None:
     connection.execute(text("""
-        UPDATE rafiq_fixture.clips SET deleted_at = now(), content = NULL, state = 'unavailable',
-            unavailable_reason = 'deleted'
+        UPDATE rafiq_fixture.clips SET deleted_at = now(), content = NULL, content_sha256 = NULL,
+            state = 'unavailable', unavailable_reason = 'deleted'
         WHERE id = :id AND driver_id = :owner
     """), {"id": clip_id, "owner": owner})

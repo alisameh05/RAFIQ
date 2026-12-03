@@ -26,7 +26,8 @@ from fixture.analytics import analytics_status
 from fixture.disposition import reaching_disposition
 from fixture.callback import InvalidCallback
 from fixture.clips import (
-    ClipProblem, ClipRegister, delete_clip, get_clip, register_clip, register_incident, upload_clip,
+    MAX_CLIP_BYTES, ClipProblem, ClipRegister, delete_clip, get_clip, register_clip, register_incident,
+    upload_clip,
 )
 from fixture.database import (
     ACCOUNT_SCHEMA_REVISIONS, PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
@@ -663,7 +664,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         data = bytearray()
         async for chunk in request.stream():
             data.extend(chunk)
-            if len(data) > 20 * 1024 * 1024:
+            if len(data) > MAX_CLIP_BYTES:
                 raise ClipProblem(413, "clip_too_large", "The clip exceeds 20 MB")
         with account_access(engine, identity, settings,
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):

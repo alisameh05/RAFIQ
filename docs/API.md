@@ -868,7 +868,7 @@ paths:
     put:
       operationId: "registerClip"
       tags: ["M04"]
-      description: "Reserve metadata for a consented matching incident using the stable clip UUID. Validate incident ownership, current capture consent, age, quota, and duration/size. Identical retry returns its current state."
+      description: "Reserve metadata for a consented matching incident using the stable clip UUID. Validate incident ownership, current capture consent, age, quota, and duration/size. Identical retry returns its current state, including a terminal expired result; a new capture older than 24 hours is rejected."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathClip"}]
       requestBody:
@@ -921,6 +921,7 @@ paths:
         "403": {"$ref":"#/components/responses/Http403"}
         "404": {"$ref":"#/components/responses/Http404"}
         "409": {"$ref":"#/components/responses/Http409"}
+        "410": {"$ref":"#/components/responses/Http410"}
         "413": {"$ref":"#/components/responses/Http413"}
         "422": {"$ref":"#/components/responses/Http422"}
         "429": {"$ref":"#/components/responses/Http429"}
@@ -929,7 +930,7 @@ paths:
     get:
       operationId: "getClip"
       tags: ["M04"]
-      description: "Return pending, ready, or permitted unavailable metadata with expiry. Hide expired/deleted resources and remove authorized playback links when eligibility ends."
+      description: "Return pending, ready, or permitted unavailable metadata with expiry. Hide expired/deleted resources and remove authorized playback links when eligibility ends. An expired clip returns its terminal state on registration retry and is rejected here."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathClip"}]
       responses:
@@ -955,6 +956,7 @@ paths:
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
         "404": {"$ref":"#/components/responses/Http404"}
+        "410": {"$ref":"#/components/responses/Http410"}
         "429": {"$ref":"#/components/responses/Http429"}
         "500": {"$ref":"#/components/responses/Http500"}
     delete:
@@ -978,7 +980,7 @@ paths:
     put:
       operationId: "uploadClip"
       tags: ["M04"]
-      description: "Transfer full video-only WebM bytes. Enforce registered length and media limits, verify the container, and recheck source, consent, lifecycle and quota before publication. Keep partial bytes private. Retry full bytes with the same ID; conflicting bytes are rejected."
+      description: "Transfer full video-only WebM bytes. Enforce registered length, the immutable 30-second and 20 MB caps, verify the container, and recheck source, consent, lifecycle and quota before publication. Keep partial bytes private. Retry full bytes with the same ID; conflicting bytes are rejected."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathClip"},{"$ref":"#/components/parameters/ContentLength"}]
       requestBody:
@@ -1012,6 +1014,7 @@ paths:
         "403": {"$ref":"#/components/responses/Http403"}
         "404": {"$ref":"#/components/responses/Http404"}
         "409": {"$ref":"#/components/responses/Http409"}
+        "410": {"$ref":"#/components/responses/Http410"}
         "413": {"$ref":"#/components/responses/Http413"}
         "415": {"$ref":"#/components/responses/Http415"}
         "422": {"$ref":"#/components/responses/Http422"}
@@ -3295,6 +3298,15 @@ components:
         "application/problem+json":
           schema: {"$ref":"#/components/schemas/Problem"}
           example: {"type":"urn:rafiq:problem:state_conflict","title":"Request conflicts with current state","status":409,"code":"state_conflict","requestId":"req_example_7ba2"}
+    Http410:
+      description: "Resource or capture window has expired"
+      headers:
+        X-Request-Id: {"$ref":"#/components/headers/RequestId"}
+        Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
+      content:
+        "application/problem+json":
+          schema: {"$ref":"#/components/schemas/Problem"}
+          example: {"type":"urn:rafiq:problem:capture_expired","title":"The eligible capture window has expired","status":410,"code":"capture_expired","requestId":"req_example_7ba2"}
     Http413:
       description: "Payload exceeds the supported limit"
       headers:

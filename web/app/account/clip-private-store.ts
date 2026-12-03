@@ -1,5 +1,7 @@
 'use client';
 
+import { fitsLocalQuota } from './incident-clips';
+
 export type ClipQueueState = 'queued' | 'uploading' | 'published' | 'unavailable' | 'truncated' | 'retryable';
 export type QueuedClip = {
   clipId: string;
@@ -96,9 +98,9 @@ export async function enqueueEncryptedClip(key: CryptoKey, ownerId: string, devi
   } finally {
     database.close();
   }
-  const queuedBytes = existing.filter((clip) => clip.state !== 'unavailable' && clip.state !== 'published')
-    .reduce((total, clip) => total + clip.byteLength, 0);
-  if (existing.length >= 20 || queuedBytes + descriptor.byteLength > 100 * 1024 * 1024) {
+  const queued = existing.filter((clip) => clip.state !== 'unavailable' && clip.state !== 'published');
+  const queuedBytes = queued.reduce((total, clip) => total + clip.byteLength, 0);
+  if (!fitsLocalQuota(queued.length, queuedBytes, descriptor.byteLength)) {
     throw new Error('The local 20-clip or 100 MB quota is unavailable');
   }
   const clip: QueuedClip = {
