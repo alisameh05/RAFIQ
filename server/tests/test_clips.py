@@ -76,6 +76,7 @@ def test_register_and_upload_idempotent_clip(accounts, published_conditions):
     clip_id = str(uuid4())
     incident_id = str(uuid4())
     register_incident(client, headers, session_id, incident_id)
+    register_incident(client, headers, session_id, incident_id)
     registration = {
         "incidentId": incident_id,
         "consentRevision": consent["revision"],
@@ -108,7 +109,7 @@ def test_media_parser_rejects_fake_container_audio_and_duration_mismatch(account
     assert not validate_webm(b"not-a-webm", 10000)
 
 
-def test_clip_rejects_wrong_session_incident_and_declared_duration(accounts, published_conditions):
+def test_clip_rejects_nonexistent_incident(accounts, published_conditions):
     client, session, _ = accounts
     _, headers = session()
     assert client.put(ACCOUNT + "/controlled-use", headers=headers,
@@ -118,7 +119,7 @@ def test_clip_rejects_wrong_session_incident_and_declared_duration(accounts, pub
     incident_id = str(uuid4())
 
     clip_id = str(uuid4())
-    wrong = {
+    missing_incident = {
         "incidentId": incident_id,
         "consentRevision": consent["revision"],
         "capturedAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
@@ -126,7 +127,9 @@ def test_clip_rejects_wrong_session_incident_and_declared_duration(accounts, pub
         "byteLength": 128000,
         "truncated": False,
     }
-    assert client.put(CLIPS + "/" + clip_id, headers=headers, json=wrong).status_code == 404
+    response = client.put(CLIPS + "/" + clip_id, headers=headers, json=missing_incident)
+    assert response.status_code == 404
+    assert response.json()["code"] == "resource_unavailable"
 
 
 def test_clip_registration_rejects_expiry_conflict_and_cross_owner(accounts, published_conditions):

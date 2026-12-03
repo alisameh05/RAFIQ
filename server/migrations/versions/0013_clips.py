@@ -27,7 +27,7 @@ def upgrade():
             WHERE clerk_subject = current_setting('rafiq.driver_subject', true)
         ))
     """)
-    op.execute("GRANT SELECT, INSERT ON rafiq_fixture.session_incidents TO rafiq_api")
+    op.execute("GRANT SELECT, INSERT, UPDATE ON rafiq_fixture.session_incidents TO rafiq_api")
     op.execute("""
         CREATE TABLE rafiq_fixture.clips (
             id uuid PRIMARY KEY,
