@@ -11,6 +11,7 @@ const deviceKeysPath = '/api/v1/device-keys';
 const qualificationPath = api + '/qualification/reaching';
 const cameraId = 'synthetic-integrated-camera';
 const syntheticAccount = 'synthetic-account';
+const canonicalUuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
 
 test.beforeEach(() => {
   test.skip(!origin || !process.env.RAFIQ_LOCAL_CLERK_KEY, 'Requires the isolated local web fixture.');
@@ -175,6 +176,7 @@ async function routeApi(page: Page, options: {
   let failAdmission = options.failAdmission ?? false;
   let acceptedVersion = 'controlled-use-1';
   const starts: Record<string, unknown>[] = [];
+  const incidents: Array<{ sessionId: string; incidentId: string; behaviors: string[] }> = [];
   const startRequests: Array<{ id: string; body: string | null }> = [];
   const admissionResponses = [...(options.admissionResponses ?? [])];
   const ends: Record<string, unknown>[] = [];
@@ -231,6 +233,17 @@ async function routeApi(page: Page, options: {
         items: [...sessions.values()].reverse(), nextCursor: null,
       } });
     }
+    const incidentMatch = new RegExp(
+      '^/(' + canonicalUuid + ')/incidents/(' + canonicalUuid + ')$', 'i',
+    ).exec(suffix);
+    if (request.method() === 'PUT' && incidentMatch) {
+      const sessionId = incidentMatch[1];
+      const incidentId = incidentMatch[2];
+      if (!sessions.has(sessionId)) return route.fulfill({ status: 404, json: { code: 'resource_unavailable' } });
+      const behaviors = new URL(request.url()).searchParams.get('behaviors')?.split(',').filter(Boolean) ?? [];
+      incidents.push({ sessionId, incidentId, behaviors });
+      return route.fulfill({ json: { sessionId, incidentId, state: 'registered' } });
+    }
     const match = /^\/([0-9a-f-]+)(\/(?:finalization|sync|analytics))?$/i.exec(suffix);
     if (!match) throw new Error('Unexpected session API request: ' + suffix);
     const sessionId = match[1];
@@ -283,7 +296,7 @@ async function routeApi(page: Page, options: {
     return route.fulfill({ json: record });
   });
   return {
-    starts, startRequests, ends, endRequests, syncs, sessions,
+    starts, startRequests, ends, endRequests, syncs, sessions, incidents,
     allowAdmission() { failAdmission = false; },
     setAcceptedVersion(value: string) { acceptedVersion = value; },
   };
@@ -385,7 +398,7 @@ test('MON-01 replays a lost End response without restarting the camera or changi
 test('MON-04 cancels a passive fixture countdown on observation loss while acknowledgment keeps it active', async ({ page }) => {
   await signInFixture(page, 'fixture-countdown');
   await installCamera(page, 'granted');
-  await routeApi(page);
+  const { incidents } = await routeApi(page);
   await page.addInitScript(() => {
     const session = new URL(location.href).searchParams.get('session');
     if (session) sessionStorage.setItem('rafiq-session-supervised-' + session, 'approved');
@@ -404,6 +417,10 @@ test('MON-04 cancels a passive fixture countdown on observation loss while ackno
   await page.clock.runFor(10_500);
   const cancellation = main.getByRole('button', { name: 'Cancel contact alert' });
   await expect(cancellation).toBeVisible();
+  const sessionId = new URL(page.url()).searchParams.get('session');
+  expect(incidents).toHaveLength(1);
+  expect(incidents[0]).toMatchObject({ sessionId, behaviors: ['drowsiness'] });
+  expect(incidents[0].incidentId).toMatch(new RegExp('^' + canonicalUuid + '$', 'i'));
   await main.getByRole('button', { name: 'Acknowledge warning' }).click();
   await expect(cancellation).toBeVisible();
   await main.getByRole('button', { name: 'Synthetic feed loss' }).click();
