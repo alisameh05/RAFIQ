@@ -6,6 +6,7 @@ from test_accounts import ACCOUNT, accounts, published_conditions
 
 CLIPS = "/api/v1/clips"
 VERSIONS = {"catalog": "fixture-catalog-1", "model": "fixture-model-1", "policy": "fixture-policy-1"}
+CLIP_BEHAVIOR = "drowsiness"
 
 
 def admitted_session(client, headers, *, consent="consent-0", recording=True):
@@ -30,11 +31,25 @@ def admitted_session(client, headers, *, consent="consent-0", recording=True):
     return session_id
 
 
+def register_incident(client, headers, session_id, incident_id, behaviors=(CLIP_BEHAVIOR,)):
+    response = client.put(
+        f"/api/v1/sessions/{session_id}/incidents/{incident_id}",
+        headers=headers,
+        params={"behaviors": ",".join(behaviors)},
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "sessionId": session_id,
+        "incidentId": incident_id,
+        "state": "registered",
+    }
+
+
 def enable_recording(client, headers, behaviors=None):
     consent = client.get("/api/v1/recording-consent", headers=headers).json()
     response = client.put("/api/v1/recording-consent", headers=headers, json={
         "expectedRevision": consent["revision"],
-        "settings": {"enabled": True, "behaviors": behaviors or ["drowsiness"], "preSeconds": 3, "postSeconds": 3},
+        "settings": {"enabled": True, "behaviors": behaviors or [CLIP_BEHAVIOR], "preSeconds": 3, "postSeconds": 3},
     })
     assert response.status_code == 200
     return response.json()
@@ -51,8 +66,8 @@ def valid_webm(duration_seconds=10):
 
 
 def test_register_and_upload_idempotent_clip(accounts, published_conditions):
-    client, session, engine = accounts
-    subject, headers = session()
+    client, session, _ = accounts
+    _, headers = session()
     assert client.put(ACCOUNT + "/controlled-use", headers=headers,
                       json={"version": "controlled-use-1", "accepted": True}).status_code == 200
     consent = enable_recording(client, headers)
@@ -60,15 +75,7 @@ def test_register_and_upload_idempotent_clip(accounts, published_conditions):
 
     clip_id = str(uuid4())
     incident_id = str(uuid4())
-    account_id = client.get(ACCOUNT, headers=headers).json()["accountId"]
-    from sqlalchemy import text
-    with engine.begin() as connection:
-        connection.execute(text("SELECT set_config('rafiq.driver_subject', :subject, true)"),
-                           {"subject": subject})
-        connection.execute(text("""
-            INSERT INTO rafiq_fixture.session_incidents (id, driver_id, session_id)
-            VALUES (:incident_id, :account_id, :session_id)
-        """), {"incident_id": incident_id, "account_id": account_id, "session_id": session_id})
+    register_incident(client, headers, session_id, incident_id)
     registration = {
         "incidentId": incident_id,
         "consentRevision": consent["revision"],
@@ -102,17 +109,13 @@ def test_media_parser_rejects_fake_container_audio_and_duration_mismatch(account
 
 
 def test_clip_rejects_wrong_session_incident_and_declared_duration(accounts, published_conditions):
-    client, session, engine = accounts
+    client, session, _ = accounts
     _, headers = session()
     assert client.put(ACCOUNT + "/controlled-use", headers=headers,
                       json={"version": "controlled-use-1", "accepted": True}).status_code == 200
     consent = enable_recording(client, headers)
-    session_id = admitted_session(client, headers, consent=consent["revision"])
+    admitted_session(client, headers, consent=consent["revision"])
     incident_id = str(uuid4())
-    account_id = client.get(ACCOUNT, headers=headers).json()["accountId"]
-    from sqlalchemy import text
-    with engine.begin() as connection:
-        connection.execute(text("SET LOCAL rafiq.fixture_owner = ''"))
 
     clip_id = str(uuid4())
     wrong = {
@@ -127,7 +130,7 @@ def test_clip_rejects_wrong_session_incident_and_declared_duration(accounts, pub
 
 
 def test_clip_registration_rejects_expiry_conflict_and_cross_owner(accounts, published_conditions):
-    client, session, engine = accounts
+    client, session, _ = accounts
     _, headers_a = session()
     _, headers_b = session()
     for headers in (headers_a, headers_b):
@@ -137,13 +140,7 @@ def test_clip_registration_rejects_expiry_conflict_and_cross_owner(accounts, pub
     consent = enable_recording(client, headers_a)
     session_id = admitted_session(client, headers_a, consent=consent["revision"])
     incident_id = str(uuid4())
-    account_id = client.get(ACCOUNT, headers=headers_a).json()["accountId"]
-    from sqlalchemy import text
-    with engine.begin() as connection:
-        connection.execute(text("""
-            INSERT INTO rafiq_fixture.session_incidents (id, driver_id, session_id)
-            VALUES (:incident_id, :account_id, :session_id)
-        """), {"incident_id": incident_id, "account_id": account_id, "session_id": session_id})
+    register_incident(client, headers_a, session_id, incident_id)
     clip_id = str(uuid4())
     registration = {
         "incidentId": incident_id,
