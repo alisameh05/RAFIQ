@@ -25,6 +25,7 @@ from fixture.account_lifecycle import (
 from fixture.analytics import analytics_status
 from fixture.disposition import reaching_disposition
 from fixture.callback import InvalidCallback
+from fixture.clips import ClipProblem, ClipRegister, delete_clip, get_clip, register_clip, upload_clip
 from fixture.database import (
     ACCOUNT_SCHEMA_REVISIONS, PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
     RECORDING_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISION,
@@ -291,7 +292,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 yield
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(CORSMiddleware, allow_origins=[settings.web_origin], allow_methods=["GET", "PATCH", "PUT", "POST"],
+    app.add_middleware(CORSMiddleware, allow_origins=[settings.web_origin], allow_methods=["GET", "PATCH", "PUT", "POST", "DELETE"],
                        allow_headers=["Authorization", "Content-Type"], expose_headers=["X-Request-Id"])
 
     @app.middleware("http")
@@ -322,6 +323,10 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             error.status, error.code, error.title, field_errors=error.field_errors,
         ))
 
+    @app.exception_handler(ClipProblem)
+    async def clip_problem(request: Request, error: ClipProblem):
+        return await account_problem(request, AccountProblem(error.status, error.code, error.title))
+
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, error: RequestValidationError):
         errors = error.errors()
@@ -337,6 +342,9 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         elif request.url.path.startswith("/api/v1/sessions"):
             allowed_fields = set(StartSession.model_fields) | set(Finalization.model_fields) | set(SyncBatch.model_fields)
             title = "Check the session fields"
+        elif request.url.path.startswith("/api/v1/clips"):
+            allowed_fields = set(ClipRegister.model_fields)
+            title = "Check the clip registration"
         elif request.url.path.startswith("/api/v1/device-keys"):
             allowed_fields = set(WrappedKey.model_fields) | set(KeyUnwrap.model_fields)
             title = "Check the device key fields"
@@ -527,6 +535,66 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             supported_revisions=(SYNC_SCHEMA_REVISION,)) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             return sync_items(connection, row["id"], session_reference(session_id), batch)
+
+    @app.put("/api/v1/clips/{clip_id}", operation_id="registerClip")
+    def put_clip(clip_id: str, registration: ClipRegister, request: Request,
+                 authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        try:
+            reference = UUID(clip_id)
+        except ValueError:
+            raise AccountProblem(404, "resource_unavailable", "Clip unavailable") from None
+        with account_access(engine, identity, settings,
+                            supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            clip, created = register_clip(connection, row["id"], reference, registration)
+        return JSONResponse(clip, status_code=201 if created else 200)
+
+    @app.get("/api/v1/clips/{clip_id}", operation_id="getClip")
+    def get_clip_status(clip_id: str, request: Request,
+                        authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        try:
+            reference = UUID(clip_id)
+        except ValueError:
+            raise AccountProblem(404, "resource_unavailable", "Clip unavailable") from None
+        with account_access(engine, identity, settings,
+                            supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return get_clip(connection, row["id"], reference)
+
+    @app.delete("/api/v1/clips/{clip_id}", operation_id="deleteClip", status_code=204)
+    def remove_clip(clip_id: str, request: Request,
+                    authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        try:
+            reference = UUID(clip_id)
+        except ValueError:
+            raise AccountProblem(404, "resource_unavailable", "Clip unavailable") from None
+        with account_access(engine, identity, settings,
+                            supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            delete_clip(connection, row["id"], reference)
+        return Response(status_code=204)
+
+    @app.put("/api/v1/clips/{clip_id}/content", operation_id="uploadClip")
+    async def put_clip_content(clip_id: str, request: Request,
+                               authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        try:
+            reference = UUID(clip_id)
+        except ValueError:
+            raise AccountProblem(404, "resource_unavailable", "Clip unavailable") from None
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > 20 * 1024 * 1024:
+                raise ClipProblem(413, "clip_too_large", "The clip exceeds 20 MB")
+        with account_access(engine, identity, settings,
+                            supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return upload_clip(connection, row["id"], reference,
+                               request.headers.get("content-type", ""), bytes(data))
 
     @app.get("/api/v1/sessions/{session_id}/sync", operation_id="getSessionSyncState")
     def get_session_sync(session_id: str, request: Request,
