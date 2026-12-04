@@ -1,5 +1,8 @@
 'use client';
 
+import { IncidentClip } from './incident-clip';
+import { clipUuid } from './clip-playback-contract';
+
 import Link from 'next/link';
 import {
   useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject,
@@ -192,9 +195,10 @@ function analyticsMessage(
     : 'Validated analytics are unavailable.';
 }
 
-export function SessionDetail({ sessionId, accountId, request, active, headingRef }: {
+export function SessionDetail({ sessionId, accountId, authorityId, request, active, headingRef }: {
   sessionId: string;
   accountId: string;
+  authorityId: string;
   request: GateRequest;
   active: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
@@ -210,6 +214,7 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
   const [domain, setDomain] = useState(0);
   const [range, setRange] = useState<TimelineRange | null>(null);
   const [selected, setSelected] = useState<TimelineEvent | null>(null);
+  const [routeIncident, setRouteIncident] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [retryCount, setRetryCount] = useState(0);
   const timelineHeading = useRef<HTMLHeadingElement>(null);
@@ -262,7 +267,11 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
         setEvidence(localEvidence);
         setDomain(end);
         setRange({ start: 0, end });
-        setSelected(null);
+        const requested = new URL(window.location.href).searchParams.get('incident');
+        const incident = localEvidence.items.find((item): item is Incident =>
+          item.kind === 'incident' && item.itemId === requested);
+        setRouteIncident(clipUuid(requested) ? requested : null);
+        setSelected(incident ? { kind: 'incident', item: incident } : null);
         setReviewReady(true);
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -369,6 +378,7 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
 
   function selectEvent(event: TimelineEvent, trigger: HTMLButtonElement) {
     selectedTrigger.current = trigger;
+    setRouteIncident(null);
     setSelected(event);
     setAnnouncement(`${event.kind === 'incident' ? 'Incident' : 'Warning'} selected at ${elapsedExact(eventTime(event))}.`);
   }
@@ -382,6 +392,10 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
     const marker = Array.from(plot.current?.querySelectorAll<HTMLButtonElement>('[data-timeline-marker]') ?? [])
       .find((button) => button.dataset.timelineMarker === selected?.item.itemId);
     selectedTrigger.current = null;
+    setRouteIncident(null);
+    if (new URL(window.location.href).searchParams.has('incident')) {
+      window.history.replaceState(window.history.state, '', sessionHref('detail', sessionId));
+    }
     setSelected(null);
     (trigger?.isConnected ? trigger : marker ?? timelineHeading.current)?.focus();
   }
@@ -632,13 +646,17 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
       })()}
       {warnings.filter((warning) => warning.incidentId === selectedIncident.itemId).map((warning) =>
         <p key={warning.itemId}>{eventLabel({ kind: 'warning', item: warning }, items)} · severity {warning.level}</p>)}
-      <p>Clip status was not provided with local incident evidence.</p>
+      <IncidentClip key={selectedIncident.itemId} accountId={accountId} authorityId={authorityId}
+        sessionId={sessionId} incidentId={selectedIncident.itemId} request={request} active={active} />
       <p>Emergency delivery outcomes are not included in this session’s local review data.</p>
       <div className="profile-actions">
         {selectedOutOfRange && <button type="button" onClick={returnToSelected}>Back to selected time</button>}
         <button type="button" onClick={closeDetails}>Close details</button>
       </div>
     </section>}
+
+    {routeIncident && !selectedIncident && <IncidentClip key={routeIncident} accountId={accountId} authorityId={authorityId}
+      sessionId={sessionId} incidentId={routeIncident} request={request} active={active} />}
 
     {selectedWarning && <section aria-labelledby="warning-evidence-heading" className="incident-evidence">
       <h2 id="warning-evidence-heading" ref={panelHeading} tabIndex={-1}>Warning details · {elapsedExact(selectedWarning.atMs)}</h2>

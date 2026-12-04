@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from fixture.analytics import ValidatedAnalytics
 from test_accounts import accounts, published_conditions
+from test_clips import CLIPS, clip_registration, enable_recording
 from test_sessions import SESSIONS, VERSIONS, admitted_driver, start_body
 from test_sync import DEVICE_KEYS, registration, sync_item, token
 
@@ -24,6 +25,7 @@ def test_serve_dat04_browser(accounts, published_conditions):
     subject_a, credentials_a = credentials()
     headers_a, owner_a = admitted_driver(client, lambda: (subject_a, credentials_a))
     headers_b, _ = admitted_driver(client, credentials)
+    consent = enable_recording(client, headers_a)
     started = datetime.now(timezone.utc).replace(microsecond=123456) - timedelta(minutes=5)
     finished = started + timedelta(seconds=30)
     ids = sorted(str(uuid4()) for _ in range(26))
@@ -33,8 +35,12 @@ def test_serve_dat04_browser(accounts, published_conditions):
     key = registration(device, raw_key=raw_key)
 
     def start(session_id, headers, when, device_id=None):
+        body = start_body(device=device_id, startedAt=when.isoformat())
+        if session_id == oldest:
+            body["readiness"]["recordingDecision"] = "granted"
+            body["consentRevision"] = consent["revision"]
         response = client.put(f"{SESSIONS}/{session_id}", headers=headers,
-                              json=start_body(device=device_id, startedAt=when.isoformat()))
+                              json=body)
         assert response.status_code == 201, response.json()
 
     for session_id in ids:
@@ -107,18 +113,30 @@ def test_serve_dat04_browser(accounts, published_conditions):
                "provenance": json.dumps(result["provenance"]), "result": json.dumps(result)})
 
     assert client.get(f"{path}/analytics", headers=headers_a).json()["state"] == "ready"
+    incident_id = incident["itemId"]
+    clip_id = str(uuid4())
+    clip_path = f"{CLIPS}/{clip_id}"
+    incident_path = f"{path}/incidents/{incident_id}"
+    registered = client.put(incident_path, headers=headers_a,
+                            params={"behaviors": "drowsiness,phoneUse", "startMs": 3000})
+    assert registered.status_code == 200, registered.content
     fixture = {
         "privateRecord": client.get(path, headers=headers_a).json(),
         "driverBSessionId": driver_b_session,
         "storage": {"ownerId": owner_a, "dataKey": token(raw_key), **key},
         "evidence": evidence,
+        "clipId": clip_id,
+        "incidentId": incident_id,
     }
 
     class FixtureHandler(BaseHTTPRequestHandler):
-        def send_content(self, status, content):
+        def send_content(self, status, content, headers=None):
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", (headers or {}).get("Content-Type", "application/json"))
             self.send_header("Content-Length", str(len(content)))
+            for name in ("Cache-Control", "Content-Range", "Accept-Ranges"):
+                if headers and name in headers:
+                    self.send_header(name, headers[name])
             self.end_headers()
             self.wfile.write(content)
 
@@ -131,9 +149,11 @@ def test_serve_dat04_browser(accounts, published_conditions):
                 return
             headers = dict(headers_a if driver == "a" else headers_b)
             headers["Content-Type"] = "application/json"
+            if self.headers.get("Range"):
+                headers["Range"] = self.headers["Range"]
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             response = client.request(self.command, self.path, headers=headers, content=body)
-            self.send_content(response.status_code, response.content)
+            self.send_content(response.status_code, response.content, response.headers)
 
         def do_GET(self):
             if self.path == "/fixture":
@@ -143,6 +163,28 @@ def test_serve_dat04_browser(accounts, published_conditions):
 
         def do_POST(self):
             self.relay()
+
+        def do_DELETE(self):
+            self.relay()
+
+        def do_PUT(self):
+            if self.path != "/fixture/clip":
+                self.send_content(404, b"{}")
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 250_000:
+                self.send_content(413, b"{}")
+                return
+            data = self.rfile.read(length)
+            metadata = clip_registration(incident_id, consent["revision"], durationMs=12000, byteLength=length,
+                                         capturedAt=(started + timedelta(seconds=2)).isoformat(), truncated=True)
+            registered_clip = client.put(clip_path, headers=headers_a, json=metadata)
+            if registered_clip.status_code not in (200, 201):
+                self.send_content(registered_clip.status_code, registered_clip.content, registered_clip.headers)
+                return
+            published = client.put(clip_path + "/content", headers={**headers_a, "Content-Type": "video/webm"},
+                                   content=data)
+            self.send_content(published.status_code, published.content, published.headers)
 
     with ThreadingHTTPServer(("0.0.0.0", 3188), FixtureHandler) as bridge:
         bridge.serve_forever()

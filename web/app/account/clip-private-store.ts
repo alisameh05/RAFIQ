@@ -10,6 +10,7 @@ export type QueuedClip = {
   ownerId: string;
   sessionId: string;
   incidentId: string;
+  incidentStartMs?: number;
   consentRevision: string;
   deviceId: string;
   keyRegistration?: KeyRegistration;

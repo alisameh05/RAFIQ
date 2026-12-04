@@ -19,6 +19,9 @@ import { SessionReadiness, type RequestAdmission } from './session-readiness';
 import { LiveSession } from './live-session';
 import { SessionSummary } from './session-summary';
 import { SessionDetail } from './session-detail';
+import { ClipLibrary } from './clip-library';
+import { ClipPlayer } from './clip-player';
+import { boundedClipBlob, clearClipOrigin, clipUuid } from './clip-playback-contract';
 import { clearHistoryReturn, historyBackHref, RecentSessions, SessionHistory } from './session-history';
 import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type GateRequest } from './session-contract';
 import { offerVisionHandoff } from './vision-handoff';
@@ -45,7 +48,8 @@ type GateProps = {
 };
 
 function isSettingsEntry(view: View) {
-  return view === 'profile' || view === 'monitoring' || view === 'privacy' || view === 'sessions';
+  return view === 'profile' || view === 'monitoring' || view === 'privacy' || view === 'sessions'
+    || view === 'clips' || view === 'replay';
 }
 
 function profileAccount(result: Record<string, unknown>): ProfileAccount {
@@ -87,9 +91,13 @@ export function AccountGate(props: GateProps) {
     const previous = previousAuthority.current;
     if (previous && (previous.userId !== userId || previous.sessionId !== sessionId)) {
       clearHistoryReturn();
+      clearClipOrigin();
       notifyPrivateAccess({ type: 'identityChanged', sessionId: previous.sessionId });
     }
-    if (!userId || !sessionId) clearHistoryReturn();
+    if (!userId || !sessionId) {
+      clearHistoryReturn();
+      clearClipOrigin();
+    }
     previousAuthority.current = userId && sessionId ? { userId, sessionId } : null;
   }, [isLoaded, sessionId, userId]);
 
@@ -221,10 +229,10 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiOrigin, attempt, destination, entry, clerk, sessionId, userId]);
 
-  async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown) {
+  async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown, readMedia = false) {
     if (hasPendingSignOut(sessionId)) throw new GateProblem('authentication_required');
     if (!apiOrigin) throw new Error();
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(body instanceof Blob ? 65_000 : 10_000)]);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(readMedia || body instanceof Blob ? 65_000 : 10_000)]);
     deadline.throwIfAborted();
     const session = clerk.session;
     if (session?.id !== sessionId) throw new GateProblem('authentication_required');
@@ -249,7 +257,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     });
     deadline.throwIfAborted();
     if (response.status === 401) throw new GateProblem('authentication_required');
-    const result = await response.json().catch((error) => {
+    const result = readMedia && response.ok ? await boundedClipBlob(response, deadline) : await response.json().catch((error) => {
       if (response.ok) throw error;
       return {};
     });
@@ -263,12 +271,12 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     return result;
   }
 
-  const requestSessionView: GateRequest = async (path, signal, method, body) => {
+  async function requestPrivateView(path: string, signal: AbortSignal, method?: string, body?: unknown, readMedia = false) {
     const scope = requestScope.current?.signal;
     if (!scope || suspendedPage.current) throw new DOMException('Private view is inactive', 'AbortError');
     const scopedSignal = AbortSignal.any([scope, signal]);
     try {
-      return await request(path, scopedSignal, method, body);
+      return await request(path, scopedSignal, method, body, readMedia);
     } catch (error) {
       // A collection 404 stays in the authorized Sessions view, including stale cursors.
       const historyList = path === '/sessions' || path.startsWith('/sessions?');
@@ -276,7 +284,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         && error.status === 404 && error.code === 'resource_unavailable';
       const missingLocalKey = path === '/device-keys/unwrap' && error instanceof GateProblem
         && error.status === 404 && error.code === 'resource_unavailable';
-      const optionalClipUnavailable = path.startsWith('/clips/') && error instanceof GateProblem
+      const optionalClipUnavailable = (path.startsWith('/clips/') || path.endsWith('/clip')) && error instanceof GateProblem
         && ['resource_unavailable', 'capture_expired'].includes(error.code);
       if (!scopedSignal.aborted && !unavailablePage && !missingLocalKey && !optionalClipUnavailable) {
         showAccessProblem(error);
@@ -284,6 +292,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       throw error;
     }
   };
+  const requestSessionView: GateRequest = requestPrivateView;
+  const requestClipMedia = (path: string, signal: AbortSignal): Promise<Blob> =>
+    requestPrivateView(path, signal, 'GET', undefined, true);
 
   function clearPrivateView(next: View, contact?: string) {
     if (view === 'readiness' || view === 'session') window.dispatchEvent(new Event('rafiq:camera-cleanup'));
@@ -291,7 +302,10 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     window.clearTimeout(linkExpiryTimer.current);
     if (panel.current && view !== next) panel.current.hidden = true;
     if (next === 'signIn' || next === 'verification' || next === 'restricted'
-      || next === 'signingOut' || next === 'signOutFailed') clearHistoryReturn();
+      || next === 'signingOut' || next === 'signOutFailed') {
+      clearHistoryReturn();
+      clearClipOrigin();
+    }
     currentAccount.current = null;
     setSettingsAccountId(undefined);
     inFlight.current = false;
@@ -327,6 +341,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         return true;
       case 'controlled_use_required':
         clearHistoryReturn();
+        clearClipOrigin();
         setProfileDraft(null);
         setPreferencesDraft(null);
         clearPrivateView('checking');
@@ -773,11 +788,28 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     const id = sessionIdFromLocation();
     return <div ref={panel} className="driver-private">
       <SettingsLayout current="sessions" heading={heading} title="Session Detail">
-        {view === 'detail' && id ? <SessionDetail sessionId={id} accountId={currentAccount.current ?? ''}
+        {view === 'detail' && id ? <SessionDetail sessionId={id} accountId={currentAccount.current ?? ''} authorityId={sessionId}
           request={requestSessionView} active={sessionReadsActive} headingRef={heading} />
           : view === 'checking' ? <p role="status">Checking account status…</p>
             : <><p role="alert">This session detail is unavailable.</p>
               <button className="entry-action" type="button" onClick={retry}>Retry</button></>}
+      </SettingsLayout>
+    </div>;
+  }
+
+  if ((destination === 'clips' || destination === 'replay')
+    && (view === destination || view === 'checking' || view === 'unavailable')) {
+    const value = view === 'replay' ? new URL(window.location.href).searchParams.get('clip') : null;
+    const clipId = clipUuid(value) ? value : null;
+    return <div ref={panel} className="driver-private">
+      <SettingsLayout current="clips" heading={heading} title={privateTitles[destination]}>
+        {view === 'replay' && settingsAccountId ? <ClipPlayer key={clipId} clipId={clipId} accountId={settingsAccountId}
+          authorityId={sessionId} active={sessionReadsActive} request={requestSessionView} media={requestClipMedia} />
+          : view === 'clips' && settingsAccountId ? <ClipLibrary accountId={settingsAccountId} authorityId={sessionId}
+            active={sessionReadsActive} request={requestSessionView} />
+            : view === 'checking' ? <p role="status">Checking account status…</p>
+              : <><p role="alert">Couldn’t check account access.</p>
+                <button type="button" onClick={retry}>Retry</button></>}
       </SettingsLayout>
     </div>;
   }
