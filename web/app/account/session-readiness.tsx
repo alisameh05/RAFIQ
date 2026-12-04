@@ -132,7 +132,7 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
       if (controller.signal.aborted || departing.current) return;
       setPreferences(nextPreferences);
       setConsent(nextConsent);
-      setChoice(nextConsent.settings.enabled && !pendingRecordingWithdrawal(accountId) ? 'saved'
+      setChoice(fixture && nextConsent.settings.enabled && !pendingRecordingWithdrawal(accountId) ? 'saved'
         : fixture || nextConsent.revision !== 'consent-0' ? 'decline' : 'unresolved');
       setLoad('ready');
     }, () => {
@@ -408,14 +408,15 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
     {!fixture && <p>Session type: Stationary. Approved supervised setup is unavailable.</p>}
     <fieldset className="recording-choice" disabled={load !== 'ready' || starting || admissionUncertain}>
       <legend>Recording for this session</legend>
-      {snapshot
+      {fixture && snapshot
         ? <label className="monitoring-choice">
           <input type="radio" name="session-recording" checked={choice === 'saved'}
             onChange={() => setChoice('saved')} />
           <span>Save incident clips using the saved choice</span>
         </label>
-        : !fixture && !withdrawing && load === 'ready'
-          ? <p><Link href={privatePath('privacy')} prefetch={false}>Set up incident clip consent</Link></p>
+        : !fixture && load === 'ready'
+          ? <p>Incident clip storage is unavailable in this environment. <Link href={privatePath('privacy')}
+            prefetch={false}>Manage recording consent</Link></p>
           : null}
       <label className="monitoring-choice">
         <input type="radio" name="session-recording" checked={choice === 'decline'}

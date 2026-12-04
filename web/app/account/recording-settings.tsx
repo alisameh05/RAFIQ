@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { discardUnsentClips } from './clip-private-store';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { privatePath } from '../account-entry/return';
 import {
@@ -135,6 +136,7 @@ export function useRecordingSettings({ accountId, request }: ConsentSource, resu
     const controller = replaceOperation();
     const { signal } = controller;
     const marker = beginRecordingWithdrawal(accountId);
+    const discard = discardUnsentClips(accountId).then(() => true, () => false);
     setWithdrawalPending(true);
     setWithdrawing(true);
     setOptIn(false);
@@ -163,7 +165,7 @@ export function useRecordingSettings({ accountId, request }: ConsentSource, resu
         if (!(error instanceof RecordingRevisionConflict)) throw error;
         confirmed = await submit(await request(signal));
       }
-      if (signal.aborted || !acknowledgeRecordingWithdrawal(accountId, marker) ||
+      if (!await discard || signal.aborted || !acknowledgeRecordingWithdrawal(accountId, marker) ||
           pendingRecordingWithdrawal(accountId)) return;
       onConfirmed();
       setCurrent(confirmed);

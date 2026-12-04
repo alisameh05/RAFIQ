@@ -3674,7 +3674,7 @@ components:
       type: "array"
       uniqueItems: true
       items: {"type":"string","format":"uuid"}
-      description: "Stable IDs for the eligible required session records known to the client. The qualified sync resource limit also bounds the manifest."
+      description: "Stable IDs for the eligible required session records known to the client. The local fixture accepts up to 10,000 IDs so a 30-minute queue fits. An interrupted session uses the last durable observation for its effective duration."
     Bounds:
       type: "object"
       additionalProperties: false
@@ -5662,5 +5662,7 @@ The entries below record **what the synthetic fixture branch implements** and wh
 | Key custody | Fixture AES-KW wrapping and the synthetic wrap secret are retained for deterministic local tests; raw keys remain memory-only in the browser. | Production per-driver KEK/KMS custody, rotation and hosted recovery are Pending; no production key path is claimed. |
 | Encrypted item parents | `retryable` and `permanentlyIneligible` receipts are stored and surfaced for bounded retry and terminal ineligibility. Parents inside opaque `payload` bytes are not inspected by the server. | Decide whether an envelope-level parent reference is required and how it is represented without reading encrypted payloads. |
 | Supervised and emergency seams | The browser fixture reads a passive supervised approval seam, keeps driver controls hidden when approved, and restricts the D04 region to fixtures. Emergency countdown and delivery are explicitly not implemented. | Approve the supervised motion procedure, delegated controls and the Phase 4 emergency confirmation protocol. |
+
+The DAT-01 fixture binds registration to the owner and device-authorized session's durable incident, its saved recording revision and category snapshot. A known incident whose observation has not synchronized returns the retryable `incident_pending` code. The fixture uses request memory for in-flight bytes and commits complete media with its outcome under the driver's quota lock. The 250 MB initial and 500 MB public allowances are tracked separately from the device queue. [DAT-01 evidence and hosted qualification](implementation-artifacts/DAT-01-CLIP-EVIDENCE.md)
 
 The proposed wire conventions include UUID and casing choices, individual clip upload admission, HTTP polling defaults, and private media fetch. Confirm these during contract review and update this specification before enabling any gated integration. Ali Sameh retains release approval under the PRD and TRD.

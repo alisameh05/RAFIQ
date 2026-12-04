@@ -73,7 +73,7 @@ class Finalization(BaseModel):
     kind: Literal["normal", "interrupted"]
     endedAt: Moment | None = None
     elapsedMs: Annotated[int, Field(ge=0)] | None = None
-    requiredItemIds: list[Uuid] = Field(min_length=1, max_length=200)
+    requiredItemIds: list[Uuid] = Field(min_length=1, max_length=10_000)
 
     @field_validator("requiredItemIds")
     @classmethod
@@ -178,6 +178,15 @@ def owned_session(connection: Connection, owner: UUID, session_id: UUID, *, for_
 def admit_session(connection: Connection, owner: UUID, session_id: UUID, start: StartSession) -> tuple[dict, bool]:
     validate_readiness(connection, owner, start)
     fingerprint = admission_fingerprint(session_id, owner, start)
+    readiness_snapshot = start.readiness.model_dump()
+    if start.readiness.recordingDecision == "granted":
+        consent = connection.execute(text("""
+            SELECT recording_revision, recording_settings FROM rafiq_fixture.driver_accounts WHERE id = :owner
+        """), {"owner": owner}).mappings().one()
+        readiness_snapshot["recordingBehaviors"] = (
+            consent["recording_settings"]["behaviors"]
+            if revision_token(consent["recording_revision"]) == start.consentRevision else []
+        )
     inserted = connection.execute(text("""
         INSERT INTO rafiq_fixture.sessions (
             id, driver_id, device_id, started_at, versions, readiness, consent_revision,
@@ -191,7 +200,7 @@ def admit_session(connection: Connection, owner: UUID, session_id: UUID, start: 
     """), {
         "id": session_id, "owner": owner, "device_id": start.deviceId,
         "started_at": start.startedAt, "versions": start.versions.model_dump_json(),
-        "readiness": start.readiness.model_dump_json(), "consent_revision": start.consentRevision,
+        "readiness": canonical(readiness_snapshot), "consent_revision": start.consentRevision,
         "monitoring_tab_id": start.monitoringTabId, "fingerprint": fingerprint,
     }).mappings().one_or_none()
     if inserted:
@@ -239,7 +248,7 @@ def finalize_session(connection: Connection, owner: UUID, session_id: UUID, end:
         RETURNING id, driver_id, started_at, ended_at, state, analytics_state,
                   last_durable_observation_ms, versions, finalization_kind
     """), {
-        "id": session_id, "owner": owner, "ended_at": ended_at, "elapsed_ms": end.elapsedMs,
+        "id": session_id, "owner": owner, "ended_at": ended_at, "elapsed_ms": last_durable if end.kind == "interrupted" else end.elapsedMs,
         "fingerprint": fingerprint, "kind": end.kind, "last_durable": last_durable,
     }).mappings().one_or_none()
     if updated is None:

@@ -5,13 +5,14 @@ import {
   createIndexedDbPrivateStore, privateStoreCallbacks,
 } from './private-store';
 import {
-  GateRequest, sessionDeviceId, type SessionRecord,
+  GateRequest, parseSyncState, sessionDeviceId, type SessionRecord,
 } from './session-contract';
 
 /** D05 interrupted recovery: camera stays off and no live observation restarts. */
-export function InterruptedRecovery({ record, accountId, request, headingRef, onRecovered }: {
+export function InterruptedRecovery({ record, accountId, boundDeviceId, request, headingRef, onRecovered }: {
   record: SessionRecord;
   accountId: string;
+  boundDeviceId?: string;
   request: GateRequest;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onRecovered: () => void;
@@ -25,15 +26,18 @@ export function InterruptedRecovery({ record, accountId, request, headingRef, on
     setMessage('');
     const controller = new AbortController();
     try {
-      const device = sessionDeviceId(record.sessionId);
-      const store = createIndexedDbPrivateStore(privateStoreCallbacks(request, record.sessionId));
-      // Fresh authorization is required because usable keys do not survive reload.
-      await store.ensureKey(accountId, device);
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const device = boundDeviceId ?? sessionDeviceId(record.sessionId);
+      const store = createIndexedDbPrivateStore(privateStoreCallbacks(request, record.sessionId, controller.signal));
+      if (!navigator.onLine) {
         throw new Error('Recovery requires an online verification of the same eligible driver.');
       }
-      await store.flush(accountId, record.sessionId, device);
-      const committed = await store.committedIds(accountId, record.sessionId);
+      const sync = await store.flush(accountId, record.sessionId, device);
+      const counts = await store.counts(accountId, record.sessionId);
+      if (sync.remaining || counts.blocked) throw new Error('Required records remain unsynchronized.');
+      // The authorized server receipt survives local key and receipt removal at sign-out.
+      const hosted = parseSyncState(await request('/sessions/' + record.sessionId + '/sync', controller.signal));
+      if (hosted.sessionId !== record.sessionId) throw new Error('Recovery status does not match the session.');
+      const committed = hosted.durableItemIds;
       if (committed.length === 0) {
         setState('empty');
         setMessage('No durable records are available. The no-durable-observation rule is still awaiting owner approval, so this session stays open.');

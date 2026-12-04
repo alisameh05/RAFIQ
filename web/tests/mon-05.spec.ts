@@ -1,4 +1,5 @@
 import { createHash, sign } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 const origin = process.env.RAFIQ_LANDING_PENDING_ORIGIN;
@@ -120,7 +121,8 @@ async function installCamera(page: Page) {
     navigator.mediaDevices.enumerateDevices = async () => [
       { kind: 'videoinput', deviceId: cameraId, label: 'Integrated Camera' },
     ] as MediaDeviceInfo[];
-    navigator.mediaDevices.getUserMedia = async () => {
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      if (constraints?.audio !== false) throw new Error('Recording must request camera only');
       const canvas = document.createElement('canvas');
       canvas.width = 1280; canvas.height = 720;
       const context = canvas.getContext('2d');
@@ -128,7 +130,11 @@ async function installCamera(page: Page) {
         context.fillStyle = '#808080';
         context.fillRect(0, 0, canvas.width, canvas.height);
       }
-      const stream = canvas.captureStream();
+      const stream = canvas.captureStream(12);
+      if (context) window.setInterval(() => {
+        context.fillStyle = context.fillStyle === '#808080' ? '#888888' : '#808080';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+      }, 100);
       (window as unknown as { syntheticCamera: { stream?: MediaStream } }).syntheticCamera.stream = stream;
       for (const track of stream.getTracks()) {
         const stop = track.stop.bind(track);
@@ -167,6 +173,9 @@ async function routeApi(page: Page, accountId = syntheticAccount) {
     if (path === accountPath) return route.fulfill({ json: { accountId, status: 'active', verified: true } });
     if (path === accountPath + '/workspace') {
       return route.fulfill({ json: { destination: 'dashboard', accountId, acceptedVersion: 'controlled-use-1' } });
+    }
+    if (path === accountPath + '/privacy') {
+      return route.fulfill({ json: { destination: 'privacy', accountId, acceptedVersion: 'controlled-use-1' } });
     }
     if (path === accountPath + '/readiness') {
       return route.fulfill({ json: { destination: 'readiness', accountId, acceptedVersion: 'controlled-use-1' } });
@@ -222,6 +231,9 @@ async function routeApi(page: Page, accountId = syntheticAccount) {
         items: [...sessions.values()].reverse(), nextCursor: null,
       } });
     }
+    if (/^\/[^/]+\/incidents\/[^/]+$/.test(suffix) && request.method() === 'PUT') {
+      return route.fulfill({ json: { state: 'registered' } });
+    }
     const match = /^\/([0-9a-f-]+)(\/(?:finalization|sync|analytics))?$/i.exec(suffix);
     if (!match) throw new Error('Unexpected session API request: ' + suffix);
     const sessionId = match[1];
@@ -248,7 +260,12 @@ async function routeApi(page: Page, accountId = syntheticAccount) {
     if (request.method() === 'PUT' && match[2] === '/finalization') {
       const body = request.postDataJSON() as Record<string, unknown>;
       ends.push(body);
-      const record = sessionRecord(sessionId, sessions.get(sessionId) ?? {}, body.endedAt as string);
+      const interrupted = body.kind === 'interrupted';
+      const record = {
+        ...sessionRecord(sessionId, sessions.get(sessionId) ?? {},
+          interrupted ? new Date().toISOString() : body.endedAt as string),
+        finalizationKind: interrupted ? 'interrupted' : 'normal',
+      };
       sessions.set(sessionId, record);
       return route.fulfill({ json: record });
     }
@@ -436,4 +453,114 @@ test('MON-05 real camera loss pauses observation until the view is rechecked and
   await expect(main.getByRole('button', { name: 'Resume monitoring' })).toBeEnabled();
   await main.getByRole('button', { name: 'Resume monitoring' }).click();
   await expect(main.getByText(/Monitoring resumed/)).toBeVisible();
+});
+
+test('DAT-01 recovers an encrypted clip after reload and converges after a lost upload response', async ({ page, context }) => {
+  test.setTimeout(60_000);
+  await signInFixture(page, 'dat01owner');
+  await installCamera(page);
+  const apiState = await routeApi(page);
+  await page.route(api + '/recording-consent', (route) => route.request().method() === 'OPTIONS'
+    ? respondToPreflight(route) : route.fulfill({ json: {
+      revision: 'consent-1',
+      settings: { enabled: true, behaviors: ['drowsiness', 'distraction'], preSeconds: 0, postSeconds: 0 },
+      catalog: { version: 'phase-1-fixture-1', behaviors: { drowsiness: 'Drowsiness', distraction: 'Distraction' } },
+    } }));
+  const registered = new Set<string>();
+  const uploaded: Buffer[] = [];
+  await page.route(api + '/clips/**', async (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    const [, clipId, suffix] = /\/clips\/([^/]+)(\/content)?$/.exec(route.request().url())!;
+    if (!suffix) {
+      registered.add(clipId);
+      return route.fulfill({ json: { state: 'pending' } });
+    }
+    expect(registered.has(clipId)).toBe(true);
+    expect(route.request().headers()['content-type']).toBe('video/webm');
+    uploaded.push(route.request().postDataBuffer()!);
+    if (uploaded.length === 1) return route.abort('failed');
+    return route.fulfill({ json: { state: 'available' } });
+  });
+
+  const main = page.getByRole('main');
+  await page.goto(origin + '/account/readiness');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await main.getByRole('radio', { name: /Save incident clips/ }).check();
+  await main.getByRole('button', { name: 'Start session' }).click();
+  await expect(page).toHaveURL(/\/account\/session\?session=/);
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await expect(main.locator('.session-records').getByText(/committed with durable receipts/)).toBeVisible();
+  const sessionId = new URL(page.url()).searchParams.get('session')!;
+  const resume = main.getByRole('button', { name: 'Resume monitoring' });
+  await expect(resume).toBeEnabled();
+  await resume.click();
+  await context.setOffline(true);
+  await main.getByRole('button', { name: 'Synthetic drowsiness', exact: true }).click();
+  await expect(main.getByText(/Warning: Drowsiness\./).first()).toBeVisible({ timeout: 10_000 });
+  await main.getByRole('button', { name: 'Quiet view', exact: true }).click();
+  await expect.poll(() => page.evaluate(async () => {
+    const databases = await indexedDB.databases();
+    if (!databases.some((database) => database.name === 'rafiq-clip-store')) return false;
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open('rafiq-clip-store');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      return await new Promise<boolean>((resolve, reject) => {
+        const read = database.transaction('clips').objectStore('clips').getAll();
+        read.onsuccess = () => resolve(read.result.some((clip) => clip.state === 'queued'
+          && typeof clip.ciphertext === 'string' && clip.ciphertext.length > 0));
+        read.onerror = () => reject(read.error);
+      });
+    } finally {
+      database.close();
+    }
+  }), { timeout: 15_000 }).toBe(true);
+  expect(uploaded).toHaveLength(0);
+
+  await page.goto('about:blank');
+  await context.setOffline(false);
+  const ownerCookies = await context.cookies(origin!);
+  const other = await context.newPage();
+  await signInFixture(other, 'dat01other');
+  const otherApi = await routeApi(other, 'other-account');
+  const summary = origin + '/account/summary?session=' + sessionId;
+  await other.goto(summary);
+  await expect(other.getByRole('heading', { name: /unavailable/i })).toBeVisible();
+  expect(otherApi.unwraps).toHaveLength(0);
+  expect(uploaded).toHaveLength(0);
+  await other.close();
+  await context.addCookies(ownerCookies);
+  await page.goto(summary);
+  await main.getByRole('button', { name: 'Recover session' }).click();
+  await expect(main.getByRole('heading', { name: 'Session interrupted' })).toBeVisible();
+  await expect(main.getByText(/required record.* committed with durable receipts/)).toBeVisible();
+  await expect(main.getByText('1 available', { exact: true })).toBeVisible({ timeout: 15_000 });
+  expect(apiState.ends).toHaveLength(1);
+  expect(apiState.ends[0].kind).toBe('interrupted');
+  expect(registered.size).toBe(1);
+  expect(uploaded).toHaveLength(2);
+  expect(uploaded[0].subarray(0, 4).toString('hex')).toBe('1a45dfa3');
+  expect(uploaded[1]).toEqual(uploaded[0]);
+  const playback = await page.evaluate(async (bytes) => {
+    const video = document.createElement('video');
+    video.muted = true;
+    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'video/webm' }));
+    video.src = url;
+    try {
+      await video.play();
+      return { duration: video.duration, width: video.videoWidth, height: video.videoHeight };
+    } finally {
+      video.pause();
+      URL.revokeObjectURL(url);
+    }
+  }, [...uploaded[0]]);
+  expect(playback.duration).toBeGreaterThan(0);
+  expect(playback.duration).toBeLessThanOrEqual(30);
+  expect(playback.width).toBe(640);
+  expect(playback.height).toBe(360);
+  const evidence = test.info().outputPath('synthetic-incident.webm');
+  await writeFile(evidence, uploaded[0]);
+  await test.info().attach('synthetic-incident.webm', { path: evidence, contentType: 'video/webm' });
 });
