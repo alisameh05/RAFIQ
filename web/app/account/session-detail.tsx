@@ -179,11 +179,11 @@ function evidenceMessage(evidence: SessionEvidenceRead) {
 }
 
 function analyticsMessage(
-  analytics: AnalyticsStatus | null, failure: AnalyticsFailure, retrying: boolean,
+  analytics: AnalyticsStatus | null, failure: AnalyticsFailure, loading: boolean,
 ) {
   if (analytics?.reason) return analytics.reason;
   if (!analytics) {
-    if (retrying) return 'Loading validated analytics…';
+    if (loading) return 'Loading validated analytics…';
     return failure === 'retryable'
       ? 'Validated analytics could not be loaded. Retry the analytics request.'
       : 'Validated analytics are unavailable for this session.';
@@ -247,7 +247,7 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
 
         void loadInitialAnalytics(session, controller.signal);
 
-        const store = createIndexedDbPrivateStore(privateStoreCallbacks(read, sessionId));
+        const store = createIndexedDbPrivateStore(privateStoreCallbacks(read, sessionId, controller.signal));
         let localEvidence: SessionEvidenceRead;
         try {
           localEvidence = await store.readSessionEvidence(accountId, sessionId);
@@ -286,10 +286,10 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
   }, [headingRef, loading, record]);
 
   useLayoutEffect(() => {
-    if (!restoreMetricsFocus.current || !analytics) return;
+    if (!restoreMetricsFocus.current) return;
     restoreMetricsFocus.current = false;
     metricsRegion.current?.focus({ preventScroll: true });
-  }, [analytics]);
+  }, [analytics, analyticsFailure]);
 
   const items = evidence.items;
   const intervals = items.filter((item): item is ObservationInterval => item.kind === 'observationInterval')
@@ -332,7 +332,8 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
     const currentWidth = range.end - range.start;
     const nextWidth = Math.min(domain, Math.max(1, currentWidth * factor));
     const chosen = selectedCenter(selected);
-    const center = chosen === null ? range.start + currentWidth / 2 : chosen;
+    const center = chosen !== null && chosen >= range.start && chosen <= range.end
+      ? chosen : range.start + currentWidth / 2;
     updateRange(clampRange(center - nextWidth / 2, nextWidth, domain), 'Visible range');
   }
 
@@ -391,7 +392,7 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
     setRetryCount((count) => count + 1);
   }
 
-  async function loadAnalytics(session: SessionRecord, signal: AbortSignal) {
+  async function loadAnalytics(session: SessionRecord, signal: AbortSignal, retryButton?: HTMLButtonElement) {
     setAnalyticsLoading(true);
     try {
       const analyticsValue = await request(
@@ -404,26 +405,26 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
         || status.result.versions.policy !== session.versions.policy)) {
         throw new GateProblem('invalid_analytics', undefined, 422);
       }
+      restoreMetricsFocus.current = retryButton === document.activeElement;
       setAnalytics(status);
       setAnalyticsFailure(null);
     } catch (error) {
       if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
-      restoreMetricsFocus.current = false;
+      const failure = error instanceof GateProblem && !canRetryRead(error) ? 'unavailable' : 'retryable';
+      restoreMetricsFocus.current = failure === 'unavailable' && retryButton === document.activeElement;
       setAnalytics(null);
-      setAnalyticsFailure(
-        error instanceof GateProblem && !canRetryRead(error) ? 'unavailable' : 'retryable');
+      setAnalyticsFailure(failure);
     } finally {
       if (!signal.aborted) setAnalyticsLoading(false);
     }
   }
 
-  function retryAnalytics() {
+  function retryAnalytics(button: HTMLButtonElement) {
     if (!record || analyticsLoading) return;
     analyticsRetry.current?.abort();
     const controller = new AbortController();
     analyticsRetry.current = controller;
-    restoreMetricsFocus.current = true;
-    void loadAnalytics(record, controller.signal);
+    void loadAnalytics(record, controller.signal, button);
   }
 
   if (loading) return <p role="status">Loading session detail…</p>;
@@ -465,14 +466,15 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
     <p>{startedAt} — {endedAt}</p>
     <p>
       {record.finalizationKind === 'interrupted' ? 'Interrupted · ' : ''}
-      {sessionStateLabel(record)} · Catalog {record.versions.catalog} · Model {record.versions.model} · Policy {record.versions.policy}
+      {analyticsReady ? 'Ready' : sessionStateLabel(record)} · Catalog {record.versions.catalog} · Model {record.versions.model} · Policy {record.versions.policy}
     </p>
     {fullDuration !== null && Number.isFinite(fullDuration) && fullDuration >= 0
       && <p>Session duration: {durationExact(fullDuration)}</p>}
-    {!analyticsReady && <div className="profile-actions">
-      <p role="status">{analyticsMessage(analytics, analyticsFailure, analyticsLoading)}</p>
+    {(analyticsLoading || !analyticsReady) && <div className="profile-actions">
+      <p role="status">{analyticsLoading && analyticsReady ? 'Refreshing analytics. Showing the previous validated result.'
+        : analyticsMessage(analytics, analyticsFailure, analyticsLoading)}</p>
       {analyticsFailure === 'retryable' && <button className="entry-action entry-secondary" type="button"
-        onClick={retryAnalytics} disabled={analyticsLoading}>
+        onClick={(event) => retryAnalytics(event.currentTarget)} aria-disabled={analyticsLoading}>
         {analyticsLoading ? 'Retrying analytics…' : 'Retry analytics'}
       </button>}
     </div>}
@@ -602,18 +604,18 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
       {selectedIncident.detectionIds.map((id) => {
         const detection = detections.find((item) => item.itemId === id);
         if (!detection) return <p key={id}>Detection evidence unavailable for {id}.</p>;
+        const measurements = items.filter((item): item is Measurement =>
+          item.kind === 'measurement' && detection.measurementRefs.includes(item.itemId));
         return <div key={id}>
           <p>{behaviorLabels[detection.behavior] ?? detection.behavior}: {elapsedExact(detection.startMs)}—{elapsedExact(detection.endMs)}, duration {durationExact(detection.endMs - detection.startMs)}, confidence {detection.confidence}</p>
           <details>
             <summary>Supporting measurements · {behaviorLabels[detection.behavior] ?? detection.behavior}</summary>
-            {items.filter((item): item is Measurement =>
-              item.kind === 'measurement' && detection.measurementRefs.includes(item.itemId))
-              .map((measurement) => <p key={measurement.itemId}>
+            {measurements.map((measurement) => <p key={measurement.itemId}>
                 {measurement.seriesVersion}: {measurement.samples.map((sample) =>
                   `${elapsedExact(sample.atMs)} ${sample.code}=${sample.value} ${sample.unit}`).join('; ')}
               </p>)}
-            {!items.some((item) => item.kind === 'measurement' && detection.measurementRefs.includes(item.itemId))
-              && <p>No supporting measurement was recorded for this detection.</p>}
+            {detection.measurementRefs.length === 0 && <p>No supporting measurement was recorded for this detection.</p>}
+            {measurements.length < detection.measurementRefs.length && <p>Some recorded supporting measurements are unavailable.</p>}
           </details>
         </div>;
       })}
@@ -666,6 +668,8 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
       {visibleEvents.length ? <ol>{visibleEvents.map((event) => <li key={event.item.itemId}>
         <button type="button" aria-pressed={selected?.item.itemId === event.item.itemId}
           onClick={(click) => selectEvent(event, click.currentTarget)}>{eventLabel(event, items)}</button>
+        {selected?.item.itemId === event.item.itemId
+          && <button type="button" onClick={showSelectedDetails}>Read selected details</button>}
       </li>)}</ol> : <p>No incidents or warnings in the visible range.</p>}
     </section>
 

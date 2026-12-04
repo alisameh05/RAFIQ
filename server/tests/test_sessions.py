@@ -95,10 +95,10 @@ def test_owner_session_list_pages_newest_first_with_opaque_cursor(accounts, publ
     assert client.get(SESSIONS + "?limit=2&cursor=" + cursor, headers=headers_b).json()["items"] == []
 
 
-def test_equal_timestamp_paging_defaults_to_25_and_orders_by_session_id(accounts, published_conditions):
+def test_equal_microsecond_timestamp_paging_defaults_to_25_and_orders_by_session_id(accounts, published_conditions):
     client, session, _ = accounts
     headers, _ = admitted_driver(client, session)
-    started_at = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
+    started_at = datetime(2026, 11, 30, 10, microsecond=123456, tzinfo=timezone.utc)
     ids = []
     for _ in range(26):
         session_id = str(uuid4())

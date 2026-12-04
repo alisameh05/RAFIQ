@@ -287,7 +287,8 @@ def list_sessions(connection: Connection, owner: UUID, limit: int = 25,
     if len(rows) > limit:
         last = page[-1]
         next_cursor = urlsafe_b64encode(json.dumps({
-            "startedAt": timestamp(last["started_at"]), "sessionId": str(last["id"]),
+            # Keep the exact database boundary even though the display uses milliseconds.
+            "startedAt": last["started_at"].isoformat(), "sessionId": str(last["id"]),
         }, separators=(",", ":")).encode()).decode().rstrip("=")
     return [session_response(row) for row in page], next_cursor
 
