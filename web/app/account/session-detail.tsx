@@ -4,7 +4,7 @@ import Link from 'next/link';
 import {
   useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject,
 } from 'react';
-import { historyBackHref } from './session-history';
+import { historyBackHref, sessionStateLabel } from './session-history';
 import {
   canRetryRead, GateProblem, parseSession, sessionHref, type GateRequest, type SessionRecord,
 } from './session-contract';
@@ -202,7 +202,7 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
   const [record, setRecord] = useState<SessionRecord | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsStatus | null>(null);
   const [analyticsFailure, setAnalyticsFailure] = useState<AnalyticsFailure>(null);
-  const [analyticsRetrying, setAnalyticsRetrying] = useState(false);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [evidence, setEvidence] = useState<SessionEvidenceRead>(unavailableEvidence);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState(false);
@@ -212,7 +212,9 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
   const [selected, setSelected] = useState<TimelineEvent | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [retryCount, setRetryCount] = useState(0);
+  const timelineHeading = useRef<HTMLHeadingElement>(null);
   const panelHeading = useRef<HTMLHeadingElement>(null);
+  const selectedTrigger = useRef<HTMLButtonElement | null>(null);
   const plot = useRef<HTMLDivElement>(null);
   const metricsRegion = useRef<HTMLElement>(null);
   const analyticsRetry = useRef<AbortController | null>(null);
@@ -220,6 +222,8 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
   const [focusedMarker, setFocusedMarker] = useState<string | null>(null);
   const read = useEffectEvent<GateRequest>((path, signal, method, body) =>
     request(path, signal, method, body));
+  const loadInitialAnalytics = useEffectEvent((session: SessionRecord, signal: AbortSignal) =>
+    loadAnalytics(session, signal));
 
   useEffect(() => {
     if (!active) return;
@@ -236,29 +240,12 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
           setReviewReady(false);
           setAnalytics(null);
           setAnalyticsFailure(null);
+          setAnalyticsLoading(false);
           setEvidence(unavailableEvidence);
           return;
         }
 
-        let status: AnalyticsStatus | null = null;
-        try {
-          const analyticsValue = await read(
-            '/sessions/' + encodeURIComponent(sessionId) + '/analytics', controller.signal);
-          if (controller.signal.aborted) return;
-          status = parseAnalyticsStatus(analyticsValue);
-          if (status.result && status.result.sessionId !== sessionId) {
-            throw new GateProblem('invalid_analytics', undefined, 422);
-          }
-        } catch (error) {
-          if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
-            return;
-          }
-          setAnalyticsFailure(
-            error instanceof GateProblem && !canRetryRead(error) ? 'unavailable' : 'retryable');
-        }
-        if (controller.signal.aborted) return;
-        setAnalytics(status);
-        if (status) setAnalyticsFailure(null);
+        void loadInitialAnalytics(session, controller.signal);
 
         const store = createIndexedDbPrivateStore(privateStoreCallbacks(read, sessionId));
         let localEvidence: SessionEvidenceRead;
@@ -366,6 +353,7 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
     const width = range.end - range.start;
     const center = selectedCenter(selected) ?? 0;
     updateRange(clampRange(center - width / 2, width, domain), 'Selected event in view');
+    timelineHeading.current?.focus();
   }
 
   function moveMarker(event: KeyboardEvent<HTMLDivElement>) {
@@ -378,7 +366,8 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
     markers[(index + direction + markers.length) % markers.length]?.focus();
   }
 
-  function selectEvent(event: TimelineEvent) {
+  function selectEvent(event: TimelineEvent, trigger: HTMLButtonElement) {
+    selectedTrigger.current = trigger;
     setSelected(event);
     setAnnouncement(`${event.kind === 'incident' ? 'Incident' : 'Warning'} selected at ${elapsedExact(eventTime(event))}.`);
   }
@@ -387,37 +376,54 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
     panelHeading.current?.focus();
   }
 
+  function closeDetails() {
+    const trigger = selectedTrigger.current;
+    const marker = Array.from(plot.current?.querySelectorAll<HTMLButtonElement>('[data-timeline-marker]') ?? [])
+      .find((button) => button.dataset.timelineMarker === selected?.item.itemId);
+    selectedTrigger.current = null;
+    setSelected(null);
+    (trigger?.isConnected ? trigger : marker ?? timelineHeading.current)?.focus();
+  }
+
   function retry() {
     setFailure(false);
     setLoading(true);
     setRetryCount((count) => count + 1);
   }
 
-  async function retryAnalytics() {
-    if (!record || analyticsRetrying) return;
-    analyticsRetry.current?.abort();
-    const controller = new AbortController();
-    analyticsRetry.current = controller;
-    setAnalyticsRetrying(true);
-    restoreMetricsFocus.current = true;
+  async function loadAnalytics(session: SessionRecord, signal: AbortSignal) {
+    setAnalyticsLoading(true);
     try {
       const analyticsValue = await request(
-        '/sessions/' + encodeURIComponent(sessionId) + '/analytics', controller.signal);
-      if (controller.signal.aborted) return;
+        '/sessions/' + encodeURIComponent(session.sessionId) + '/analytics', signal);
+      if (signal.aborted) return;
       const status = parseAnalyticsStatus(analyticsValue);
-      if (status.result && status.result.sessionId !== sessionId) {
+      if (status.result && (status.result.sessionId !== session.sessionId
+        || status.result.versions.catalog !== session.versions.catalog
+        || status.result.versions.model !== session.versions.model
+        || status.result.versions.policy !== session.versions.policy)) {
         throw new GateProblem('invalid_analytics', undefined, 422);
       }
       setAnalytics(status);
       setAnalyticsFailure(null);
     } catch (error) {
-      if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
+      if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
       restoreMetricsFocus.current = false;
+      setAnalytics(null);
       setAnalyticsFailure(
         error instanceof GateProblem && !canRetryRead(error) ? 'unavailable' : 'retryable');
     } finally {
-      setAnalyticsRetrying(false);
+      if (!signal.aborted) setAnalyticsLoading(false);
     }
+  }
+
+  function retryAnalytics() {
+    if (!record || analyticsLoading) return;
+    analyticsRetry.current?.abort();
+    const controller = new AbortController();
+    analyticsRetry.current = controller;
+    restoreMetricsFocus.current = true;
+    void loadAnalytics(record, controller.signal);
   }
 
   if (loading) return <p role="status">Loading session detail…</p>;
@@ -459,15 +465,15 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
     <p>{startedAt} — {endedAt}</p>
     <p>
       {record.finalizationKind === 'interrupted' ? 'Interrupted · ' : ''}
-      Ready · Catalog {record.versions.catalog} · Model {record.versions.model} · Policy {record.versions.policy}
+      {sessionStateLabel(record)} · Catalog {record.versions.catalog} · Model {record.versions.model} · Policy {record.versions.policy}
     </p>
     {fullDuration !== null && Number.isFinite(fullDuration) && fullDuration >= 0
       && <p>Session duration: {durationExact(fullDuration)}</p>}
     {!analyticsReady && <div className="profile-actions">
-      <p role="status">{analyticsMessage(analytics, analyticsFailure, analyticsRetrying)}</p>
+      <p role="status">{analyticsMessage(analytics, analyticsFailure, analyticsLoading)}</p>
       {analyticsFailure === 'retryable' && <button className="entry-action entry-secondary" type="button"
-        onClick={retryAnalytics} disabled={analyticsRetrying}>
-        {analyticsRetrying ? 'Retrying analytics…' : 'Retry analytics'}
+        onClick={retryAnalytics} disabled={analyticsLoading}>
+        {analyticsLoading ? 'Retrying analytics…' : 'Retry analytics'}
       </button>}
     </div>}
 
@@ -480,16 +486,16 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
           {title === 'Time with detected behavior' && behaviorRatio && <small>{metricValue(behaviorRatio)}</small>}
           {metric.denominator !== null && <small>{metricDenominator(metric)}</small>}
         </> : <>
-          <strong>{analytics?.state === 'pending' ? 'Pending' : 'Unavailable'}</strong>
+          <strong>{analyticsLoading || analytics?.state === 'pending' ? 'Pending' : 'Unavailable'}</strong>
           <small>{analytics?.state === 'ready'
             ? 'This measure was not supplied by the validated result.'
-            : analyticsMessage(analytics, analyticsFailure, analyticsRetrying)}</small>
+            : analyticsMessage(analytics, analyticsFailure, analyticsLoading)}</small>
         </>}
       </article>)}
     </section>
 
     <section aria-labelledby="timeline-heading">
-      <h2 id="timeline-heading">Elapsed timeline</h2>
+      <h2 id="timeline-heading" ref={timelineHeading} tabIndex={-1}>Elapsed timeline</h2>
       <p><strong>Elapsed time since session start</strong></p>
       <div className="timeline-controls" aria-label="Timeline range controls">
         <button type="button" onClick={() => zoom(0.5)} disabled={!range || range.end - range.start <= 1}>Zoom in</button>
@@ -559,7 +565,7 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
                 className={`timeline-marker timeline-marker-${event.kind}`}
                 style={pointStyle(eventTime(event), range)}
                 onFocus={() => setFocusedMarker(event.item.itemId)}
-                onClick={() => selectEvent(event)}>{event.kind === 'incident' ? 'I' : 'W'}</button>)}
+                onClick={(click) => selectEvent(event, click.currentTarget)}>{event.kind === 'incident' ? 'I' : 'W'}</button>)}
             </div>
           </div>
         </div>
@@ -587,6 +593,7 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
           </table>
         </div>
       </details>}
+      {selected && <button type="button" onClick={showSelectedDetails}>Read selected details</button>}
     </section>
 
     {selectedIncident && <section aria-labelledby="evidence-heading" className="incident-evidence">
@@ -626,9 +633,8 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
       <p>Clip status was not provided with local incident evidence.</p>
       <p>Emergency delivery outcomes are not included in this session’s local review data.</p>
       <div className="profile-actions">
-        <button type="button" onClick={showSelectedDetails}>Read selected details</button>
         {selectedOutOfRange && <button type="button" onClick={returnToSelected}>Back to selected time</button>}
-        <button type="button" onClick={() => setSelected(null)}>Close details</button>
+        <button type="button" onClick={closeDetails}>Close details</button>
       </div>
     </section>}
 
@@ -650,9 +656,8 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
       <p>Clip status was not provided with local warning evidence.</p>
       <p>Emergency delivery outcomes are not included in this session’s local review data.</p>
       <div className="profile-actions">
-        <button type="button" onClick={showSelectedDetails}>Read selected details</button>
         {selectedOutOfRange && <button type="button" onClick={returnToSelected}>Back to selected time</button>}
-        <button type="button" onClick={() => setSelected(null)}>Close details</button>
+        <button type="button" onClick={closeDetails}>Close details</button>
       </div>
     </section>}
 
@@ -660,7 +665,7 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
       <h2 id="event-list-heading">Visible range events</h2>
       {visibleEvents.length ? <ol>{visibleEvents.map((event) => <li key={event.item.itemId}>
         <button type="button" aria-pressed={selected?.item.itemId === event.item.itemId}
-          onClick={() => selectEvent(event)}>{eventLabel(event, items)}</button>
+          onClick={(click) => selectEvent(event, click.currentTarget)}>{eventLabel(event, items)}</button>
       </li>)}</ol> : <p>No incidents or warnings in the visible range.</p>}
     </section>
 
