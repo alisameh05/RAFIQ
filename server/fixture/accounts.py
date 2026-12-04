@@ -623,6 +623,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         with account_access(engine, identity, settings,
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
+            require_fixture_monitoring()
             clip, created = register_clip(connection, row["id"], reference, registration)
         return JSONResponse(clip, status_code=201 if created else 200)
 
@@ -634,10 +635,17 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             reference = UUID(clip_id)
         except ValueError:
             raise AccountProblem(404, "resource_unavailable", "Clip unavailable") from None
+        outcome = None
         with account_access(engine, identity, settings,
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            return get_clip(connection, row["id"], reference)
+            try:
+                return get_clip(connection, row["id"], reference)
+            except ClipProblem as error:
+                if not error.committed_outcome:
+                    raise
+                outcome = error
+        raise outcome
 
     @app.delete("/api/v1/clips/{clip_id}", operation_id="deleteClip", status_code=204)
     def remove_clip(clip_id: str, request: Request,
@@ -661,16 +669,24 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             reference = UUID(clip_id)
         except ValueError:
             raise AccountProblem(404, "resource_unavailable", "Clip unavailable") from None
+        require_fixture_monitoring()
         data = bytearray()
         async for chunk in request.stream():
             data.extend(chunk)
             if len(data) > MAX_CLIP_BYTES:
                 raise ClipProblem(413, "clip_too_large", "The clip exceeds 20 MB")
+        outcome = None
         with account_access(engine, identity, settings,
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            return upload_clip(connection, row["id"], reference,
-                               request.headers.get("content-type", ""), bytes(data))
+            try:
+                return upload_clip(connection, row["id"], reference,
+                                   request.headers.get("content-type", ""), bytes(data))
+            except ClipProblem as error:
+                if not error.committed_outcome:
+                    raise
+                outcome = error
+        raise outcome
 
     @app.get("/api/v1/sessions/{session_id}/sync", operation_id="getSessionSyncState")
     def get_session_sync(session_id: str, request: Request,

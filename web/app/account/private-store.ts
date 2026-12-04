@@ -327,14 +327,14 @@ function createStore(callbacks: StoreCallbacks, adapter: StoreAdapter) {
     return key ? { ...registration, key } : null;
   }
 
-  async function restoreKey(ownerId: string, registration: KeyRegistration): Promise<KeyHandle> {
-    const existing = cached(ownerId, registration);
+  async function restoreKey(ownerId: string, registration: KeyRegistration, useCache = true): Promise<KeyHandle> {
+    const existing = useCache ? cached(ownerId, registration) : null;
     if (existing) return existing;
     const response = await callbacks.unwrapKey(registration);
     if (!response || typeof response.dataKey !== 'string') throw new Error('The private key could not be unlocked');
     const key = await crypto.subtle.importKey('raw', fromBase64Url(response.dataKey),
       'AES-GCM', false, ['encrypt', 'decrypt']);
-    memoryKeys.set(memoryKey(ownerId, registration.keyId), key);
+    if (useCache) memoryKeys.set(memoryKey(ownerId, registration.keyId), key);
     return { ...registration, key };
   }
 
@@ -585,10 +585,9 @@ export async function clearPrivateStores() {
 }
 
 /** Wire the browser store to the authorized gate request without exposing keys to React state. */
-export function privateStoreCallbacks(request: GateRequest, sessionId: string): StoreCallbacks {
+export function privateStoreCallbacks(request: GateRequest, sessionId: string, signal?: AbortSignal): StoreCallbacks {
   const call = (path: string, method?: string, body?: object) => {
-    const controller = new AbortController();
-    return request(path, controller.signal, method, body);
+    return request(path, signal ?? new AbortController().signal, method, body);
   };
   return {
     async registerKey(registration) {

@@ -1,8 +1,10 @@
 'use client';
 
-import { fitsLocalQuota } from './incident-clips';
+import { fitsLocalQuota, type ClipDescriptor } from './incident-clips';
+import type { KeyHandle, KeyRegistration } from './private-store';
+import { pendingRecordingWithdrawal } from './recording-consent';
 
-export type ClipQueueState = 'queued' | 'uploading' | 'published' | 'unavailable' | 'truncated' | 'retryable';
+export type ClipQueueState = 'queued' | 'uploading' | 'published' | 'unavailable' | 'truncated' | 'retryable' | 'checkingExpiry';
 export type QueuedClip = {
   clipId: string;
   ownerId: string;
@@ -10,6 +12,8 @@ export type QueuedClip = {
   incidentId: string;
   consentRevision: string;
   deviceId: string;
+  keyRegistration?: KeyRegistration;
+  behaviors?: string[];
   capturedAt: string;
   durationMs: number;
   byteLength: number;
@@ -18,10 +22,13 @@ export type QueuedClip = {
   iv: string;
   state: ClipQueueState;
   unavailableReason: string | null;
+  retryAt?: number;
 };
 
 const encoder = new TextEncoder();
 const DB = 'rafiq-clip-store';
+const queuedLifetimeMs = 24 * 60 * 60 * 1000;
+const publishedLifetimeMs = 7 * queuedLifetimeMs;
 
 function base64Url(bytes: Uint8Array | ArrayBuffer) {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -56,83 +63,126 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-export async function clearClipStore(ownerId?: string) {
-  if (typeof indexedDB === 'undefined') return;
+function transactionDone(transaction: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error ?? new Error('Clip storage transaction failed'));
+  });
+}
+
+export function clipNeedsTransfer(clip: QueuedClip) {
+  return (clip.state !== 'published' && clip.state !== 'unavailable' && Boolean(clip.ciphertext))
+    || clip.state === 'checkingExpiry';
+}
+
+function terminalClip(clip: QueuedClip, state: 'published' | 'unavailable', reason: string | null) {
+  return { ...clip, state, unavailableReason: reason, ciphertext: '', iv: '', keyRegistration: undefined };
+}
+
+function expireClips(clips: QueuedClip[], store: IDBObjectStore): QueuedClip[] {
+  const now = Date.now();
+  return clips.map((clip) => {
+    const age = now - Date.parse(clip.capturedAt);
+    if (clip.state === 'published' && age >= publishedLifetimeMs) {
+      const expired = terminalClip(clip, 'unavailable', 'expired');
+      store.put(expired);
+      return expired;
+    }
+    if (clip.ciphertext && clipNeedsTransfer(clip) && age >= queuedLifetimeMs) {
+      const checking: QueuedClip = { ...terminalClip(clip, 'unavailable', 'expired'), state: 'checkingExpiry' };
+      store.put(checking);
+      return checking;
+    }
+    return clip;
+  });
+}
+
+export async function discardUnsentClips(ownerId: string) {
   const database = await openDatabase();
   try {
     const transaction = database.transaction('clips', 'readwrite');
+    const committed = transactionDone(transaction);
     const store = transaction.objectStore('clips');
-    if (!ownerId) {
-      await requestDone(store.clear());
-    } else {
-      await new Promise<void>((resolve, reject) => {
-        const cursor = store.index('ownerId').openCursor(IDBKeyRange.only(ownerId));
-        cursor.onsuccess = () => {
-          const value = cursor.result;
-          if (!value) return resolve();
-          value.delete();
-          value.continue();
-        };
-        cursor.onerror = () => reject(cursor.error ?? new Error('Clip storage clear failed'));
-      });
-    }
+    const clips = await requestDone(store.index('ownerId').getAll(ownerId)) as QueuedClip[];
+    for (const clip of clips.filter(clipNeedsTransfer)) store.put(terminalClip(clip, 'unavailable', 'withdrawn'));
+    await committed;
   } finally {
     database.close();
   }
 }
 
-export async function enqueueEncryptedClip(key: CryptoKey, ownerId: string, deviceId: string,
-  sessionId: string, incidentId: string, consentRevision: string, blob: Blob,
-  descriptor: { clipId: string; capturedAt: string; durationMs: number; byteLength: number; truncated: boolean }) {
-  if (blob.type !== 'video/webm') throw new Error('Only video-only WebM footage can be queued');
-  const bytes = new Uint8Array(await blob.arrayBuffer());
+export async function enqueueEncryptedClip(handle: KeyHandle, ownerId: string, sessionId: string,
+  descriptor: ClipDescriptor, behaviors: string[], blob: Blob, signal: AbortSignal) {
+  const { key, ...keyRegistration } = handle;
+  const { deviceId } = keyRegistration;
+  const { clipId } = descriptor;
+  const validMedia = blob.type === 'video/webm' && blob.size > 0 && blob.size === descriptor.byteLength;
+  const aad = encoder.encode(JSON.stringify({ ownerId, deviceId, sessionId, clipId }));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const aad = encoder.encode(JSON.stringify({ ownerId, deviceId, sessionId, clipId: descriptor.clipId }));
-  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, bytes);
+  const ciphertext = validMedia
+    ? await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, await blob.arrayBuffer())
+    : null;
+  signal.throwIfAborted();
   const database = await openDatabase();
-  let existing: QueuedClip[] = [];
   try {
-    const value = await requestDone(database.transaction('clips', 'readonly').objectStore('clips')
-      .index('ownerId').getAll(ownerId)) as QueuedClip[];
-    existing = value.filter((clip) => clip.ownerId === ownerId);
+    const transaction = database.transaction('clips', 'readwrite');
+    const committed = transactionDone(transaction);
+    const store = transaction.objectStore('clips');
+    const entries = await requestDone(store.index('ownerId').getAll(ownerId)) as QueuedClip[];
+    const existing = expireClips(entries, store);
+    const prior = existing.find((clip) => clip.sessionId === sessionId && clip.incidentId === descriptor.incidentId);
+    if (prior || signal.aborted || pendingRecordingWithdrawal(ownerId)) {
+      await committed;
+      return;
+    }
+    const queued = existing.filter((clip) => clipNeedsTransfer(clip) && clip.ciphertext);
+    const queuedBytes = queued.reduce((total, clip) => total + clip.byteLength, 0);
+    const clip: QueuedClip = {
+      ...descriptor, ownerId, sessionId, deviceId, keyRegistration, behaviors,
+      ciphertext: '', iv: '', state: 'queued', unavailableReason: null,
+    };
+    if (!ciphertext) store.add(terminalClip(clip, 'unavailable', 'unsupported'));
+    else if (!fitsLocalQuota(queued.length, queuedBytes, descriptor.byteLength)) {
+      store.add(terminalClip(clip, 'unavailable', 'storageLimit'));
+    } else {
+      store.add({ ...clip, ciphertext: base64Url(ciphertext), iv: base64Url(iv) });
+    }
+    await committed;
   } finally {
     database.close();
   }
-  const queued = existing.filter((clip) => clip.state !== 'unavailable' && clip.state !== 'published');
-  const queuedBytes = queued.reduce((total, clip) => total + clip.byteLength, 0);
-  if (!fitsLocalQuota(queued.length, queuedBytes, descriptor.byteLength)) {
-    throw new Error('The local 20-clip or 100 MB quota is unavailable');
-  }
-  const clip: QueuedClip = {
-    clipId: descriptor.clipId, ownerId, sessionId, incidentId, consentRevision, deviceId,
-    capturedAt: descriptor.capturedAt, durationMs: descriptor.durationMs, byteLength: descriptor.byteLength,
-    truncated: descriptor.truncated, ciphertext: base64Url(ciphertext), iv: base64Url(iv),
-    state: descriptor.truncated ? 'truncated' : 'queued', unavailableReason: null,
-  };
-  const writeDatabase = await openDatabase();
-  try {
-    await requestDone(writeDatabase.transaction('clips', 'readwrite').objectStore('clips').put(clip));
-  } finally {
-    writeDatabase.close();
-  }
-  return clip;
 }
 
 export async function queuedClips(ownerId: string, sessionId: string): Promise<QueuedClip[]> {
   const database = await openDatabase();
   try {
-    const value = await requestDone(database.transaction('clips', 'readonly').objectStore('clips')
-      .index('ownerSession').getAll([ownerId, sessionId])) as QueuedClip[];
-    return value.filter((clip) => clip.ownerId === ownerId && clip.sessionId === sessionId);
+    const transaction = database.transaction('clips', 'readwrite');
+    const committed = transactionDone(transaction);
+    const store = transaction.objectStore('clips');
+    const rows = await requestDone(store.index('ownerSession').getAll([ownerId, sessionId])) as QueuedClip[];
+    const clips = expireClips(rows, store);
+    await committed;
+    return clips;
   } finally {
     database.close();
   }
 }
 
-export async function updateQueuedClip(clip: QueuedClip) {
+export async function updateClipTransfer(clipId: string, state: 'published' | 'unavailable' | 'retryable',
+  reason: string | null, retryAt?: number) {
   const database = await openDatabase();
   try {
-    await requestDone(database.transaction('clips', 'readwrite').objectStore('clips').put(clip));
+    const transaction = database.transaction('clips', 'readwrite');
+    const committed = transactionDone(transaction);
+    const store = transaction.objectStore('clips');
+    const current = await requestDone(store.get(clipId)) as QueuedClip | undefined;
+    if (current && clipNeedsTransfer(current)) {
+      store.put(state === 'retryable'
+        ? { ...current, state: current.state === 'checkingExpiry' ? 'checkingExpiry' : state,
+          unavailableReason: reason, retryAt }
+        : terminalClip(current, state, reason));
+    }
+    await committed;
   } finally {
     database.close();
   }

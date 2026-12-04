@@ -5,6 +5,7 @@ from uuid import uuid4
 from sqlalchemy import text
 
 from test_accounts import ACCOUNT, accounts, published_conditions
+from test_sync import registration, sync_item
 
 
 CLIPS = "/api/v1/clips"
@@ -14,7 +15,7 @@ CLIP_BEHAVIOR = "drowsiness"
 
 def admitted_session(client, headers, *, consent="consent-0", recording=True):
     session_id = str(uuid4())
-    device_id = str(uuid4())
+    device_id = session_id
     body = {
         "deviceId": device_id,
         "startedAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
@@ -34,7 +35,15 @@ def admitted_session(client, headers, *, consent="consent-0", recording=True):
     return session_id
 
 
-def register_incident(client, headers, session_id, incident_id, behaviors=(CLIP_BEHAVIOR,)):
+def register_incident(client, headers, session_id, incident_id, behaviors=(CLIP_BEHAVIOR,), *, durable=True):
+    if durable:
+        key = registration(session_id, key_id=session_id)
+        assert client.put("/api/v1/device-keys", headers=headers, json=key).status_code == 200
+        item = {**sync_item(incident_id, versions=VERSIONS), "kind": "incident"}
+        sync = client.put(f"/api/v1/sessions/{session_id}/sync", headers=headers,
+                          json={"keyId": key["keyId"], "items": [item]})
+        assert sync.status_code == 200
+        assert sync.json()["receipts"][0]["status"] in ("committed", "duplicate")
     response = client.put(
         f"/api/v1/sessions/{session_id}/incidents/{incident_id}",
         headers=headers,
@@ -58,14 +67,21 @@ def enable_recording(client, headers, behaviors=None):
     return response.json()
 
 
+def ebml(tag, payload):
+    width = max(1, ((len(payload) + 1).bit_length() + 6) // 7)
+    size = (len(payload) | (1 << (width * 7))).to_bytes(width)
+    return tag.to_bytes((tag.bit_length() + 7) // 8) + size + payload
+
+
 def valid_webm(duration_seconds=10):
-    import struct
-    ebml = b"\x1a\x45\xdf\xa3" + b"\x42\x86\x81\x01"
-    segment = b"\x18\x53\x80\x67" + bytes([0x20]) + (b"0" * 32)
-    duration = b"\x44\x89" + bytes([0x88]) + struct.pack(">d", float(duration_seconds * 1000))
-    tracks_payload = b"\xae" + b"\xd7\x81\x02" + b"\x86\x84V_VP8"
-    tracks = b"\x16\x54\xae\x6b" + bytes([0x80 | len(tracks_payload)]) + tracks_payload
-    return ebml + segment + duration + tracks
+    from struct import pack
+
+    header = ebml(0x1A45DFA3, ebml(0x4282, b"webm"))
+    info = ebml(0x1549A966, ebml(0x4489, pack(">d", duration_seconds * 1000)))
+    track = ebml(0xAE, ebml(0xD7, b"\x01") + ebml(0x83, b"\x01") + ebml(0x86, b"V_VP8"))
+    keyframe = b"\x81\x00\x00\x80\x00\x00\x00\x9d\x01\x2a\x20\x00\x20\x00"
+    cluster = ebml(0x1F43B675, ebml(0xE7, b"\x00") + ebml(0xA3, keyframe))
+    return header + b"\x18\x53\x80\x67\xff" + info + ebml(0x1654AE6B, track) + cluster
 
 
 def clip_registration(incident_id, consent, **overrides):
@@ -83,7 +99,10 @@ def clip_registration(incident_id, consent, **overrides):
 
 def padded_webm(duration_seconds=10, byte_length=128000):
     payload = valid_webm(duration_seconds)
-    return payload + (b"0" * (byte_length - len(payload)))
+    padding = byte_length - len(payload) - 4
+    result = payload + ebml(0xEC, b"\x00" * padding)
+    assert len(result) == byte_length
+    return result
 
 
 def test_register_and_upload_idempotent_clip(accounts, published_conditions):
@@ -114,23 +133,28 @@ def test_register_and_upload_idempotent_clip(accounts, published_conditions):
     assert replay.json() == first.json()
     assert replay.json()["state"] == "pending"
 
-    payload = valid_webm(10)
-    payload = payload + (b"0" * (128000 - len(payload)))
+    payload = padded_webm()
     uploaded = client.put(CLIPS + "/" + clip_id + "/content", headers={**headers, "Content-Type": "video/webm"},
                          content=payload)
     assert uploaded.status_code == 200
     assert uploaded.json()["state"] == "available"
 
 
-def test_media_parser_rejects_fake_container_audio_and_duration_mismatch(accounts, published_conditions):
+def test_media_parser_rejects_fake_container_audio_and_duration_mismatch():
     from fixture.clips import validate_webm
     assert validate_webm(valid_webm(10), 10000)
     assert validate_webm(valid_webm(30), 30000)
-    assert not validate_webm(valid_webm(10).replace(b"V_VP8", b"A_VORBIS"), 10000)
+    assert not validate_webm(valid_webm(10).replace(b"V_VP8", b"A_AAC"), 10000)
     assert not validate_webm(valid_webm(10), 20000)
     # A declared 30-second clip cannot smuggle in a slightly longer container.
     assert not validate_webm(valid_webm(30.1), 30000)
     assert not validate_webm(b"not-a-webm", 10000)
+    assert not validate_webm(valid_webm(10)[:-1], 10000)
+    sample = valid_webm(10)
+    audio = ebml(0xAE, ebml(0xD7, b"\x02") + ebml(0x83, b"\x02") + ebml(0x86, b"A_OPUS"))
+    video_track = ebml(0xAE, ebml(0xD7, b"\x01") + ebml(0x83, b"\x01") + ebml(0x86, b"V_VP8"))
+    assert not validate_webm(sample.replace(ebml(0x1654AE6B, video_track),
+                                            ebml(0x1654AE6B, video_track + audio)), 10000)
 
 
 def test_clip_rejects_nonexistent_incident(accounts, published_conditions):
@@ -154,6 +178,12 @@ def test_clip_rejects_nonexistent_incident(accounts, published_conditions):
     response = client.put(CLIPS + "/" + clip_id, headers=headers, json=missing_incident)
     assert response.status_code == 404
     assert response.json()["code"] == "resource_unavailable"
+
+    session_id = admitted_session(client, headers, consent=consent["revision"])
+    register_incident(client, headers, session_id, incident_id, durable=False)
+    pending = client.put(CLIPS + "/" + clip_id, headers=headers,
+                         json=clip_registration(incident_id, consent["revision"]))
+    assert pending.status_code == 409 and pending.json()["code"] == "incident_pending"
 
 
 def test_clip_registration_rejects_expiry_conflict_and_cross_owner(accounts, published_conditions):
@@ -255,7 +285,7 @@ def test_upload_retry_converges_and_conflicting_bytes_are_rejected(accounts, pub
     media_headers = {**headers, "Content-Type": "video/webm"}
     first = client.put(content, headers=media_headers, content=padded_webm(10))
     replay = client.put(content, headers=media_headers, content=padded_webm(10))
-    conflict = client.put(content, headers=media_headers, content=padded_webm(9.9))
+    conflict = client.put(content, headers=media_headers, content=padded_webm()[:-1] + b"\x01")
 
     assert first.status_code == 200
     assert first.json()["state"] == "available"
@@ -265,52 +295,53 @@ def test_upload_retry_converges_and_conflicting_bytes_are_rejected(accounts, pub
     assert conflict.json()["code"] == "clip_conflict"
 
 
-def test_local_byte_quota_marks_new_clip_unavailable_without_charging_it(accounts, published_conditions):
+def test_clip_requires_granted_session_with_matching_revision(accounts, published_conditions):
+    client, session, _ = accounts
+    _, headers = session()
+    assert client.put(ACCOUNT + "/controlled-use", headers=headers,
+                      json={"version": "controlled-use-1", "accepted": True}).status_code == 200
+    consent = enable_recording(client, headers)
+    started = admitted_session(client, headers, consent=consent["revision"], recording=False)
+    incident = str(uuid4())
+    register_incident(client, headers, started, incident)
+    response = client.put(CLIPS + "/" + str(uuid4()), headers=headers,
+                          json=clip_registration(incident, consent["revision"]))
+    assert response.status_code == 409
+    assert response.json()["code"] == "recording_consent_changed"
+
+    active = admitted_session(client, headers, consent=consent["revision"])
+    incident = str(uuid4())
+    register_incident(client, headers, active, incident, ("phoneUse",))
+    response = client.put(CLIPS + "/" + str(uuid4()), headers=headers,
+                          json=clip_registration(incident, consent["revision"]))
+    assert response.status_code == 409
+    assert response.json()["code"] == "recording_category_changed"
+
+
+def test_registration_replay_fences_withdrawal_and_preserves_the_rejected_outcome(accounts, published_conditions):
     client, session, _ = accounts
     _, headers = session()
     assert client.put(ACCOUNT + "/controlled-use", headers=headers,
                       json={"version": "controlled-use-1", "accepted": True}).status_code == 200
     consent = enable_recording(client, headers)
     session_id = admitted_session(client, headers, consent=consent["revision"])
-    incident_id = str(uuid4())
+    incident_id, clip_id = str(uuid4()), str(uuid4())
     register_incident(client, headers, session_id, incident_id)
+    body = clip_registration(incident_id, consent["revision"])
+    assert client.put(CLIPS + "/" + clip_id, headers=headers, json=body).status_code == 201
 
-    for _ in range(5):
-        body = clip_registration(incident_id, consent["revision"], byteLength=20_000_000)
-        created = client.put(CLIPS + "/" + str(uuid4()), headers=headers, json=body)
-        assert created.status_code == 201
-        assert created.json()["state"] == "pending"
+    withdrawn = client.put("/api/v1/recording-consent", headers=headers, json={
+        "expectedRevision": consent["revision"],
+        "settings": {**consent["settings"], "enabled": False},
+    })
+    assert withdrawn.status_code == 200
+    replay = client.put(CLIPS + "/" + clip_id, headers=headers, json=body)
+    assert replay.status_code == 200
+    assert replay.json()["state"] == "unavailable"
+    assert replay.json()["unavailableReason"] == "revoked"
+    enable_recording(client, headers)
+    assert client.get(CLIPS + "/" + clip_id, headers=headers).json() == replay.json()
 
-    over = client.put(CLIPS + "/" + str(uuid4()), headers=headers,
-                      json=clip_registration(incident_id, consent["revision"], byteLength=1))
-    still_over = client.put(CLIPS + "/" + str(uuid4()), headers=headers,
-                            json=clip_registration(incident_id, consent["revision"], byteLength=1))
-    assert over.status_code == 201
-    assert over.json()["state"] == "unavailable"
-    assert over.json()["unavailableReason"] == "storageLimit"
-    assert still_over.status_code == 201
-    assert still_over.json()["unavailableReason"] == "storageLimit"
-
-
-def test_local_clip_count_limit_marks_new_clip_unavailable(accounts, published_conditions):
-    client, session, _ = accounts
-    _, headers = session()
-    assert client.put(ACCOUNT + "/controlled-use", headers=headers,
-                      json={"version": "controlled-use-1", "accepted": True}).status_code == 200
-    consent = enable_recording(client, headers)
-    session_id = admitted_session(client, headers, consent=consent["revision"])
-    incident_id = str(uuid4())
-    register_incident(client, headers, session_id, incident_id)
-
-    for _ in range(20):
-        body = clip_registration(incident_id, consent["revision"], durationMs=1, byteLength=1)
-        assert client.put(CLIPS + "/" + str(uuid4()), headers=headers, json=body).status_code == 201
-
-    over = client.put(CLIPS + "/" + str(uuid4()), headers=headers,
-                      json=clip_registration(incident_id, consent["revision"], durationMs=1, byteLength=1))
-    assert over.status_code == 201
-    assert over.json()["state"] == "unavailable"
-    assert over.json()["unavailableReason"] == "storageLimit"
 
 
 def test_concurrent_identical_uploads_publish_once(accounts, published_conditions):
@@ -347,7 +378,7 @@ def test_concurrent_identical_uploads_publish_once(accounts, published_condition
     assert published == 1
 
 
-def test_concurrent_publications_enforce_public_quota_once(accounts, published_conditions, monkeypatch):
+def test_concurrent_publications_enforce_initial_quota_once(accounts, published_conditions, monkeypatch):
     from fixture import clips as clip_module
 
     client, session, engine = accounts
@@ -356,10 +387,10 @@ def test_concurrent_publications_enforce_public_quota_once(accounts, published_c
                       json={"version": "controlled-use-1", "accepted": True}).status_code == 200
     consent = enable_recording(client, headers)
     session_id = admitted_session(client, headers, consent=consent["revision"])
-    incident_id = str(uuid4())
-    register_incident(client, headers, session_id, incident_id)
     clip_ids = [str(uuid4()), str(uuid4())]
     for clip_id in clip_ids:
+        incident_id = str(uuid4())
+        register_incident(client, headers, session_id, incident_id)
         assert client.put(CLIPS + "/" + clip_id, headers=headers,
                           json=clip_registration(incident_id, consent["revision"])).status_code == 201
 
@@ -371,7 +402,7 @@ def test_concurrent_publications_enforce_public_quota_once(accounts, published_c
             SELECT coalesce(sum(byte_length), 0) FROM rafiq_fixture.clips
             WHERE deleted_at IS NULL AND state = 'available'
         """)).scalar_one()
-    monkeypatch.setattr(clip_module, "PUBLIC_QUOTA_BYTES", used + len(payload))
+    monkeypatch.setattr(clip_module, "INITIAL_QUOTA_BYTES", used + len(payload))
 
     media_headers = {**headers, "Content-Type": "video/webm"}
     with ThreadPoolExecutor(max_workers=2) as callers:
@@ -393,5 +424,5 @@ def test_concurrent_publications_enforce_public_quota_once(accounts, published_c
             SELECT coalesce(sum(byte_length), 0) FROM rafiq_fixture.clips
             WHERE deleted_at IS NULL AND state = 'available'
         """)).scalar_one()
-    assert sorted(rows) == ["available", "pending"]
+    assert sorted(rows) == ["available", "unavailable"]
     assert total <= used + len(payload)

@@ -224,7 +224,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown) {
     if (hasPendingSignOut(sessionId)) throw new GateProblem('authentication_required');
     if (!apiOrigin) throw new Error();
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(body instanceof Blob ? 65_000 : 10_000)]);
     deadline.throwIfAborted();
     const session = clerk.session;
     if (session?.id !== sessionId) throw new GateProblem('authentication_required');
@@ -276,7 +276,11 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         && error.status === 404 && error.code === 'resource_unavailable';
       const missingLocalKey = path === '/device-keys/unwrap' && error instanceof GateProblem
         && error.status === 404 && error.code === 'resource_unavailable';
-      if (!scopedSignal.aborted && !unavailablePage && !missingLocalKey) showAccessProblem(error);
+      const optionalClipUnavailable = path.startsWith('/clips/') && error instanceof GateProblem
+        && ['resource_unavailable', 'capture_expired'].includes(error.code);
+      if (!scopedSignal.aborted && !unavailablePage && !missingLocalKey && !optionalClipUnavailable) {
+        showAccessProblem(error);
+      }
       throw error;
     }
   };
@@ -752,7 +756,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   if (destination === 'summary' && (view === 'summary' || view === 'checking' || view === 'unavailable')) {
     const id = sessionIdFromLocation();
     return <div ref={panel} className="driver-private">
-      {view === 'summary' && id ? <SessionSummary sessionId={id} accountId={currentAccount.current ?? ''}
+      {view === 'summary' && id ? <SessionSummary sessionId={id} accountId={currentAccount.current ?? ''} boundDeviceId={contextDeviceId}
         request={requestSessionView} active={sessionReadsActive} fixture={monitoringFixture} headingRef={heading} />
         : <>
           <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>

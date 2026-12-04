@@ -11,7 +11,10 @@ import { InterruptedRecovery } from './session-recovery';
 import {
   canRetryRead, GateProblem, parseSession, parseSyncState, type GateRequest, type SessionRecord, type SyncState,
 } from './session-contract';
-import { queuedClips, type QueuedClip } from './clip-private-store';
+import { clipNeedsTransfer, discardUnsentClips, queuedClips, type QueuedClip } from './clip-private-store';
+import { syncQueuedClips } from './clip-sync';
+import { createIndexedDbPrivateStore, privateStoreCallbacks } from './private-store';
+import { pendingRecordingWithdrawal, subscribeToRecordingWithdrawal } from './recording-consent';
 
 function displayTime(value: string | null) {
   if (!value) return 'Not recorded';
@@ -27,9 +30,9 @@ function clipUploadSummary(clips: QueuedClip[], clipChoice: string | null) {
   }
   const counts = {
     published: clips.filter((clip) => clip.state === 'published').length,
-    queued: clips.filter((clip) => clip.state === 'queued' || clip.state === 'uploading' || clip.state === 'retryable').length,
+    queued: clips.filter(clipNeedsTransfer).length,
     unavailable: clips.filter((clip) => clip.state === 'unavailable').length,
-    truncated: clips.filter((clip) => clip.state === 'truncated').length,
+    truncated: clips.filter((clip) => clip.truncated && clip.state !== 'unavailable').length,
   };
   const parts: string[] = [];
   if (counts.published) parts.push(`${counts.published} available`);
@@ -72,9 +75,10 @@ const initialDelay = 2_000;
 const maximumDelay = 15_000;
 const timerLimit = 2_147_483_647;
 
-export function SessionSummary({ sessionId, accountId, request, active, fixture, headingRef }: {
+export function SessionSummary({ sessionId, accountId, boundDeviceId, request, active, fixture, headingRef }: {
   sessionId: string;
   accountId: string;
+  boundDeviceId?: string;
   request: GateRequest;
   active: boolean;
   fixture: boolean;
@@ -95,26 +99,62 @@ export function SessionSummary({ sessionId, accountId, request, active, fixture,
   const analyticsHeading = useRef<HTMLHeadingElement>(null);
   const read = useEffectEvent((path: string, signal: AbortSignal) => request(path, signal));
 
+  const transfer = useEffectEvent(request);
+  const ended = data.record?.state === 'ended';
+
   useEffect(() => {
     if (!active) return;
     let current = true;
-    const refresh = () => {
-      void queuedClips(accountId, sessionId).then((value) => {
-        if (current) {
-          setClips(value);
-          setClipReadFailed(false);
-        }
-      }, () => {
-        if (current) setClipReadFailed(true);
-      });
+    let inFlight = false;
+    const controller = new AbortController();
+    const store = createIndexedDbPrivateStore(privateStoreCallbacks(transfer, sessionId, controller.signal));
+    const readClips = async () => {
+      const clips = await queuedClips(accountId, sessionId);
+      if (current) {
+        setClips(clips);
+        setClipReadFailed(false);
+      }
+      return clips;
     };
-    refresh();
-    const timer = window.setInterval(refresh, 2_000);
+    const refresh = async () => {
+      if (inFlight || !current) return;
+      inFlight = true;
+      try {
+        const clips = await readClips();
+        if (ended && fixture && boundDeviceId && clips.some(clipNeedsTransfer)) {
+          await syncQueuedClips({
+            accountId, sessionId, deviceId: boundDeviceId, request: transfer, signal: controller.signal,
+            unlock: (registration) => registration ? store.restoreKey(accountId, registration, false)
+              : store.ensureKey(accountId, boundDeviceId),
+          });
+          if (current) await readClips();
+        }
+      } catch {
+        if (current && !controller.signal.aborted) setClipReadFailed(true);
+      } finally {
+        inFlight = false;
+      }
+    };
+    const unsubscribe = subscribeToRecordingWithdrawal(accountId, () => {
+      if (!pendingRecordingWithdrawal(accountId)) return;
+      controller.abort();
+      void discardUnsentClips(accountId).then(readClips).catch(() => undefined);
+    });
+    if (pendingRecordingWithdrawal(accountId)) {
+      void discardUnsentClips(accountId).catch(() => undefined);
+    }
+    const wake = () => { void refresh(); };
+    wake();
+    const timer = window.setInterval(wake, 2_000);
+    window.addEventListener('online', wake);
     return () => {
       current = false;
+      controller.abort();
+      unsubscribe();
       window.clearInterval(timer);
+      window.removeEventListener('online', wake);
     };
-  }, [accountId, active, sessionId]);
+  }, [accountId, active, boundDeviceId, ended, fixture, sessionId]);
 
   useEffect(() => {
     if (!active) return;
@@ -282,8 +322,9 @@ export function SessionSummary({ sessionId, accountId, request, active, fixture,
     {checking === scope ? 'Checking…' : 'Check again'}
   </button>;
 
-  const elapsed = record?.endedAt && record.startedAt
-    ? Math.max(0, Date.parse(record.endedAt) - Date.parse(record.startedAt)) : null;
+  const elapsed = record?.finalizationKind === 'interrupted' ? record.lastDurableObservationMs
+    : record?.endedAt && record.startedAt
+      ? Math.max(0, Date.parse(record.endedAt) - Date.parse(record.startedAt)) : null;
 
   if (record && interrupted) {
     if (!fixture) return <>
@@ -292,7 +333,7 @@ export function SessionSummary({ sessionId, accountId, request, active, fixture,
       <div className="session-actions">{back}</div>
     </>;
     return <><InterruptedRecovery record={record} accountId={accountId} request={request}
-      headingRef={headingRef}
+      headingRef={headingRef} boundDeviceId={boundDeviceId}
       onRecovered={() => {
         clock.current = { delay: initialDelay, dueAt: 0, retryAt: clock.current.retryAt };
         snapshot.current = { ...snapshot.current, interrupted: false };
@@ -351,8 +392,7 @@ export function SessionSummary({ sessionId, accountId, request, active, fixture,
             <span data-state={clipReadFailed ? 'unavailable'
               : clips.some((clip) => clip.state === 'published') ? 'ready'
               : clips.some((clip) => clip.state === 'unavailable') ? 'unavailable'
-                : clips.some((clip) => clip.state === 'truncated') ? 'truncated'
-                  : clips.some((clip) => ['queued', 'uploading', 'retryable'].includes(clip.state)) ? 'pending' : 'unavailable'}>
+                : clips.some(clipNeedsTransfer) ? 'pending' : 'unavailable'}>
               {clipSummary}
             </span>
           </li>

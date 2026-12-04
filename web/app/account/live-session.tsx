@@ -18,7 +18,9 @@ import { createWarningPolicy, LIVE_OBSERVATION_TIMING, type PolicyEvent, type Po
 import { observeCamera } from './vision-client';
 import { takeVisionHandoff, type VisionHandoff } from './vision-handoff';
 import bundlePin from './vision-bundle-pin.json';
-import { enqueueEncryptedClip, queuedClips, updateQueuedClip, decryptQueuedClip, clearClipStore } from './clip-private-store';
+import { discardUnsentClips, enqueueEncryptedClip } from './clip-private-store';
+import { syncQueuedClips } from './clip-sync';
+import { pendingRecordingWithdrawal, subscribeToRecordingWithdrawal } from './recording-consent';
 import {
   admittedClipPreferences, IncidentClipCapture, type ClipDescriptor, type ClipPreferences,
 } from './incident-clips';
@@ -145,7 +147,10 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const pendingWrites = useRef<Set<Promise<boolean>>>(new Set());
   const clipBuffer = useRef<IncidentClipCapture | null>(null);
   const clipCapture = useRef<IncidentClipCapture | null>(null);
+  const clipUploadScope = useRef<AbortController | null>(null);
   const clipUploadInFlight = useRef(false);
+  const clipBehaviors = useRef(new Map<string, Set<string>>());
+  const [recordingWithdrawn, setRecordingWithdrawn] = useState(() => pendingRecordingWithdrawal(accountId));
   const consentRevision = useRef('');
   const audio = useRef<AudioContext | null>(null);
   const playingTone = useRef<OscillatorNode | null>(null);
@@ -224,34 +229,50 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId, boundDeviceId, fixture, load, record, sessionId]);
 
+  const clipCompleted = useEffectEvent(async (descriptor: ClipDescriptor, blob: Blob, signal: AbortSignal) => {
+    const behaviors = [...(clipBehaviors.current.get(descriptor.incidentId) ?? [])];
+    clipBehaviors.current.delete(descriptor.incidentId);
+    if (!key.current) return;
+    await enqueueEncryptedClip(key.current, accountId, sessionId, descriptor, behaviors, blob, signal)
+      .then(() => uploadQueuedClips())
+      .catch(() => { /* Required records and local warnings remain independent. */ });
+  });
+
   useEffect(() => {
-    const stream = handoff?.stream ?? null;
-    if (fixture || !stream || clipChoice !== 'saved' || load !== 'ready'
-      || record?.state !== 'active') {
+    if (!video || clipChoice !== 'saved' || load !== 'ready'
+      || record?.state !== 'active' || camera.state !== 'ready' || snapshot.paused
+      || cameraClosedForEnd || recordingWithdrawn || keyState !== 'ready') {
       clipBuffer.current?.discard();
       clipBuffer.current = null;
       clipCapture.current = null;
       return;
     }
-    const buffer = new IncidentClipCapture(stream, clipAutoComplete);
+    const captureScope = new AbortController();
+    const behaviors = clipBehaviors.current;
+    const buffer = new IncidentClipCapture(video, (descriptor, blob) => clipCompleted(descriptor, blob, captureScope.signal));
     if (!buffer.startBuffering(storedClipContext(sessionId))) return;
     clipBuffer.current = buffer;
     return () => {
+      captureScope.abort();
       buffer.discard();
+      behaviors.clear();
       if (clipBuffer.current === buffer) clipBuffer.current = null;
       if (clipCapture.current === buffer) clipCapture.current = null;
     };
-    // The buffer is fenced by the current stream, saved recording choice and active session.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clipChoice, fixture, handoff, load, record, sessionId]);
+  }, [camera.state, cameraClosedForEnd, clipChoice, keyState, load, record, recordingWithdrawn,
+    sessionId, snapshot.paused, video]);
 
   useEffect(() => {
     if (load !== 'ready' || ending || keyState !== 'ready') return;
+    const controller = new AbortController();
+    clipUploadScope.current = controller;
     uploadQueuedClips();
     const timer = window.setInterval(() => { void syncNow(); uploadQueuedClips(); }, 2000);
-    const online = () => { void syncNow(); };
+    const online = () => { void syncNow(); uploadQueuedClips(); };
     window.addEventListener('online', online);
     return () => {
+      controller.abort();
+      clipUploadScope.current = null;
       window.clearInterval(timer);
       window.removeEventListener('online', online);
     };
@@ -387,62 +408,39 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     cursor.status = status;
   }
 
-  function prepareClipCapture(incidentId: string, behaviors: string[] = []) {
-    if (clipChoice !== 'saved' || !key.current || clipCapture.current) return;
-    const selected = storedClipCategories(sessionId);
-    if (!behaviors.some((behavior) => selected.includes(behavior))) return;
+  function prepareClipCapture(incidentId: string, behaviors: string[]) {
+    if (clipChoice !== 'saved' || recordingWithdrawn || !key.current) return;
+    const prior = clipBehaviors.current.get(incidentId);
+    if (prior) {
+      for (const behavior of behaviors) prior.add(behavior);
+      return;
+    }
+    const categories = storedClipCategories(sessionId);
+    if (!behaviors.some((behavior) => categories.includes(behavior))) return;
+    clipBehaviors.current.set(incidentId, new Set(behaviors));
     const buffer = clipBuffer.current;
-    if (!buffer) return;
-    if (buffer.capture(incidentId, consentRevision.current)) clipCapture.current = buffer;
-  }
-
-  function clipAutoComplete(descriptor: ClipDescriptor, blob: Blob) {
-    if (!key.current) return;
-    void enqueueEncryptedClip(key.current.key, accountId, deviceId.current, sessionId,
-      descriptor.incidentId, descriptor.consentRevision, blob, descriptor)
-      .then(() => uploadQueuedClips())
-      .catch(() => {
-        // Local quota exhaustion keeps monitoring and warnings available.
-      });
+    if (!clipCapture.current && buffer?.capture(incidentId, consentRevision.current)) {
+      clipCapture.current = buffer;
+      return;
+    }
+    const signal = clipUploadScope.current?.signal;
+    if (signal && !signal.aborted) {
+      void enqueueEncryptedClip(key.current, accountId, sessionId, {
+        clipId: crypto.randomUUID(), incidentId, consentRevision: consentRevision.current,
+        capturedAt: new Date().toISOString(), durationMs: 1, byteLength: 0, truncated: false,
+      }, behaviors, new Blob(), signal).catch(() => undefined);
+    }
   }
 
   function uploadQueuedClips() {
-    if (!store.current || !key.current || clipUploadInFlight.current) return;
+    const handle = key.current;
+    const signal = clipUploadScope.current?.signal;
+    if (!signal || signal.aborted || !handle || recordingWithdrawn || clipUploadInFlight.current) return;
     clipUploadInFlight.current = true;
-    const activeKey = key.current.key;
-    void (async () => {
-      for (const clip of await queuedClips(accountId, sessionId)) {
-        if (clip.state === 'published' || clip.state === 'unavailable' || clip.state === 'uploading') continue;
-        await updateQueuedClip({ ...clip, state: clip.truncated ? 'truncated' : 'uploading' });
-        const blob = await decryptQueuedClip(activeKey, clip);
-        await request('/sessions/' + sessionId + '/incidents/' + clip.incidentId,
-          new AbortController().signal, 'PUT', undefined);
-        const registered = await request('/clips/' + clip.clipId, new AbortController().signal, 'PUT', {
-          incidentId: clip.incidentId,
-          consentRevision: clip.consentRevision,
-          capturedAt: clip.capturedAt,
-          durationMs: clip.durationMs,
-          byteLength: clip.byteLength,
-          truncated: clip.truncated,
-        });
-        if (registered.state === 'unavailable') {
-          await updateQueuedClip({ ...clip, state: 'unavailable', unavailableReason:
-            typeof registered.unavailableReason === 'string' ? registered.unavailableReason : 'storageLimit' });
-          continue;
-        }
-        const result = await request('/clips/' + clip.clipId + '/content', new AbortController().signal, 'PUT', blob);
-        await updateQueuedClip({ ...clip, state: result.state === 'available'
-          ? clip.truncated ? 'truncated' : 'published'
-          : 'unavailable', unavailableReason: typeof result.unavailableReason === 'string'
-            ? result.unavailableReason : 'transferRejected' });
-      }
-    })().catch(async () => {
-      for (const clip of await queuedClips(accountId, sessionId)) {
-        if (clip.state !== 'published' && clip.state !== 'truncated' && clip.state !== 'unavailable') {
-          await updateQueuedClip({ ...clip, state: 'retryable', unavailableReason: 'transferInterrupted' });
-        }
-      }
-    }).finally(() => { clipUploadInFlight.current = false; });
+    void syncQueuedClips({
+      accountId, sessionId, deviceId: handle.deviceId, request, signal, unlock: async () => handle,
+    }).catch(() => { /* The encrypted item remains queued for retry. */ })
+      .finally(() => { clipUploadInFlight.current = false; });
   }
 
   function applyEvents(events: PolicyEvent[], force = false) {
@@ -462,22 +460,28 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         setAnnouncement('View restored. Monitoring remains paused until you resume.');
       } else if (event.type === 'warning') {
         setAnnouncement('Warning: ' + event.behaviors.map((code) => behaviorLabels[code]).join(' and ') + '.');
+        if (event.incidentId) prepareClipCapture(event.incidentId, event.behaviors);
       } else if (event.type === 'escalation') {
         setAnnouncement('Stronger warning: ' + event.behaviors.map((code) => behaviorLabels[code]).join(' and ') + '.');
         if (event.incidentId) {
-          const incidentUrl = '/sessions/' + sessionId + '/incidents/' + event.incidentId
-            + '?behaviors=' + encodeURIComponent(event.behaviors.join(','));
-          void request(incidentUrl, new AbortController().signal, 'PUT', undefined);
+          if (navigator.onLine) {
+            const query = new URLSearchParams({ behaviors: event.behaviors.join(',') });
+            void request('/sessions/' + sessionId + '/incidents/' + event.incidentId + '?' + query,
+              new AbortController().signal, 'PUT').catch(() => { /* Clip sync carries its own registration. */ });
+          }
           prepareClipCapture(event.incidentId, event.behaviors);
         }
       } else if (event.type === 'repeat') {
         setAnnouncement('Warning repeated after cooldown.');
-      } else if (event.type === 'recovery') {
-        setAnnouncement('Incident closed after sustained recovery.');
-        const capture = clipCapture.current;
-        clipCapture.current = null;
-        // Record the post-event window; the buffer stops and queues the clip itself.
-        capture?.beginPostContext();
+      } else if (event.type === 'incidentClosed' && event.incidentId) {
+        const captured = clipBehaviors.current.get(event.incidentId);
+        if (captured) for (const behavior of event.behaviors) captured.add(behavior);
+        if (!force) {
+          setAnnouncement('Incident closed after sustained recovery.');
+          const capture = clipCapture.current;
+          clipCapture.current = null;
+          capture?.beginPostContext();
+        }
       } else if (event.type === 'pause' && event.reason !== 'observationLoss') {
         if (fixture) showEmergency(emergencyFixture.current.clear(), event.atMs);
         stopTone();
@@ -686,13 +690,15 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
 
   useEffect(() => {
     const withdraw = () => {
+      if (!pendingRecordingWithdrawal(accountId)) return;
+      setRecordingWithdrawn(true);
+      clipUploadScope.current?.abort();
       clipBuffer.current?.discard();
       clipBuffer.current = null;
       clipCapture.current = null;
-      void clearClipStore(accountId);
+      void discardUnsentClips(accountId).catch(() => undefined);
     };
-    window.addEventListener('rafiq:recording-withdrawal', withdraw);
-    return () => window.removeEventListener('rafiq:recording-withdrawal', withdraw);
+    return subscribeToRecordingWithdrawal(accountId, withdraw);
   }, [accountId]);
 
   function pauseMonitoring() {
@@ -724,9 +730,11 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       if (!endIntent.current) {
         const endedAtMs = clock();
         endIntent.current = { endedAt: new Date().toISOString(), elapsedMs: Math.max(0, Date.now() - start.current) };
-        setCameraClosedForEnd(true);
         generation.current += 1;
         scheduler.current.discardGeneration(generation.current);
+        // Preserve the first segment if End closes an incident before its post window.
+        await clipBuffer.current?.finishAtEnd();
+        setCameraClosedForEnd(true);
         clipBuffer.current?.discard();
         clipBuffer.current = null;
         clipCapture.current = null;
@@ -841,7 +849,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             ? `${snapshot.activeIncident.behaviors.map((code) => behaviorLabels[code]).join(' + ')} · ${snapshot.activeIncident.id}`
             : 'None'}</dd>
           <dt>Recording</dt>
-          <dd>{clipChoice === 'saved'
+          <dd>{clipChoice === 'saved' && !recordingWithdrawn && fixture
             ? 'Recording armed by the saved choice. Eligible incidents keep video-only context on this device.'
             : 'Recording off for this session'}</dd>
           <dt>Private key</dt><dd>{!fixture ? 'Private record setup is unavailable in this environment.' : keyState === 'ready'

@@ -274,18 +274,22 @@ def test_interrupted_finalization_keeps_the_last_durable_observation(accounts, p
     session_id = str(uuid4())
     assert client.put(SESSIONS + "/" + session_id, headers=headers,
                       json=start_body(device=device)).status_code == 201
-    item_id = uuid4()
-    assert client.put(SESSIONS + "/" + session_id + "/sync", headers=headers,
-                      json={"keyId": key["keyId"], "items": [sync_item(item_id, end_ms=1700)]}).status_code == 200
+    # One interval per second for the supported 30-minute offline window.
+    items = [sync_item(uuid4(), end_ms=second * 1000) for second in range(1, 1801)]
+    for offset in range(0, len(items), 100):
+        synced = client.put(SESSIONS + "/" + session_id + "/sync", headers=headers,
+                            json={"keyId": key["keyId"], "items": items[offset:offset + 100]})
+        assert synced.status_code == 200
+        assert all(receipt["status"] == "committed" for receipt in synced.json()["receipts"])
 
     ended = client.put(SESSIONS + "/" + session_id + "/finalization", headers=headers, json={
-        "kind": "interrupted", "elapsedMs": 1700, "requiredItemIds": [str(item_id)],
+        "kind": "interrupted", "requiredItemIds": [item["itemId"] for item in items],
     })
     assert ended.status_code == 200
     assert ended.json()["finalizationKind"] == "interrupted"
     # An interrupted end records the time it was recognized, not a driver-reported end.
     assert ended.json()["endedAt"] is not None
-    assert ended.json()["lastDurableObservationMs"] == 1700
+    assert ended.json()["lastDurableObservationMs"] == 1_800_000
     assert client.get(SESSIONS + "/" + session_id, headers=headers).json() == ended.json()
 
 
