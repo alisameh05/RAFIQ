@@ -1563,6 +1563,11 @@ test('D06 and P08 keep driver A’s stored evidence hidden after driver B signs 
     if (!isDriverB && auth !== 'Bearer ' + driverAToken) {
       return route.fulfill({ status: 401, json: { code: 'authentication_required' } });
     }
+    if (url.pathname === deviceKeysPath + '/unwrap') {
+      expect(Object.keys(route.request().postDataJSON()).sort()).toEqual([
+        'algorithm', 'deviceId', 'keyId', 'keyVersion', 'wrappedKey',
+      ]);
+    }
     const older = url.searchParams.has('cursor');
     if (isDriverB && isSessionList(route) && older) requestedPrivatePageAsB = true;
     if (durableReviewApi) {

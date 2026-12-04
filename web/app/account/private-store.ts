@@ -291,7 +291,14 @@ function createAdapterIndexedDb(): StoreAdapter {
     async loadKey(ownerId, deviceId) {
       const value = await read('keys', 'readonly', (store) =>
         store.index('ownerDevice').get([ownerId, deviceId]));
-      return value && isRegistration(value) ? value : null;
+      if (!isRegistration(value)) return null;
+      return {
+        keyId: value.keyId,
+        deviceId: value.deviceId,
+        keyVersion: value.keyVersion,
+        algorithm: value.algorithm,
+        wrappedKey: value.wrappedKey,
+      };
     },
     async saveKey(ownerId, registration) {
       await read('keys', 'readwrite', (store) => store.put({ ...registration, ownerId }));
