@@ -613,7 +613,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
 
     @app.get("/api/v1/sessions", operation_id="listSessions")
     def list_owned_sessions(request: Request, authorization: Annotated[str | None, Header()] = None,
-                            limit: int = Query(20, ge=1, le=50), cursor: str | None = None):
+                            limit: int = Query(25, ge=1, le=50), cursor: str | None = None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
         with account_access(engine, identity, settings,
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):

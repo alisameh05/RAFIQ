@@ -95,6 +95,30 @@ def test_owner_session_list_pages_newest_first_with_opaque_cursor(accounts, publ
     assert client.get(SESSIONS + "?limit=2&cursor=" + cursor, headers=headers_b).json()["items"] == []
 
 
+def test_equal_timestamp_paging_defaults_to_25_and_orders_by_session_id(accounts, published_conditions):
+    client, session, _ = accounts
+    headers, _ = admitted_driver(client, session)
+    started_at = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
+    ids = []
+    for _ in range(26):
+        session_id = str(uuid4())
+        assert client.put(SESSIONS + '/' + session_id, headers=headers,
+                          json=start_body(startedAt=started_at.isoformat().replace('+00:00', 'Z'))).status_code == 201
+        ids.append(session_id)
+
+    first = client.get(SESSIONS, headers=headers)
+    assert first.status_code == 200
+    assert len(first.json()['items']) == 25
+    assert first.json()['nextCursor']
+    first_ids = [item['sessionId'] for item in first.json()['items']]
+    assert first_ids == sorted(ids, reverse=True)[:25]
+
+    second = client.get(SESSIONS + '?cursor=' + first.json()['nextCursor'], headers=headers)
+    assert second.status_code == 200
+    assert [item['sessionId'] for item in second.json()['items']] == sorted(ids, reverse=True)[25:]
+    assert second.json()['nextCursor'] is None
+
+
 def test_normal_end_replays_safely_and_rejects_unverified_records(accounts, published_conditions):
     from test_sync import registration, sync_item
 

@@ -6,7 +6,7 @@ import {
   analyticsLabel, dispositionLabel, parseAnalyticsStatus, parseReachingDisposition,
   type AnalyticsStatus, type ReachingDisposition,
 } from './evaluation';
-import { historyBackHref } from './session-history';
+import { historyBackHref, historyDetailHref } from './session-history';
 import { InterruptedRecovery } from './session-recovery';
 import {
   canRetryRead, GateProblem, parseSession, parseSyncState, type GateRequest, type SessionRecord, type SyncState,
@@ -309,7 +309,7 @@ export function SessionSummary({ sessionId, accountId, request, active, fixture,
       </section>
     </>}
     <div className="session-actions">
-      {result && <a href="#session-details">Open session details</a>}
+      {result && <a href={historyDetailHref(sessionId)}>Open session details</a>}
       {back}
     </div>
     {result && <section id="session-details" className="analytics-result" tabIndex={-1}>

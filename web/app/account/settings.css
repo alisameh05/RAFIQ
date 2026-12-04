@@ -351,3 +351,66 @@
 @media (prefers-reduced-motion: reduce) {
   .live-status, .live-status .warning-cue { transition: none; animation: none; }
 }
+
+.session-detail { min-inline-size: 0; }
+.session-detail > p { overflow-wrap: anywhere; }
+.session-row-data {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+.session-row-data > div { min-inline-size: 0; }
+.session-row-data dt { color: var(--settings-stone); font-size: 0.875rem; }
+.session-row-data dd { margin: 0.25rem 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.session-row-data a { display: inline-flex; align-items: center; min-block-size: 2.75rem; }
+.session-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.75rem; }
+.session-kpis article { min-inline-size: 0; padding: 1rem; border: 1px solid #42463e; border-radius: 0.5rem; }
+.session-kpis article h2 { margin: 0 0 0.75rem; font-size: 1rem; }
+.session-kpis article strong, .session-kpis article span, .session-kpis article small { display: block; overflow-wrap: anywhere; }
+.timeline-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.timeline-scroll,
+.timeline-table-scroll { max-inline-size: 100%; min-inline-size: 0; overflow-x: auto; }
+.timeline-scroll { padding: 0.75rem; border: 1px solid #42463e; border-radius: 0.5rem; }
+.timeline-grid { min-inline-size: 40rem; display: grid; gap: 0.75rem; }
+.timeline-row { display: grid; grid-template-columns: 10rem minmax(0, 1fr); align-items: center; gap: 0.75rem; }
+.timeline-lane { position: relative; min-block-size: 2rem; background: #1b1e1b; border: 1px solid #42463e; }
+.timeline-segment { position: absolute; inset-block: 0.2rem; min-inline-size: 2px; border: 1px solid #bbbaa6; }
+.timeline-usable { background: #bbbaa6; }
+.timeline-deliberatePause { background: repeating-linear-gradient(135deg, #bbbaa6 0 2px, #383a34 2px 6px); }
+.timeline-observationLoss { background: radial-gradient(#bbbaa6 1px, #282b24 1px); background-size: 5px 5px; }
+.timeline-cues-unavailable { background: repeating-linear-gradient(90deg, #858980 0 1px, transparent 1px 5px); }
+.timeline-detection { background: #bbbaa6; border-inline-start: 2px solid #fffce1; }
+.timeline-event-lane { min-block-size: 2.75rem; }
+.timeline-marker {
+  position: absolute;
+  inset-block-start: 0.25rem;
+  translate: -50% 0;
+  min-inline-size: 2rem;
+  min-block-size: 2rem;
+  padding: 0.25rem;
+  border: 2px solid #fffce1;
+  border-radius: 50%;
+  font-weight: 700;
+}
+.timeline-marker-incident { background: #bbbaa6; color: #0e100f; }
+.timeline-marker-warning { border-style: double; border-radius: 0.2rem; background: #0e100f; color: #fffce1; }
+.timeline-legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin: 0 0 0.75rem; padding: 0; list-style: none; }
+.timeline-legend li { display: inline-flex; align-items: center; gap: 0.4rem; }
+.timeline-swatch { display: inline-grid; place-items: center; inline-size: 1.25rem; block-size: 1.25rem; border: 1px solid #bbbaa6; }
+.timeline-swatch.timeline-marker-incident,
+.timeline-swatch.timeline-marker-warning { min-inline-size: 1.25rem; min-block-size: 1.25rem; translate: none; font-size: 0.75rem; }
+.timeline-table-scroll table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.timeline-table-scroll th, .timeline-table-scroll td { padding: 0.5rem; border-block-end: 1px solid #42463e; text-align: start; white-space: nowrap; }
+.timeline-table-scroll th[scope="row"] { white-space: normal; }
+.incident-evidence { margin-block: 1.5rem; padding: 1rem; border: 1px solid #858980; border-radius: 0.5rem; }
+.sr-only { position: absolute; inline-size: 1px; block-size: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@media (max-width: 48rem) {
+  .session-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .session-row-data { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 24rem) {
+  .session-kpis, .session-row-data { grid-template-columns: minmax(0, 1fr); }
+  .timeline-row { grid-template-columns: 7rem minmax(0, 1fr); }
+  .timeline-grid { min-inline-size: 32rem; }
+}

@@ -251,7 +251,7 @@ def finalize_session(connection: Connection, owner: UUID, session_id: UUID, end:
     return session_response(updated)
 
 
-def list_sessions(connection: Connection, owner: UUID, limit: int = 20,
+def list_sessions(connection: Connection, owner: UUID, limit: int = 25,
                   cursor: str | None = None) -> tuple[list[dict], str | None]:
     """Newest-first owner page. The cursor is the last (started_at, id) pair."""
     bounds = {"owner": owner, "limit": limit + 1}

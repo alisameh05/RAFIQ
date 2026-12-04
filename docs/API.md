@@ -735,9 +735,9 @@ paths:
     get:
       operationId: "listSessions"
       tags: ["M03"]
-      description: "List eligible owned sessions and processing states, newest start first. Return an empty page if there are no matches."
+      description: "List eligible owned sessions and processing states newest-first by (startedAt, sessionId), with a deterministic tie break. Return an empty page if there are no matches. D06 currently exposes no date or state filters."
       x-authority: "Verified eligible driver · current owner and action"
-      parameters: [{"$ref":"#/components/parameters/Cursor"},{"$ref":"#/components/parameters/Limit"},{"$ref":"#/components/parameters/FromUtc"},{"$ref":"#/components/parameters/BeforeUtc"},{"$ref":"#/components/parameters/SessionState"}]
+      parameters: [{"$ref":"#/components/parameters/Cursor"},{"$ref":"#/components/parameters/SessionLimit"}]
       responses:
         "200":
           description: "Successful response."
@@ -759,7 +759,7 @@ paths:
     get:
       operationId: "getTimeline"
       tags: ["M03"]
-      description: "Read the requested half-open elapsed interval and intersecting authorized incident, warning, observation and emergency markers. Preserve original event bounds and groupings. Zoom changes this window only."
+      description: "Proposed future operation; not implemented or called by Issue #77. That issue reads matching encrypted browser-local records and does not send decrypted evidence to the API. If approved later, read the requested half-open elapsed interval and intersecting authorized incident, warning, observation and emergency markers while preserving original event bounds and groupings."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathSession"},{"$ref":"#/components/parameters/StartMs"},{"$ref":"#/components/parameters/BeforeMs"}]
       responses:
@@ -790,7 +790,7 @@ paths:
     get:
       operationId: "getIncident"
       tags: ["M03"]
-      description: "Return original owned incident evidence and an authorized clip reference or missing-media state. Validate both parent and incident and keep independent metadata after clip deletion."
+      description: "Proposed future operation; not implemented or called by Issue #77. That issue decrypts matching browser-local records and does not expose plaintext incident evidence to the server. If approved later, return original owned incident evidence and an authorized clip reference or missing-media state."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathSession"},{"$ref":"#/components/parameters/PathIncident"}]
       responses:
@@ -2909,6 +2909,12 @@ components:
       in: "query"
       description: "Maximum number of records."
       schema: {"type":"integer","minimum":1,"maximum":100,"default":25}
+      example: 25
+    SessionLimit:
+      name: "limit"
+      in: "query"
+      description: "Maximum number of session records; defaults to the D06 page size."
+      schema: {"type":"integer","minimum":1,"maximum":50,"default":25}
       example: 25
     FromUtc:
       name: "from"
@@ -5508,7 +5514,11 @@ The JSON Schema bundle includes the MCP application payloads, local monitoring e
 
 ## 10. Pagination, Filtering, Sorting, and Caching
 
-Lists use opaque forward cursors with a proposed default of 25 and a maximum of 100. Order sessions and clips newest first by the relevant timestamp and break ties by ID. Use creation order for run and report lists and reverse chronological order for audit. Keep cursor scope bound to the caller, effective filters and stable ordering. Return `items: []` and `nextCursor: null` for an empty page. Recheck access per page and skip records no longer eligible. Query date bounds are inclusive `from` and exclusive `before` instants. Analysis and adoption calendar filters use inclusive date bounds in the specified zone. Use POST bodies for complex private filter selections and exact email lookup. Enforce a bounded timeline window inside the session.
+Lists use opaque forward cursors with a default of 25 and a maximum of 100 unless an operation defines a narrower bound. Order sessions and clips newest first by the relevant timestamp and break ties by ID. Use creation order for run and report lists and reverse chronological order for audit. Keep cursor scope bound to the caller, effective filters and stable ordering. Return `items: []` and `nextCursor: null` for an empty page. Recheck access per page and skip records no longer eligible. Query date bounds are inclusive `from` and exclusive `before` instants. Analysis and adoption calendar filters use inclusive date bounds in the specified zone. Use POST bodies for complex private filter selections and exact email lookup. Enforce a bounded timeline window inside the session.
+
+The session-list fixture contract is narrower: `GET /api/v1/sessions` defaults to 25 and accepts `limit` 1–50, ordered newest-first by `(startedAt, sessionId)`. D06 exposes no filters and requests the full eligible history. This does not resolve the hosted pagination approval still recorded in §18. For Issue #77, D07/D08 decrypt only matching owner- and session-scoped IndexedDB records in the browser; the browser does not call the proposed timeline or incident read operations above.
+
+D06 keeps its return context ephemerally in the current tab, bound to the driver account, Clerk session and history entry. It contains only the selected session ID, row IDs, opaque cursors and viewport offset; it contains no decrypted evidence. Reauthorize before restoring private content and clear the context on sign-out, identity change or eligibility loss.
 
 Send `Cache-Control: private, no-store` on private results, errors and bytes. Keep authorized reusable R results in the server-side store under input revision and filter scope, and invalidate them when source eligibility changes. Avoid retaining private pages and bytes in service-worker or browser application caches. Abort reads on sign-out or loss of authority. Playback uses authenticated fetch, with a bounded in-memory player object revoked on teardown or a known eligibility change. Qualify playback and requests for individual ranges on the supported laptop. Authorize before emitting range metadata, including `416`. Declared routes expose only eligible private bytes.
 
@@ -5634,7 +5644,7 @@ The entries below record **what the synthetic fixture branch implements** and wh
 | Topic | Implemented in this branch | Still Pending owner approval |
 | --- | --- | --- |
 | Wire coercion | Session, sync, device-key and analytics models accept the documented JSON string forms for UUID and timestamp fields while keeping the rest of each model strict. Field validation, owner checks and version checks remain unchanged. | Confirm that this coercion is the published wire contract for hosted clients and generated SDKs. |
-| Session list pagination | `GET /api/v1/sessions` accepts `limit` (1–50) and an opaque base64url cursor over the last `(startedAt, sessionId)` pair. Pages are newest-first, owner-scoped and return `nextCursor: null` at the end. | Approve the cursor encoding, default/cap values and stable ordering for hosted pagination before clients depend on it. |
+| Session list pagination | The fixture defaults to 25 rows, accepts `limit` 1–50, and uses an opaque base64url cursor over the last `(startedAt, sessionId)` pair. Pages are newest-first and owner-scoped. D06 requests no date or state filters. | Approve the cursor encoding, default/cap values and stable ordering for hosted pagination before hosted clients depend on it. |
 | Device-key routes | `/api/v1/devices/{device_id}/key`, `.../key/unwrap` and `.../key/{key_id}` are served alongside `/api/v1/device-keys*`. Both forms require the authenticated owner and reject a path device ID that differs from the body. | Choose the canonical route family and any deprecation window for external clients. |
 | Finalization state | Session responses carry `finalizationKind` (`null` while active, `normal` or `interrupted` after finalization). Interrupted finalization records the recognized time and the last durable observation. Browser mocks may omit the new key during transition. | Confirm the no-durable-observation rule and whether an interrupted end may ever omit `endedAt`. |
 | Key custody | Fixture AES-KW wrapping and the synthetic wrap secret are retained for deterministic local tests; raw keys remain memory-only in the browser. | Production per-driver KEK/KMS custody, rotation and hosted recovery are Pending; no production key path is claimed. |

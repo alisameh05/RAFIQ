@@ -628,6 +628,136 @@ async function summaryFixture(page: Page, record: ReturnType<typeof endedRecord>
     route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: record }));
 }
 
+function readyAnalytics(record: ReturnType<typeof endedRecord>, metrics: Array<{
+  code: string; value: number; unit: string; denominator: number | null;
+}>) {
+  return {
+    state: 'ready', reason: null, result: {
+      sessionId: record.sessionId,
+      versions: record.versions,
+      provenance: {
+        inputRevision: 'fixture-input-1', methodVersion: 'fixture-method-1',
+        analysisVersion: 'fixture-analysis-1', observationUnit: 'session', seed: null,
+        validation: {
+          independentRerun: true, matchingCounts: true, maxAbsoluteError: 0,
+          reviewer: 'fixture-reviewer', reviewedAt: record.endedAt,
+          publicationRevision: 'fixture-publication-1',
+        },
+      },
+      behaviors: ['drowsiness'],
+      metrics,
+      limitations: [],
+    },
+  };
+}
+
+async function seedLocalEvidence(page: Page, sessionId: string, items: Record<string, unknown>[]) {
+  const keyId = randomUUID();
+  const deviceId = randomUUID();
+  const wrappedKey = 'fixture-session-detail-key';
+  const dataKey = createHash('sha256').update(wrappedKey).digest('base64url');
+  await page.evaluate(async ({ ownerId, sessionId, keyId, deviceId, wrappedKey, dataKey, items }) => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('rafiq-private-store', 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        const keys = db.createObjectStore('keys', { keyPath: 'keyId' });
+        keys.createIndex('ownerDevice', ['ownerId', 'deviceId'], { unique: false });
+        keys.createIndex('ownerId', 'ownerId', { unique: false });
+        const records = db.createObjectStore('items', { keyPath: 'itemId' });
+        records.createIndex('ownerSession', ['ownerId', 'sessionId'], { unique: false });
+        records.createIndex('ownerId', 'ownerId', { unique: false });
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const decode = (value: string) => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')
+      + '='.repeat((4 - value.length % 4) % 4)), (char) => char.charCodeAt(0));
+    const encode = (value: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(value)))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    const key = await crypto.subtle.importKey('raw', decode(dataKey), { name: 'AES-GCM' }, false, ['encrypt']);
+    const encryptedItems = await Promise.all(items.map(async (item) => {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const additionalData = new TextEncoder().encode(JSON.stringify({
+        ownerId, sessionId, deviceId, keyId, itemId: item.itemId,
+      }));
+      const ciphertext = await crypto.subtle.encrypt({
+        name: 'AES-GCM', iv, additionalData, tagLength: 128,
+      }, key, new TextEncoder().encode(JSON.stringify(item)));
+      const payload = btoa(JSON.stringify({ iv: encode(iv.buffer), ciphertext: encode(ciphertext) }))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+      return {
+        itemId: item.itemId, ownerId, sessionId, deviceId, keyId, keyVersion: 'fixture-wrap-1',
+        kind: item.kind, schemaVersion: item.schemaVersion, versions: item.versions,
+        captureTime: item.captureTime, endMs: item.endMs ?? item.atMs ?? null,
+        createdAt: item.captureTime, payload,
+        status: 'committed', attempts: 0, lastError: null,
+      };
+    }));
+    const transaction = database.transaction(['keys', 'items'], 'readwrite');
+    transaction.objectStore('keys').put({
+      keyId, ownerId, deviceId, keyVersion: 'fixture-wrap-1',
+      algorithm: 'aes-kw-fixture', wrappedKey,
+    });
+    const store = transaction.objectStore('items');
+    for (const item of encryptedItems) store.put(item);
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+    database.close();
+  }, {
+    ownerId: syntheticAccount, sessionId, keyId, deviceId, wrappedKey, dataKey, items,
+  });
+  return items.map((item) => String(item.itemId));
+}
+
+async function corruptStoredItem(page: Page, itemId: string) {
+  await page.evaluate(async (id) => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('rafiq-private-store', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const transaction = database.transaction('items', 'readwrite');
+    const store = transaction.objectStore('items');
+    const request = store.get(id);
+    request.onsuccess = () => {
+      if (!request.result) {
+        transaction.abort();
+        return;
+      }
+      request.result.payload = 'not-an-encrypted-envelope';
+      store.put(request.result);
+    };
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error ?? new Error('Evidence mutation aborted'));
+    });
+    database.close();
+  }, itemId);
+}
+
+async function clearStoredKeys(page: Page) {
+  await page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('rafiq-private-store', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const transaction = database.transaction('keys', 'readwrite');
+    transaction.objectStore('keys').clear();
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error ?? new Error('Evidence mutation aborted'));
+    });
+    database.close();
+  });
+}
+
 const pendingAnalytics = { state: 'pending', reason: null, result: null };
 const terminalAnalytics = { state: 'unavailable', reason: 'No validated result is available.', result: null };
 
@@ -760,6 +890,488 @@ test('D01 reports a malformed history response and keeps Start session accessibl
   const main = page.getByRole('main');
   await expect(main.getByRole('alert')).toHaveText('Recent sessions are unavailable. Open Sessions to retry.');
   await expect(main.getByRole('link', { name: 'Start session' })).toBeVisible();
+});
+
+test('D07 decrypts local timeline evidence and keeps full-session metrics invariant under zoom', async ({ page }) => {
+  await signInFixture(page, 'd07-detail');
+  const record = { ...endedRecord(), analyticsState: 'ready' };
+  await summaryFixture(page, record);
+  const versions = record.versions;
+  const capturedAt = record.startedAt;
+  const detectionOne = randomUUID();
+  const detectionTwo = randomUUID();
+  const incidentId = randomUUID();
+  const warningId = randomUUID();
+  const measurementId = randomUUID();
+  const unrelatedMeasurementId = randomUUID();
+  const evidence = [
+    { itemId: randomUUID(), sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'observationInterval', startMs: 0, endMs: 9000,
+      status: 'usable', reason: null, observableBehaviors: ['drowsiness', 'phoneUse'] },
+    { itemId: randomUUID(), sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'observationInterval', startMs: 9000, endMs: 10000,
+      status: 'deliberatePause', reason: 'driverPaused', observableBehaviors: [] },
+    { itemId: randomUUID(), sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'observationInterval', startMs: 10000, endMs: 11000,
+      status: 'observationLoss', reason: 'cameraUnavailable', observableBehaviors: [] },
+    { itemId: measurementId, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'measurement', seriesVersion: 'measure-1',
+      samples: [{ atMs: 4000, code: 'eyeClosure', value: 0.6, unit: 'ratio' }] },
+    { itemId: unrelatedMeasurementId, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'measurement', seriesVersion: 'measure-1',
+      samples: [{ atMs: 7000, code: 'unrelatedCue', value: 0.2, unit: 'ratio' }] },
+    { itemId: detectionOne, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'detection', behavior: 'drowsiness', startMs: 3000, endMs: 6000,
+      confidence: 0.9, measurementRefs: [measurementId] },
+    { itemId: detectionTwo, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'detection', behavior: 'phoneUse', startMs: 5000, endMs: 8000,
+      confidence: 0.8, measurementRefs: [] },
+    { itemId: incidentId, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'incident', startMs: 3000, endMs: 8000,
+      detectionIds: [detectionOne, detectionTwo] },
+    { itemId: warningId, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'warning', incidentId, detectionIds: [detectionOne, detectionTwo],
+      level: 2, atMs: 6000 },
+    { itemId: randomUUID(), sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'warningAcknowledgment', warningId, atMs: 6500 },
+  ];
+  await page.goto(origin + '/healthz');
+  await seedLocalEvidence(page, record.sessionId, evidence);
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: readyAnalytics(record, [
+      { code: 'monitoredMs', value: 15000, unit: 'ms', denominator: null },
+      { code: 'incidents', value: 1, unit: 'count', denominator: null },
+      { code: 'behaviorDurationMs', value: 5000, unit: 'ms', denominator: null },
+      { code: 'coverage', value: 0.8, unit: 'ratio', denominator: 15000 },
+      { code: 'warnings', value: 1, unit: 'count', denominator: null },
+    ]) }));
+
+  await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { name: 'Session Detail', exact: true })).toBeFocused();
+  await expect(main.getByRole('heading', { name: 'Elapsed timeline' })).toBeVisible();
+  await expect(main.locator('.timeline-lane[aria-label="Drowsiness detections"]')).toBeVisible();
+  await expect(main.locator('.timeline-lane[aria-label="Phone use detections"]')).toBeVisible();
+  await expect(main.locator('.timeline-legend').getByText('Deliberate pause')).toBeVisible();
+  await expect(main.locator('.timeline-legend').getByText('Observation lost')).toBeVisible();
+  await expect(main.getByRole('button', { name: /Combined warning: Drowsiness and Phone use/ }).first()).toBeVisible();
+  const metrics = main.getByRole('region', { name: 'Full-session metrics' });
+  const incidents = metrics.getByRole('heading', { name: 'Incidents' }).locator('xpath=..');
+  await expect(incidents.getByText('1 count')).toBeVisible();
+  const beforeZoom = await metrics.innerText();
+  await main.getByRole('button', { name: 'Zoom in' }).click();
+  await expect(main.getByText('Visible range', { exact: true })).toBeVisible();
+  expect(await metrics.innerText()).toBe(beforeZoom);
+  await main.getByRole('button', { name: 'Reset zoom' }).click();
+  const eventMarkers = main.locator('.timeline-event-lane [data-timeline-marker]');
+  const incidentMarker = main.locator('.timeline-event-lane .timeline-marker-incident');
+  const warningMarker = main.locator('.timeline-event-lane .timeline-marker-warning');
+  await expect(eventMarkers).toHaveCount(2);
+  await expect(main.locator('.timeline-event-lane [data-timeline-marker][tabindex="0"]')).toHaveCount(1);
+  await incidentMarker.focus();
+  await expect(incidentMarker).toHaveAttribute('tabindex', '0');
+  await expect(warningMarker).toHaveAttribute('tabindex', '-1');
+  await page.keyboard.press('ArrowRight');
+  await expect(warningMarker).toBeFocused();
+  await expect(warningMarker).toHaveAttribute('tabindex', '0');
+  await expect(incidentMarker).toHaveAttribute('tabindex', '-1');
+  await page.keyboard.press('Enter');
+  await expect(main.getByRole('heading', { name: 'Warning details' })).toBeVisible();
+  await expect(main.getByText('Acknowledged at 0:00:06.500')).toBeVisible();
+  await incidentMarker.click();
+  await expect(main.getByRole('heading', { name: 'Incident details' })).toBeVisible();
+  await expect(main.getByText('Overlap: 1.000 s')).toBeVisible();
+  await expect(main.locator('.incident-evidence').getByText(/Drowsiness and Phone use/i).first()).toBeVisible();
+  await expect(main.getByText('Clip status was not provided with local incident evidence.')).toBeVisible();
+  await expect(main.getByText('Emergency delivery outcomes are not included in this session’s local review data.')).toBeVisible();
+  const drowsinessMeasurements = main.locator('.incident-evidence details')
+    .filter({ hasText: 'Supporting measurements · Drowsiness' });
+  await drowsinessMeasurements.getByText('Supporting measurements · Drowsiness').click();
+  await expect(drowsinessMeasurements).toContainText('eyeClosure=0.6 ratio');
+  await expect(drowsinessMeasurements).not.toContainText('unrelatedCue');
+  await page.setViewportSize({ width: 320, height: 900 });
+  const pageWidth = await page.evaluate(() => ({
+    viewport: document.documentElement.clientWidth,
+    content: document.documentElement.scrollWidth,
+  }));
+  expect(pageWidth.content).toBeLessThanOrEqual(pageWidth.viewport);
+  await expect(page.getByRole('link', { name: 'Back to Sessions' })).toBeVisible();
+});
+
+test('D08 shows resolved incident evidence and returns a warning to the visible range', async ({ page }) => {
+  await signInFixture(page, 'd08-warning-evidence');
+  const record = { ...endedRecord(), analyticsState: 'ready' };
+  await summaryFixture(page, record);
+  const versions = record.versions;
+  const capturedAt = record.startedAt;
+  const detectionId = randomUUID();
+  const incidentId = randomUUID();
+  const warningId = randomUUID();
+  await page.goto(origin + '/healthz');
+  await seedLocalEvidence(page, record.sessionId, [
+    { itemId: randomUUID(), sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'observationInterval', startMs: 0, endMs: 12000,
+      status: 'usable', reason: null, observableBehaviors: ['drowsiness'] },
+    { itemId: detectionId, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'detection', behavior: 'drowsiness', startMs: 3000, endMs: 6000,
+      confidence: 0.9, measurementRefs: [] },
+    { itemId: incidentId, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'incident', startMs: 3000, endMs: 8000, detectionIds: [detectionId] },
+    { itemId: warningId, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'warning', incidentId, detectionIds: [detectionId], level: 2, atMs: 6000 },
+    { itemId: randomUUID(), sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'warningAcknowledgment', warningId, atMs: 6500 },
+  ]);
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+      : route.fulfill({ json: readyAnalytics(record, []) }));
+
+  await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  const main = page.getByRole('main');
+  await main.locator('.timeline-event-lane .timeline-marker-warning').click();
+  const panel = main.locator('.incident-evidence');
+  await expect(panel.getByRole('heading', { name: 'Warning details' })).toBeVisible();
+  await expect(panel.getByRole('heading', { name: 'Related incident' })).toBeVisible();
+  await expect(panel).toContainText('Start: 0:00:03.000 · End: 0:00:08.000 · Duration: 5.000 s');
+  await expect(panel).toContainText('Drowsiness: 0:00:03.000—0:00:06.000, duration 3.000 s, confidence 0.9');
+  await expect(panel.getByText('Acknowledged at 0:00:06.500')).toBeVisible();
+
+  await main.getByRole('button', { name: 'Zoom in' }).click();
+  await main.getByRole('button', { name: 'Later' }).click();
+  await expect(main.getByRole('button', { name: 'Back to selected time' })).toBeVisible();
+  await main.getByRole('button', { name: 'Back to selected time' }).click();
+  await expect(panel.getByRole('heading', { name: 'Warning details' })).toBeVisible();
+  const visibleRange = main.locator('p').filter({ hasText: 'Visible range' });
+  await expect(visibleRange).toContainText('0:00:00.000');
+  await expect(visibleRange).toContainText('0:00:15.000');
+});
+
+test('D07 preserves loaded session evidence and range when analytics fail transiently', async ({ page }) => {
+  await signInFixture(page, 'd07-analytics-retry');
+  const record = { ...endedRecord(), analyticsState: 'ready' };
+  await summaryFixture(page, record);
+  const versions = record.versions;
+  const capturedAt = record.startedAt;
+  const detectionId = randomUUID();
+  const incidentId = randomUUID();
+  await page.goto(origin + '/healthz');
+  await seedLocalEvidence(page, record.sessionId, [
+    { itemId: randomUUID(), sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'observationInterval', startMs: 0, endMs: 12000,
+      status: 'usable', reason: null, observableBehaviors: ['drowsiness'] },
+    { itemId: detectionId, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'detection', behavior: 'drowsiness', startMs: 3000, endMs: 6000,
+      confidence: 0.9, measurementRefs: [] },
+    { itemId: incidentId, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'incident', startMs: 3000, endMs: 8000, detectionIds: [detectionId] },
+    { itemId: randomUUID(), sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'warning', incidentId, detectionIds: [detectionId], level: 2, atMs: 6000 },
+  ]);
+  let analyticsReads = 0;
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    analyticsReads += 1;
+    return analyticsReads === 1
+      ? route.fulfill({ status: 503, json: { code: 'analytics_unavailable' } })
+      : route.fulfill({ json: readyAnalytics(record, [
+        { code: 'monitoredMs', value: 15000, unit: 'ms', denominator: null },
+      ]) });
+  });
+
+  await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  const main = page.getByRole('main');
+  const analyticsFailure = main.getByText('Validated analytics could not be loaded. Retry the analytics request.');
+  await expect(analyticsFailure.first()).toBeVisible();
+  await expect(main.getByText(/Ready · Catalog/)).toBeVisible();
+  await expect(main.locator('.timeline-lane[aria-label="Observation intervals"]')).toBeVisible();
+  await expect(main.getByRole('region', { name: 'Full-session metrics' })).toBeVisible();
+  await main.locator('.timeline-event-lane .timeline-marker-warning').click();
+  await expect(main.getByRole('heading', { name: 'Warning details' })).toBeVisible();
+  await main.getByRole('button', { name: 'Zoom in' }).click();
+  const rangeText = await main.locator('p').filter({ hasText: 'Visible range' }).first().innerText();
+  const retry = main.getByRole('button', { name: 'Retry analytics' });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(main.getByText('15,000 ms')).toBeVisible();
+  await expect(analyticsFailure).toHaveCount(0);
+  await expect(main.getByRole('heading', { name: 'Warning details' })).toBeVisible();
+  expect(await main.locator('p').filter({ hasText: 'Visible range' }).first().innerText()).toBe(rangeText);
+  await expect(retry).toHaveCount(0);
+  expect(analyticsReads).toBe(2);
+  await expect(main.getByRole('region', { name: 'Full-session metrics' })).toBeFocused();
+});
+
+test('D07 labels confirmed zero detections and absent usable observation', async ({ page }) => {
+  await signInFixture(page, 'd07-zero-states');
+  const zeroRecord = { ...endedRecord(randomUUID(), 5), analyticsState: 'ready' };
+  const noUsableRecord = { ...endedRecord(randomUUID(), 15), analyticsState: 'ready' };
+  await summaryFixture(page, zeroRecord);
+  await page.route(sessionsApi + '/' + noUsableRecord.sessionId, (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: noUsableRecord }));
+  const zeroVersions = zeroRecord.versions;
+  const noUsableVersions = noUsableRecord.versions;
+  const zeroCapturedAt = zeroRecord.startedAt;
+  const noUsableCapturedAt = noUsableRecord.startedAt;
+  await page.goto(origin + '/healthz');
+  await seedLocalEvidence(page, zeroRecord.sessionId, [
+    { itemId: randomUUID(), sessionId: zeroRecord.sessionId, schemaVersion: 'local-item-1', versions: zeroVersions,
+      captureTime: zeroCapturedAt, kind: 'observationInterval', startMs: 0, endMs: 8000,
+      status: 'usable', reason: null, observableBehaviors: ['drowsiness'] },
+    { itemId: randomUUID(), sessionId: zeroRecord.sessionId, schemaVersion: 'local-item-1', versions: zeroVersions,
+      captureTime: zeroCapturedAt, kind: 'observationInterval', startMs: 8000, endMs: 10000,
+      status: 'deliberatePause', reason: 'driverPaused', observableBehaviors: [] },
+  ]);
+  await seedLocalEvidence(page, noUsableRecord.sessionId, [
+    { itemId: randomUUID(), sessionId: noUsableRecord.sessionId, schemaVersion: 'local-item-1',
+      versions: noUsableVersions, captureTime: noUsableCapturedAt, kind: 'observationInterval',
+      startMs: 0, endMs: 5000, status: 'deliberatePause', reason: 'driverPaused', observableBehaviors: [] },
+    { itemId: randomUUID(), sessionId: noUsableRecord.sessionId, schemaVersion: 'local-item-1',
+      versions: noUsableVersions, captureTime: noUsableCapturedAt, kind: 'observationInterval',
+      startMs: 5000, endMs: 10000, status: 'observationLoss', reason: 'cameraUnavailable',
+      observableBehaviors: [] },
+  ]);
+  for (const record of [zeroRecord, noUsableRecord]) {
+    await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) =>
+      route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+        : route.fulfill({ json: readyAnalytics(record, []) }));
+  }
+
+  await page.goto(origin + '/account/detail?session=' + zeroRecord.sessionId);
+  let main = page.getByRole('main');
+  await expect(main.getByText('No detections recorded during usable observation.')).toBeVisible();
+  await expect(main.locator('.timeline-lane[aria-label="Observation intervals"]')).toBeVisible();
+
+  await page.goto(origin + '/account/detail?session=' + noUsableRecord.sessionId);
+  main = page.getByRole('main');
+  await expect(main.getByText(/No usable observations/)).toBeVisible();
+  await expect(main.locator('.timeline-lane[aria-label="Observation intervals"]')).toBeVisible();
+});
+
+test('D07 keeps readable evidence when an independent local record is corrupt', async ({ page }) => {
+  await signInFixture(page, 'd07-partial-evidence');
+  const record = { ...endedRecord(), analyticsState: 'ready' };
+  await summaryFixture(page, record);
+  const versions = record.versions;
+  const capturedAt = record.startedAt;
+  const intervalId = randomUUID();
+  const detectionId = randomUUID();
+  await page.goto(origin + '/healthz');
+  const ids = await seedLocalEvidence(page, record.sessionId, [
+    { itemId: intervalId, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'observationInterval', startMs: 0, endMs: 8000,
+      status: 'usable', reason: null, observableBehaviors: ['drowsiness'] },
+    { itemId: detectionId, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+      captureTime: capturedAt, kind: 'detection', behavior: 'drowsiness', startMs: 2000, endMs: 4000,
+      confidence: 0.9, measurementRefs: [] },
+  ]);
+  await corruptStoredItem(page, ids[1]);
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+      : route.fulfill({ json: readyAnalytics(record, []) }));
+
+  await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  const main = page.getByRole('main');
+  await expect(main.getByText('1 local record could not be read. Other authorized evidence remains available.')).toBeVisible();
+  await expect(main.locator('.timeline-lane[aria-label="Observation intervals"]')).toBeVisible();
+  await expect(main.getByRole('heading', { name: 'Monitored time' })).toBeVisible();
+});
+
+test('D07 reports missing local keys without hiding authorized session status', async ({ page }) => {
+  await signInFixture(page, 'd07-missing-key');
+  const record = { ...endedRecord(), analyticsState: 'ready' };
+  await summaryFixture(page, record);
+  const versions = record.versions;
+  await page.goto(origin + '/healthz');
+  await seedLocalEvidence(page, record.sessionId, [{
+    itemId: randomUUID(), sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
+    captureTime: record.startedAt, kind: 'observationInterval', startMs: 0, endMs: 8000,
+    status: 'usable', reason: null, observableBehaviors: ['drowsiness'],
+  }]);
+  await clearStoredKeys(page);
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+      : route.fulfill({ json: readyAnalytics(record, []) }));
+
+  await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  const main = page.getByRole('main');
+  await expect(main.getByText('Local evidence could not be decrypted. Required session status remains visible.')).toBeVisible();
+  await expect(main.getByText(/Ready · Catalog/)).toBeVisible();
+  await expect(main.getByRole('region', { name: 'Full-session metrics' })).toBeVisible();
+  await expect(main.locator('.timeline-lane')).toHaveCount(0);
+});
+
+test('D07 keeps status visible on first use when no local evidence exists', async ({ page }) => {
+  await signInFixture(page, 'd07-first-use');
+  const record = { ...endedRecord(), analyticsState: 'ready' };
+  await summaryFixture(page, record);
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+      : route.fulfill({ json: readyAnalytics(record, [
+        { code: 'monitoredMs', value: 15000, unit: 'ms', denominator: null },
+      ]) }));
+
+  await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  const main = page.getByRole('main');
+  await expect(main.getByText('Historical evidence is unavailable on this device. Required session status remains visible.')).toBeVisible();
+  await expect(main.getByText('15,000 ms')).toBeVisible();
+  await expect(main.locator('.timeline-lane')).toHaveCount(0);
+});
+
+test('D07 never decrypts a stale session link after server ownership denial', async ({ page }) => {
+  await signInFixture(page, 'd07-stale-link');
+  await routeApi(page);
+  const sessionId = randomUUID();
+  let unwrapRequests = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === deviceKeysPath + '/unwrap') unwrapRequests += 1;
+  });
+  await page.goto(origin + '/healthz');
+  await seedLocalEvidence(page, sessionId, [{
+    itemId: randomUUID(), sessionId, schemaVersion: 'local-item-1',
+    versions: { catalog: 'fixture-1', model: 'fixture-1', policy: 'fixture-1' },
+    captureTime: '2026-11-29T10:00:00Z', kind: 'detection', behavior: 'drowsiness',
+    startMs: 1000, endMs: 2000, confidence: 0.9, measurementRefs: [],
+  }]);
+
+  await page.goto(origin + '/account/detail?session=' + sessionId);
+  await expect(page.getByRole('heading', { name: 'Unavailable link' })).toBeVisible();
+  await expect(page.getByText('This item is unavailable.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Back to Sessions' })).toBeVisible();
+  await expect(page.locator('.timeline-grid')).toHaveCount(0);
+  expect(unwrapRequests).toBe(0);
+});
+
+test('D06 routes a syncing session to status and a ready session to private detail', async ({ page }) => {
+  await signInFixture(page, 'd06-ready-and-syncing');
+  const ready = { ...endedRecord(randomUUID(), 1), analyticsState: 'ready' };
+  const readyStartedAt = String(ready.startedAt);
+  const syncing = {
+    ...sessionRecord(randomUUID(), {
+      startedAt: new Date(Date.parse(readyStartedAt) + 60_000).toISOString(),
+      versions: ready.versions,
+    }),
+    state: 'syncing',
+    analyticsState: 'pending',
+  };
+  await summaryFixture(page, ready);
+  await page.route((url) => url.origin + url.pathname === sessionsApi, (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+      : route.fulfill({ json: { items: [syncing, ready], nextCursor: null } }));
+  await page.route(sessionsApi + '/' + syncing.sessionId, (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: syncing }));
+  await page.route(sessionsApi + '/' + syncing.sessionId + '/analytics', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: pendingAnalytics }));
+  await page.route(sessionsApi + '/' + ready.sessionId + '/analytics', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+      : route.fulfill({ json: readyAnalytics(ready, []) }));
+
+  await page.goto(origin + '/account/sessions');
+  const syncingLink = page.locator(`[data-history-row="${syncing.sessionId}"]`);
+  const readyLink = page.locator(`[data-history-row="${ready.sessionId}"]`);
+  await expect(syncingLink).toHaveAttribute('href', new RegExp(`/account/summary\\?session=${syncing.sessionId}`));
+  await expect(readyLink).toHaveAttribute('href', new RegExp(`/account/detail\\?session=${ready.sessionId}`));
+  await syncingLink.click();
+  await expect(page.getByRole('heading', { name: 'Session status', exact: true })).toBeVisible();
+  await expect(page.getByText('Syncing session records.')).toBeVisible();
+  await page.getByRole('link', { name: 'Back to Sessions' }).click();
+  await expect(readyLink).toBeVisible();
+  await readyLink.click();
+  await expect(page.getByRole('heading', { name: 'Session Detail', exact: true })).toBeVisible();
+});
+
+test.describe('D06 local timezone rendering', () => {
+  test.use({ timezoneId: 'America/New_York' });
+
+  test('shows start, end and duration across midnight before opening ready detail', async ({ page }) => {
+    await signInFixture(page, 'd06-midnight');
+    const sessionId = randomUUID();
+    const startedAt = '2026-12-01T04:58:00.000Z';
+    const endedAt = '2026-12-01T05:02:00.000Z';
+    const record = {
+      ...sessionRecord(sessionId, {
+        startedAt, versions: { catalog: 'fixture-1', model: 'fixture-1', policy: 'fixture-1' },
+      }, endedAt),
+      analyticsState: 'ready',
+    };
+    await summaryFixture(page, record);
+    const versions = record.versions;
+    const captureTime = record.startedAt;
+    const firstDetection = randomUUID();
+    const secondDetection = randomUUID();
+    const incidentId = randomUUID();
+    await page.goto(origin + '/healthz');
+    await seedLocalEvidence(page, sessionId, [
+      { itemId: randomUUID(), sessionId, schemaVersion: 'local-item-1', versions,
+        captureTime, kind: 'observationInterval', startMs: 0, endMs: 9000,
+        status: 'usable', reason: null, observableBehaviors: ['drowsiness', 'phoneUse'] },
+      { itemId: randomUUID(), sessionId, schemaVersion: 'local-item-1', versions,
+        captureTime, kind: 'observationInterval', startMs: 9000, endMs: 10000,
+        status: 'deliberatePause', reason: 'driverPaused', observableBehaviors: [] },
+      { itemId: randomUUID(), sessionId, schemaVersion: 'local-item-1', versions,
+        captureTime, kind: 'observationInterval', startMs: 10000, endMs: 11000,
+        status: 'observationLoss', reason: 'cameraUnavailable', observableBehaviors: [] },
+      { itemId: firstDetection, sessionId, schemaVersion: 'local-item-1', versions,
+        captureTime, kind: 'detection', behavior: 'drowsiness', startMs: 3000, endMs: 6000,
+        confidence: 0.9, measurementRefs: [] },
+      { itemId: secondDetection, sessionId, schemaVersion: 'local-item-1', versions,
+        captureTime, kind: 'detection', behavior: 'phoneUse', startMs: 5000, endMs: 8000,
+        confidence: 0.8, measurementRefs: [] },
+      { itemId: incidentId, sessionId, schemaVersion: 'local-item-1', versions,
+        captureTime, kind: 'incident', startMs: 3000, endMs: 8000,
+        detectionIds: [firstDetection, secondDetection] },
+      { itemId: randomUUID(), sessionId, schemaVersion: 'local-item-1', versions,
+        captureTime, kind: 'warning', incidentId, detectionIds: [firstDetection, secondDetection],
+        level: 2, atMs: 6000 },
+    ]);
+    await page.route(sessionsApi + '/' + sessionId + '/analytics', (route) =>
+      route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+        : route.fulfill({ json: readyAnalytics(record, []) }));
+    await page.route((url) => url.origin + url.pathname === sessionsApi, (route) =>
+      route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+        : route.fulfill({ json: { items: [record], nextCursor: null } }));
+
+    await page.goto(origin + '/account/sessions');
+    const link = page.locator(`[data-history-row="${sessionId}"]`);
+    const row = link.locator('xpath=ancestor::li');
+    await expect(row).toContainText('Nov 30');
+    await expect(row).toContainText('Dec 1');
+    await expect(row).toContainText('4 min');
+    await link.focus();
+    await page.keyboard.press('Enter');
+    const main = page.getByRole('main');
+    await expect(main.getByRole('heading', { name: 'Session Detail', exact: true })).toBeVisible();
+    await expect(main).toContainText('Nov 30, 2026');
+    await expect(main).toContainText('Dec 1, 2026');
+    await main.getByText('Exact observation intervals and detection spans').click();
+    const intervals = main.getByRole('region', { name: 'Exact interval evidence' });
+    await expect(intervals).toContainText('0:00:09.000');
+    await expect(intervals).toContainText('0:00:10.000');
+    await expect(intervals).toContainText('0:00:11.000');
+    const incidentMarker = main.locator('.timeline-event-lane .timeline-marker-incident');
+    await incidentMarker.focus();
+    await page.keyboard.press('Enter');
+    await expect(main.getByText('Overlap: 1.000 s')).toBeVisible();
+    const warningMarker = main.locator('.timeline-event-lane .timeline-marker-warning');
+    await warningMarker.focus();
+    await page.keyboard.press('Enter');
+    await expect(main.getByRole('heading', { name: /Warning details/ })).toBeVisible();
+    await page.setViewportSize({ width: 640, height: 900 });
+    const zoomWidth = await page.evaluate(() => ({
+      viewport: document.documentElement.clientWidth,
+      content: document.documentElement.scrollWidth,
+    }));
+    expect(zoomWidth.content).toBeLessThanOrEqual(zoomWidth.viewport);
+    await page.setViewportSize({ width: 320, height: 900 });
+    const narrowWidth = await page.evaluate(() => ({
+      viewport: document.documentElement.clientWidth,
+      content: document.documentElement.scrollWidth,
+    }));
+    expect(narrowWidth.content).toBeLessThanOrEqual(narrowWidth.viewport);
+    const back = page.getByRole('link', { name: 'Back to Sessions' });
+    await expect(back).toHaveAttribute('href', /historyReturn=/);
+    await back.click();
+    await expect(link).toBeFocused();
+  });
 });
 
 test('D06 restores the same older row after Browser Back and authorized in-app Back', async ({ page }) => {
