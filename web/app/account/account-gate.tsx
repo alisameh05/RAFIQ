@@ -221,7 +221,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiOrigin, attempt, destination, entry, clerk, sessionId, userId]);
 
-  async function request(path: string, signal: AbortSignal, method = 'GET', body?: object) {
+  async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown) {
     if (hasPendingSignOut(sessionId)) throw new GateProblem('authentication_required');
     if (!apiOrigin) throw new Error();
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
@@ -238,13 +238,14 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     if (!token || clerk.session?.id !== sessionId || hasPendingSignOut(sessionId)) {
       throw new GateProblem('authentication_required');
     }
+    const binary = body instanceof Blob;
     const response = await fetch(apiOrigin + '/api/v1' + path, {
       method, signal: deadline, cache: 'no-store', redirect: 'error',
       headers: {
         Authorization: 'Bearer ' + token,
-        ...(body && { 'Content-Type': 'application/json' }),
+        ...(body !== undefined && { 'Content-Type': binary ? body.type : 'application/json' }),
       },
-      body: body && JSON.stringify(body),
+      body: binary ? body : body === undefined ? undefined : JSON.stringify(body),
     });
     deadline.throwIfAborted();
     if (response.status === 401) throw new GateProblem('authentication_required');
@@ -542,7 +543,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         : clearPrivateStores());
     };
     if (change.type === 'identityChanged' && sessionIdFromLocation() === change.sessionId) {
-      clearCurrent();
+      void clearPrivateStoreForOwner(currentAccount.current ?? '');
       sessionStorage.removeItem(returnKey);
       clearPrivateView('signIn');
       return;

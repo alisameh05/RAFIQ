@@ -18,6 +18,10 @@ import { createWarningPolicy, LIVE_OBSERVATION_TIMING, type PolicyEvent, type Po
 import { observeCamera } from './vision-client';
 import { takeVisionHandoff, type VisionHandoff } from './vision-handoff';
 import bundlePin from './vision-bundle-pin.json';
+import { enqueueEncryptedClip, queuedClips, updateQueuedClip, decryptQueuedClip, clearClipStore } from './clip-private-store';
+import {
+  admittedClipPreferences, IncidentClipCapture, type ClipDescriptor, type ClipPreferences,
+} from './incident-clips';
 
 const behaviorLabels = {
   drowsiness: 'Drowsiness', distraction: 'Distraction', phoneUse: 'Phone use',
@@ -52,6 +56,28 @@ function stored(key: string) {
     return sessionStorage.getItem(key);
   } catch {
     return null;
+  }
+}
+
+const DEFAULT_CLIP_CONTEXT: ClipPreferences = { preSeconds: 3, postSeconds: 3 };
+
+function storedClipContext(sessionId: string): ClipPreferences {
+  if (typeof window === 'undefined') return DEFAULT_CLIP_CONTEXT;
+  try {
+    const value = JSON.parse(sessionStorage.getItem('rafiq-session-record-context-' + sessionId) ?? '');
+    return admittedClipPreferences(value.preSeconds, value.postSeconds);
+  } catch {
+    return DEFAULT_CLIP_CONTEXT;
+  }
+}
+
+function storedClipCategories(sessionId: string): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const value = JSON.parse(sessionStorage.getItem('rafiq-session-record-categories-' + sessionId) ?? '[]');
+    return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+  } catch {
+    return [];
   }
 }
 
@@ -117,8 +143,15 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const localWriteFailed = useRef(false);
   const passive = fixture && stored('rafiq-session-supervised-' + sessionId) === 'approved';
   const pendingWrites = useRef<Set<Promise<boolean>>>(new Set());
+  const clipBuffer = useRef<IncidentClipCapture | null>(null);
+  const clipCapture = useRef<IncidentClipCapture | null>(null);
+  const clipUploadInFlight = useRef(false);
+  const consentRevision = useRef('');
   const audio = useRef<AudioContext | null>(null);
   const playingTone = useRef<OscillatorNode | null>(null);
+
+  consentRevision.current = stored('rafiq-session-consent-' + sessionId) ?? '';
+  const clipChoice = stored('rafiq-session-recording-' + sessionId);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -162,13 +195,16 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }, [accountId, fixture, load, record, sessionId]);
 
   useEffect(() => {
-    if (!fixture || load !== 'ready' || !record) return;
-    let active = true;
-    const device = boundDeviceId || sessionDeviceId(sessionId);
-    deviceId.current = device;
+    if (load !== 'ready' || !record) return;
+    deviceId.current = boundDeviceId || sessionDeviceId(sessionId);
     if (boundDeviceId) {
       try { sessionStorage.setItem('rafiq-session-device-' + sessionId, boundDeviceId); } catch { /* storage may be unavailable */ }
     }
+  }, [boundDeviceId, load, record, sessionId]);
+
+  useEffect(() => {
+    if (!fixture || load !== 'ready' || !record) return;
+    let active = true;
     const instance = createIndexedDbPrivateStore(privateStoreCallbacks(request, sessionId));
     store.current = instance;
     void instance.ensureKey(accountId, deviceId.current).then((handle) => {
@@ -189,8 +225,30 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }, [accountId, boundDeviceId, fixture, load, record, sessionId]);
 
   useEffect(() => {
+    const stream = handoff?.stream ?? null;
+    if (fixture || !stream || clipChoice !== 'saved' || load !== 'ready'
+      || record?.state !== 'active') {
+      clipBuffer.current?.discard();
+      clipBuffer.current = null;
+      clipCapture.current = null;
+      return;
+    }
+    const buffer = new IncidentClipCapture(stream, clipAutoComplete);
+    if (!buffer.startBuffering(storedClipContext(sessionId))) return;
+    clipBuffer.current = buffer;
+    return () => {
+      buffer.discard();
+      if (clipBuffer.current === buffer) clipBuffer.current = null;
+      if (clipCapture.current === buffer) clipCapture.current = null;
+    };
+    // The buffer is fenced by the current stream, saved recording choice and active session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clipChoice, fixture, handoff, load, record, sessionId]);
+
+  useEffect(() => {
     if (load !== 'ready' || ending || keyState !== 'ready') return;
-    const timer = window.setInterval(() => { void syncNow(); }, 2000);
+    uploadQueuedClips();
+    const timer = window.setInterval(() => { void syncNow(); uploadQueuedClips(); }, 2000);
     const online = () => { void syncNow(); };
     window.addEventListener('online', online);
     return () => {
@@ -223,6 +281,9 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   useEffect(() => () => {
     generation.current += 1;
     scheduler.current.discardGeneration(generation.current);
+    clipBuffer.current?.discard();
+    clipBuffer.current = null;
+    clipCapture.current = null;
     stopCamera.current?.();
     endRequest.current?.abort();
     void audio.current?.close().catch(() => undefined);
@@ -326,6 +387,64 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     cursor.status = status;
   }
 
+  function prepareClipCapture(incidentId: string, behaviors: string[] = []) {
+    if (clipChoice !== 'saved' || !key.current || clipCapture.current) return;
+    const selected = storedClipCategories(sessionId);
+    if (!behaviors.some((behavior) => selected.includes(behavior))) return;
+    const buffer = clipBuffer.current;
+    if (!buffer) return;
+    if (buffer.capture(incidentId, consentRevision.current)) clipCapture.current = buffer;
+  }
+
+  function clipAutoComplete(descriptor: ClipDescriptor, blob: Blob) {
+    if (!key.current) return;
+    void enqueueEncryptedClip(key.current.key, accountId, deviceId.current, sessionId,
+      descriptor.incidentId, descriptor.consentRevision, blob, descriptor)
+      .then(() => uploadQueuedClips())
+      .catch(() => {
+        // Local quota exhaustion keeps monitoring and warnings available.
+      });
+  }
+
+  function uploadQueuedClips() {
+    if (!store.current || !key.current || clipUploadInFlight.current) return;
+    clipUploadInFlight.current = true;
+    const activeKey = key.current.key;
+    void (async () => {
+      for (const clip of await queuedClips(accountId, sessionId)) {
+        if (clip.state === 'published' || clip.state === 'unavailable' || clip.state === 'uploading') continue;
+        await updateQueuedClip({ ...clip, state: clip.truncated ? 'truncated' : 'uploading' });
+        const blob = await decryptQueuedClip(activeKey, clip);
+        await request('/sessions/' + sessionId + '/incidents/' + clip.incidentId,
+          new AbortController().signal, 'PUT', undefined);
+        const registered = await request('/clips/' + clip.clipId, new AbortController().signal, 'PUT', {
+          incidentId: clip.incidentId,
+          consentRevision: clip.consentRevision,
+          capturedAt: clip.capturedAt,
+          durationMs: clip.durationMs,
+          byteLength: clip.byteLength,
+          truncated: clip.truncated,
+        });
+        if (registered.state === 'unavailable') {
+          await updateQueuedClip({ ...clip, state: 'unavailable', unavailableReason:
+            typeof registered.unavailableReason === 'string' ? registered.unavailableReason : 'storageLimit' });
+          continue;
+        }
+        const result = await request('/clips/' + clip.clipId + '/content', new AbortController().signal, 'PUT', blob);
+        await updateQueuedClip({ ...clip, state: result.state === 'available'
+          ? clip.truncated ? 'truncated' : 'published'
+          : 'unavailable', unavailableReason: typeof result.unavailableReason === 'string'
+            ? result.unavailableReason : 'transferRejected' });
+      }
+    })().catch(async () => {
+      for (const clip of await queuedClips(accountId, sessionId)) {
+        if (clip.state !== 'published' && clip.state !== 'truncated' && clip.state !== 'unavailable') {
+          await updateQueuedClip({ ...clip, state: 'retryable', unavailableReason: 'transferInterrupted' });
+        }
+      }
+    }).finally(() => { clipUploadInFlight.current = false; });
+  }
+
   function applyEvents(events: PolicyEvent[], force = false) {
     if (events.length === 0) return;
     const warning = events.reduce((level, event) => Math.max(level, event.level ?? 0), 0);
@@ -345,10 +464,20 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         setAnnouncement('Warning: ' + event.behaviors.map((code) => behaviorLabels[code]).join(' and ') + '.');
       } else if (event.type === 'escalation') {
         setAnnouncement('Stronger warning: ' + event.behaviors.map((code) => behaviorLabels[code]).join(' and ') + '.');
+        if (event.incidentId) {
+          const incidentUrl = '/sessions/' + sessionId + '/incidents/' + event.incidentId
+            + '?behaviors=' + encodeURIComponent(event.behaviors.join(','));
+          void request(incidentUrl, new AbortController().signal, 'PUT', undefined);
+          prepareClipCapture(event.incidentId, event.behaviors);
+        }
       } else if (event.type === 'repeat') {
         setAnnouncement('Warning repeated after cooldown.');
       } else if (event.type === 'recovery') {
         setAnnouncement('Incident closed after sustained recovery.');
+        const capture = clipCapture.current;
+        clipCapture.current = null;
+        // Record the post-event window; the buffer stops and queues the clip itself.
+        capture?.beginPostContext();
       } else if (event.type === 'pause' && event.reason !== 'observationLoss') {
         if (fixture) showEmergency(emergencyFixture.current.clear(), event.atMs);
         stopTone();
@@ -555,6 +684,17 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     }
   }
 
+  useEffect(() => {
+    const withdraw = () => {
+      clipBuffer.current?.discard();
+      clipBuffer.current = null;
+      clipCapture.current = null;
+      void clearClipStore(accountId);
+    };
+    window.addEventListener('rafiq:recording-withdrawal', withdraw);
+    return () => window.removeEventListener('rafiq:recording-withdrawal', withdraw);
+  }, [accountId]);
+
   function pauseMonitoring() {
     generation.current += 1;
     scheduler.current.discardGeneration(generation.current);
@@ -587,6 +727,9 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         setCameraClosedForEnd(true);
         generation.current += 1;
         scheduler.current.discardGeneration(generation.current);
+        clipBuffer.current?.discard();
+        clipBuffer.current = null;
+        clipCapture.current = null;
         stopCamera.current?.();
         handoff?.client.close();
         stopTone();
@@ -633,7 +776,6 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     }
   }
 
-  const clipChoice = stored('rafiq-session-recording-' + sessionId);
   const preferred = stored('rafiq-session-camera-' + sessionId);
   const audioEnabled = stored('rafiq-session-audio-' + sessionId) === 'true';
   const visibility = stored('rafiq-session-visibility-' + sessionId) === 'enhanced' ? 'enhanced' : 'default';
@@ -662,7 +804,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       <button className="entry-action entry-secondary" type="button" onClick={retry}>Retry</button>
     </div>}
     {load === 'ready' && record && <>
-      <p className="session-timer">Session time {elapsedLabel(elapsed)}</p>
+      <p className="session-timer" role="status">Session time {elapsedLabel(elapsed)}</p>
       {fixture && <p className="entry-notice">Synthetic cue fixture only. Camera frames are not analyzed by a model in this build.</p>}
       {cameraClosedForEnd ? <p role="status">{ending ? 'Camera is off. Ending session…' : 'Camera is off.'}</p>
         : passive ? <p>The camera preview and driver controls are hidden during passive presentation.</p>
@@ -700,7 +842,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             : 'None'}</dd>
           <dt>Recording</dt>
           <dd>{clipChoice === 'saved'
-            ? 'Recording armed by the saved choice. No clip buffers are created in this synthetic slice.'
+            ? 'Recording armed by the saved choice. Eligible incidents keep video-only context on this device.'
             : 'Recording off for this session'}</dd>
           <dt>Private key</dt><dd>{!fixture ? 'Private record setup is unavailable in this environment.' : keyState === 'ready'
             ? `Ready (${keyId.slice(0, 8)}…), memory-only; IndexedDB holds ciphertext and wrap.`

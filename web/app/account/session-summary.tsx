@@ -11,11 +11,32 @@ import { InterruptedRecovery } from './session-recovery';
 import {
   canRetryRead, GateProblem, parseSession, parseSyncState, type GateRequest, type SessionRecord, type SyncState,
 } from './session-contract';
+import { queuedClips, type QueuedClip } from './clip-private-store';
 
 function displayTime(value: string | null) {
   if (!value) return 'Not recorded';
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? 'Not recorded' : date.toLocaleString();
+}
+
+function clipUploadSummary(clips: QueuedClip[], clipChoice: string | null) {
+  if (clips.length === 0) {
+    return clipChoice === 'saved'
+      ? 'No clips match the recording settings or no clip was created.'
+      : 'Recording off for this session';
+  }
+  const counts = {
+    published: clips.filter((clip) => clip.state === 'published').length,
+    queued: clips.filter((clip) => clip.state === 'queued' || clip.state === 'uploading' || clip.state === 'retryable').length,
+    unavailable: clips.filter((clip) => clip.state === 'unavailable').length,
+    truncated: clips.filter((clip) => clip.state === 'truncated').length,
+  };
+  const parts: string[] = [];
+  if (counts.published) parts.push(`${counts.published} available`);
+  if (counts.queued) parts.push(`${counts.queued} queued or retryable`);
+  if (counts.unavailable) parts.push(`${counts.unavailable} unavailable`);
+  if (counts.truncated) parts.push(`${counts.truncated} truncated`);
+  return parts.join(' · ') || 'No clips match the recording settings or no clip was created.';
 }
 
 function stored(key: string) {
@@ -60,6 +81,8 @@ export function SessionSummary({ sessionId, accountId, request, active, fixture,
   headingRef: RefObject<HTMLHeadingElement | null>;
 }) {
   const [data, setData] = useState<SummaryData>(initialState);
+  const [clips, setClips] = useState<QueuedClip[]>([]);
+  const [clipReadFailed, setClipReadFailed] = useState(false);
   const [recoveryRevision, setRecoveryRevision] = useState(0);
   const [checking, setChecking] = useState<StatusScope | null>(null);
   const [retryBlocked, setRetryBlocked] = useState(false);
@@ -71,6 +94,27 @@ export function SessionSummary({ sessionId, accountId, request, active, fixture,
   const recordsHeading = useRef<HTMLHeadingElement>(null);
   const analyticsHeading = useRef<HTMLHeadingElement>(null);
   const read = useEffectEvent((path: string, signal: AbortSignal) => request(path, signal));
+
+  useEffect(() => {
+    if (!active) return;
+    let current = true;
+    const refresh = () => {
+      void queuedClips(accountId, sessionId).then((value) => {
+        if (current) {
+          setClips(value);
+          setClipReadFailed(false);
+        }
+      }, () => {
+        if (current) setClipReadFailed(true);
+      });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 2_000);
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+    };
+  }, [accountId, active, sessionId]);
 
   useEffect(() => {
     if (!active) return;
@@ -228,6 +272,8 @@ export function SessionSummary({ sessionId, accountId, request, active, fixture,
   const disposition = data.disposition ?? unknownDisposition;
   const result = record?.state === 'ended' && analytics?.state === 'ready' ? analytics.result : null;
   const clipChoice = stored('rafiq-session-recording-' + sessionId);
+  const clipSummary = clipReadFailed ? 'Clip status is unavailable on this device.'
+    : clipUploadSummary(clips, clipChoice);
   const durable = sync?.durableItemIds.length ?? 0;
   const back = <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>;
   const retry = (scope: StatusScope) => failures[scope]?.retryable && <button
@@ -302,8 +348,13 @@ export function SessionSummary({ sessionId, accountId, request, active, fixture,
           </li>
           <li>
             <h2>Clip uploads (optional)</h2>
-            <span>{clipChoice === 'decline' ? 'Recording off for this session'
-              : 'Clip status is unavailable for this session.'}</span>
+            <span data-state={clipReadFailed ? 'unavailable'
+              : clips.some((clip) => clip.state === 'published') ? 'ready'
+              : clips.some((clip) => clip.state === 'unavailable') ? 'unavailable'
+                : clips.some((clip) => clip.state === 'truncated') ? 'truncated'
+                  : clips.some((clip) => ['queued', 'uploading', 'retryable'].includes(clip.state)) ? 'pending' : 'unavailable'}>
+              {clipSummary}
+            </span>
           </li>
         </ul>
       </section>

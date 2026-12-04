@@ -305,6 +305,12 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
       try {
         sessionStorage.setItem('rafiq-session-recording-' + sessionId, payload.readiness.recordingDecision === 'granted' ? 'saved' : 'decline');
         sessionStorage.setItem('rafiq-session-device-' + sessionId, payload.deviceId);
+        sessionStorage.setItem('rafiq-session-consent-' + sessionId, freshConsent.revision);
+        sessionStorage.setItem('rafiq-session-record-categories-' + sessionId,
+          JSON.stringify(freshSnapshot?.settings.behaviors ?? []));
+        sessionStorage.setItem('rafiq-session-record-context-' + sessionId,
+          JSON.stringify({ preSeconds: freshSnapshot?.settings.preSeconds ?? 3,
+            postSeconds: freshSnapshot?.settings.postSeconds ?? 3 }));
         sessionStorage.setItem('rafiq-session-camera-' + sessionId, appliedPreferences.cameraDeviceId ?? '');
         sessionStorage.setItem('rafiq-session-audio-' + sessionId, String(appliedPreferences.warningAudio));
         sessionStorage.setItem('rafiq-session-visibility-' + sessionId, appliedPreferences.warningVisibility);
