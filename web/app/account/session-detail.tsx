@@ -218,7 +218,7 @@ export function SessionDetail({ sessionId, accountId, request, active, headingRe
   const analyticsRetry = useRef<AbortController | null>(null);
   const restoreMetricsFocus = useRef(false);
   const [focusedMarker, setFocusedMarker] = useState<string | null>(null);
-  const read = useEffectEvent((path: string, signal: AbortSignal, method?: string, body?: object) =>
+  const read = useEffectEvent<GateRequest>((path, signal, method, body) =>
     request(path, signal, method, body));
 
   useEffect(() => {
