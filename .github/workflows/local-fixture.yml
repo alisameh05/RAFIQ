@@ -193,12 +193,12 @@ jobs:
           trap cleanup EXIT
           cat <<'YAML' | docker compose -f compose.yaml -f - run --detach --no-deps \
             --name "$container" --publish 127.0.0.1:3188:3188 worker-test \
-            python -m pytest -p no:cacheprovider tests/dat04_browser_api.py
+            python -u -m pytest -s -p no:cacheprovider tests/dat04_browser_api.py
           services:
             worker-test:
               networks: [data, default]
           YAML
-          curl --fail --silent --show-error --retry 25 --retry-connrefused --retry-delay 1 \
+          curl --fail --silent --show-error --retry 25 --retry-all-errors --retry-delay 1 --max-time 3 \
             http://127.0.0.1:3188/fixture --output /dev/null
           cd web
           RAFIQ_DAT04_BROWSER_API=http://127.0.0.1:3188 RAFIQ_LANDING_LOCAL=1 \
