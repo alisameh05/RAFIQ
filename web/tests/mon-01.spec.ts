@@ -9,6 +9,7 @@ const sessionsPath = '/api/v1/sessions';
 const api = 'https://accounts.example.test/api/v1';
 const deviceKeysPath = '/api/v1/device-keys';
 const qualificationPath = api + '/qualification/reaching';
+const durableReviewApi = process.env.RAFIQ_DAT04_BROWSER_API;
 const cameraId = 'synthetic-integrated-camera';
 const syntheticAccount = 'synthetic-account';
 const canonicalUuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
@@ -27,7 +28,7 @@ function respondToPreflight(route: Route) {
   return route.fulfill({ status: 204, headers: corsHeaders, body: '' });
 }
 
-async function signInFixture(page: Page, driver: string) {
+function fixtureIdentity(driver: string) {
   const userId = 'user_' + driver;
   const sessionId = 'sess_' + driver;
   const now = Math.floor(Date.now() / 1000);
@@ -37,6 +38,11 @@ async function signInFixture(page: Page, driver: string) {
     iat: now, nbf: now - 10, exp: now + 300, sts: 'active',
   });
   const token = data + '.' + sign('RSA-SHA256', Buffer.from(data), process.env.RAFIQ_LOCAL_CLERK_KEY!).toString('base64url');
+  return { userId, sessionId, token, now };
+}
+
+async function signInFixture(page: Page, driver: string) {
+  const { userId, sessionId, token, now } = fixtureIdentity(driver);
   await page.context().addCookies([
     { url: origin!, name: '__session', value: token },
     { url: origin!, name: '__client_uat', value: String(now) },
@@ -64,7 +70,9 @@ async function signInFixture(page: Page, driver: string) {
         },
       };
     };
-    let resources = authority(userId, sessionId, token);
+    const currentToken = document.cookie.split('; ').find((cookie) => cookie.startsWith('__session='))?.slice(10);
+    const claims = currentToken && JSON.parse(atob(currentToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    let resources = claims ? authority(claims.sub, claims.sid, currentToken!) : authority(userId, sessionId, token);
     const listeners = new Set<(resources: object) => void>();
     const clerk = {
       loaded: true, ...resources,
@@ -94,6 +102,7 @@ async function signInFixture(page: Page, driver: string) {
       for (const listener of listeners) listener(resources);
     });
   }, { userId, sessionId, token });
+  return token;
 }
 
 async function installCamera(page: Page, initial: 'granted' | 'denied', dark = false) {
@@ -668,12 +677,21 @@ function readyAnalytics(record: ReturnType<typeof endedRecord>, metrics: Array<{
   };
 }
 
-async function seedLocalEvidence(page: Page, sessionId: string, items: Record<string, unknown>[]) {
-  const keyId = randomUUID();
-  const deviceId = randomUUID();
+type EvidenceStorage = {
+  ownerId: string;
+  keyId: string;
+  deviceId: string;
+  keyVersion: string;
+  wrappedKey: string;
+  dataKey: string;
+};
+
+async function seedLocalEvidence(page: Page, sessionId: string, items: Record<string, unknown>[],
+  storage?: EvidenceStorage) {
   const wrappedKey = 'fixture-session-detail-key';
-  const dataKey = createHash('sha256').update(wrappedKey).digest('base64url');
-  await page.evaluate(async ({ ownerId, sessionId, keyId, deviceId, wrappedKey, dataKey, items }) => {
+  const inputs = storage ?? { ownerId: syntheticAccount, keyId: randomUUID(), deviceId: randomUUID(),
+    keyVersion: 'fixture-wrap-1', wrappedKey, dataKey: createHash('sha256').update(wrappedKey).digest('base64url') };
+  await page.evaluate(async ({ ownerId, sessionId, keyId, deviceId, keyVersion, wrappedKey, dataKey, items }) => {
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open('rafiq-private-store', 1);
       request.onupgradeneeded = () => {
@@ -704,7 +722,7 @@ async function seedLocalEvidence(page: Page, sessionId: string, items: Record<st
       const payload = btoa(JSON.stringify({ iv: encode(iv.buffer), ciphertext: encode(ciphertext) }))
         .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
       return {
-        itemId: item.itemId, ownerId, sessionId, deviceId, keyId, keyVersion: 'fixture-wrap-1',
+        itemId: item.itemId, ownerId, sessionId, deviceId, keyId, keyVersion,
         kind: item.kind, schemaVersion: item.schemaVersion, versions: item.versions,
         captureTime: item.captureTime, endMs: item.endMs ?? item.atMs ?? null,
         createdAt: item.captureTime, payload,
@@ -713,7 +731,7 @@ async function seedLocalEvidence(page: Page, sessionId: string, items: Record<st
     }));
     const transaction = database.transaction(['keys', 'items'], 'readwrite');
     transaction.objectStore('keys').put({
-      keyId, ownerId, deviceId, keyVersion: 'fixture-wrap-1',
+      keyId, ownerId, deviceId, keyVersion,
       algorithm: 'aes-kw-fixture', wrappedKey,
     });
     const store = transaction.objectStore('items');
@@ -725,7 +743,7 @@ async function seedLocalEvidence(page: Page, sessionId: string, items: Record<st
     });
     database.close();
   }, {
-    ownerId: syntheticAccount, sessionId, keyId, deviceId, wrappedKey, dataKey, items,
+    ...inputs, sessionId, items,
   });
   return items.map((item) => String(item.itemId));
 }
@@ -939,7 +957,7 @@ test('D07 decrypts local timeline evidence and keeps full-session metrics invari
       samples: [{ atMs: 7000, code: 'unrelatedCue', value: 0.2, unit: 'ratio' }] },
     { itemId: detectionOne, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
       captureTime: capturedAt, kind: 'detection', behavior: 'drowsiness', startMs: 3000, endMs: 6000,
-      confidence: 0.9, measurementRefs: [measurementId] },
+      confidence: 0.9, measurementRefs: [measurementId, randomUUID()] },
     { itemId: detectionTwo, sessionId: record.sessionId, schemaVersion: 'local-item-1', versions,
       captureTime: capturedAt, kind: 'detection', behavior: 'phoneUse', startMs: 5000, endMs: 8000,
       confidence: 0.8, measurementRefs: [] },
@@ -1005,6 +1023,7 @@ test('D07 decrypts local timeline evidence and keeps full-session metrics invari
     .filter({ hasText: 'Supporting measurements · Drowsiness' });
   await drowsinessMeasurements.getByText('Supporting measurements · Drowsiness').click();
   await expect(drowsinessMeasurements).toContainText('eyeClosure=0.6 ratio');
+  await expect(drowsinessMeasurements).toContainText('Some recorded supporting measurements are unavailable.');
   await expect(drowsinessMeasurements).not.toContainText('unrelatedCue');
   await page.setViewportSize({ width: 320, height: 900 });
   const pageWidth = await page.evaluate(() => ({
@@ -1056,11 +1075,31 @@ test('D08 shows resolved incident evidence and returns a warning to the visible 
   await main.getByRole('button', { name: 'Zoom in' }).click();
   await main.getByRole('button', { name: 'Later' }).click();
   await expect(main.getByRole('button', { name: 'Back to selected time' })).toBeVisible();
+  await main.getByRole('button', { name: 'Zoom in' }).click();
+  await expect(main.getByRole('status').filter({ hasText: 'Visible range' })).toHaveText(
+    'Visible range 0:00:11.250 to 0:00:18.750.');
+  await main.getByRole('button', { name: 'Zoom out' }).click();
   await main.getByRole('button', { name: 'Back to selected time' }).click();
   await expect(panel.getByRole('heading', { name: 'Warning details' })).toBeVisible();
   const visibleRange = main.locator('p').filter({ hasText: 'Visible range' });
   await expect(visibleRange).toContainText('0:00:00.000');
   await expect(visibleRange).toContainText('0:00:15.000');
+  const close = main.getByRole('button', { name: 'Close details' });
+  await close.focus();
+  await page.keyboard.press('Enter');
+  await expect(main.locator('.timeline-event-lane .timeline-marker-warning')).toBeFocused();
+  await expect(panel).toHaveCount(0);
+
+  const events = main.getByRole('region', { name: 'Visible range events' });
+  const warningRow = events.getByRole('button', { name: 'Warning: Drowsiness' });
+  await warningRow.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(events.getByRole('button', { name: 'Read selected details' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(panel.getByRole('heading', { name: 'Warning details' })).toBeFocused();
+  await close.click();
+  await expect(warningRow).toBeFocused();
 });
 
 test('D07 preserves loaded session evidence and range when analytics fail transiently', async ({ page }) => {
@@ -1116,6 +1155,40 @@ test('D07 preserves loaded session evidence and range when analytics fail transi
   await expect(retry).toHaveCount(0);
   expect(analyticsReads).toBe(2);
   await expect(main.getByRole('region', { name: 'Full-session metrics' })).toBeFocused();
+});
+
+test('D07 opens the authorized timeline while analytics are loading and rejects a mismatched result', async ({ page }) => {
+  await signInFixture(page, 'd07-analytics-scope');
+  const record = { ...endedRecord(), analyticsState: 'ready' };
+  await summaryFixture(page, record);
+  await page.goto(origin + '/healthz');
+  await seedLocalEvidence(page, record.sessionId, [{
+    itemId: randomUUID(), sessionId: record.sessionId, schemaVersion: 'local-item-1', versions: record.versions,
+    captureTime: record.startedAt, kind: 'observationInterval', startMs: 0, endMs: 12000,
+    status: 'usable', reason: null, observableBehaviors: ['drowsiness'],
+  }]);
+  let releaseAnalytics!: () => void;
+  const analyticsPending = new Promise<void>((resolve) => { releaseAnalytics = resolve; });
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', async (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    await analyticsPending;
+    const result = readyAnalytics(record, [{ code: 'incidents', value: 73, unit: 'count', denominator: null }]);
+    return route.fulfill({ json: { ...result, result: {
+      ...result.result, versions: { catalog: 'fixture-1', model: 'fixture-1', policy: 'different-policy' },
+    } } });
+  });
+
+  const main = page.getByRole('main');
+  try {
+    await page.goto(origin + '/account/detail?session=' + record.sessionId);
+    await expect(main.getByRole('region', { name: 'Timeline plot' })).toBeVisible();
+    await expect(main.getByRole('status').filter({ hasText: 'Loading validated analytics' })).toBeVisible();
+  } finally {
+    releaseAnalytics();
+  }
+  await expect(main.getByRole('status').filter({ hasText: 'Validated analytics are unavailable' })).toBeVisible();
+  await expect(main.getByText('73 count')).toHaveCount(0);
+  await expect(main.getByRole('region', { name: 'Timeline plot' })).toBeVisible();
 });
 
 test('D07 labels confirmed zero detections and absent usable observation', async ({ page }) => {
@@ -1348,11 +1421,14 @@ test.describe('D06 local timezone rendering', () => {
         : route.fulfill({ json: { items: [record], nextCursor: null } }));
 
     await page.goto(origin + '/account/sessions');
+    await page.setViewportSize({ width: 640, height: 900 });
+    await page.locator('html').evaluate((root) => { root.style.zoom = '2'; });
     const link = page.locator(`[data-history-row="${sessionId}"]`);
     const row = link.locator('xpath=ancestor::li');
     await expect(row).toContainText('Nov 30');
     await expect(row).toContainText('Dec 1');
     await expect(row).toContainText('4 min');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(640);
     await link.focus();
     await page.keyboard.press('Enter');
     const main = page.getByRole('main');
@@ -1372,76 +1448,188 @@ test.describe('D06 local timezone rendering', () => {
     await warningMarker.focus();
     await page.keyboard.press('Enter');
     await expect(main.getByRole('heading', { name: /Warning details/ })).toBeVisible();
-    await page.setViewportSize({ width: 640, height: 900 });
+    expect(await page.locator('html').evaluate((root) => getComputedStyle(root).zoom)).toBe('2');
     const zoomWidth = await page.evaluate(() => ({
       viewport: document.documentElement.clientWidth,
       content: document.documentElement.scrollWidth,
     }));
     expect(zoomWidth.content).toBeLessThanOrEqual(zoomWidth.viewport);
+    const back = page.getByRole('link', { name: 'Back to Sessions' });
+    await expect(back).toHaveAttribute('href', /historyReturn=/);
+    await back.focus();
+    await page.keyboard.press('Enter');
+    await expect(link).toBeFocused();
+    await page.locator('html').evaluate((root) => { root.style.zoom = ''; });
     await page.setViewportSize({ width: 320, height: 900 });
     const narrowWidth = await page.evaluate(() => ({
       viewport: document.documentElement.clientWidth,
       content: document.documentElement.scrollWidth,
     }));
     expect(narrowWidth.content).toBeLessThanOrEqual(narrowWidth.viewport);
-    const back = page.getByRole('link', { name: 'Back to Sessions' });
-    await expect(back).toHaveAttribute('href', /historyReturn=/);
-    await back.click();
-    await expect(link).toBeFocused();
   });
 });
 
-test('D06 restores the same older row after Browser Back and authorized in-app Back', async ({ page }) => {
-  await signInFixture(page, 'd06-back');
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  const older = Array.from({ length: 18 }, (_, index) => endedRecord(randomUUID(), 30 - index));
-  const opened = older[10];
-  const newest = endedRecord(randomUUID(), 45);
-  await summaryFixture(page, opened);
-  let olderReads = 0;
-  let removeOpened = false;
-  let expireCursor = false;
-  await page.route((url) => url.origin + url.pathname === sessionsApi, async (route) => {
+for (const analyticsState of ['pending', 'ready'] as const) {
+  test('D06 restores older ' + analyticsState + ' review after browser and in-app Back', async ({ page }) => {
+    await signInFixture(page, 'd06-back');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const older = Array.from({ length: 18 }, (_, index) => ({
+      ...endedRecord(randomUUID(), 30 - index), analyticsState,
+    }));
+    const opened = older[10];
+    const newest = endedRecord(randomUUID(), 45);
+    const { sessions } = await routeApi(page);
+    for (const record of older) sessions.set(record.sessionId, record);
+    const heading = analyticsState === 'ready' ? 'Session Detail' : 'Session ended';
+    let olderReads = 0;
+    let removeOpened = false;
+    let expireCursor = false;
+    await page.route((url) => url.origin + url.pathname === sessionsApi, async (route) => {
+      if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+      const cursor = new URL(route.request().url()).searchParams.get('cursor');
+      if (!cursor) return route.fulfill({ json: { items: [newest], nextCursor: 'older' } });
+      olderReads += 1;
+      if (expireCursor) return route.fulfill({ status: 404, json: { code: 'resource_unavailable' } });
+      return route.fulfill({ json: {
+        items: removeOpened ? older.filter((row) => row !== opened) : older, nextCursor: null,
+      } });
+    });
+
+    await page.goto(origin + '/account/sessions');
+    await page.getByRole('button', { name: 'Older sessions' }).click();
+    await expect(page.getByRole('heading', { name: 'Session history' })).toBeFocused();
+    const row = page.locator(`[data-history-row="${opened.sessionId}"]`);
+    await row.scrollIntoViewIfNeeded();
+    const before = await row.evaluate((link) => link.closest('li')!.getBoundingClientRect().top);
+    await row.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+    await page.goBack();
+    await expect(row).toBeFocused();
+    expect(Math.abs(await row.evaluate((link) => link.closest('li')!.getBoundingClientRect().top) - before)).toBeLessThan(4);
+    expect(olderReads).toBe(2);
+
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+    removeOpened = true;
+    await page.getByRole('link', { name: 'Back to Sessions' }).click();
+    const nearby = page.locator(`[data-history-row="${older[9].sessionId}"]`);
+    await expect(nearby).toBeFocused();
+    await expect(row).toHaveCount(0);
+    expect(olderReads).toBe(3);
+
+    await nearby.click();
+    await expect(page.getByRole('link', { name: 'Back to Sessions' })).toBeVisible();
+    expireCursor = true;
+    await page.getByRole('link', { name: 'Back to Sessions' }).click();
+    await expect(page.getByRole('heading', { name: 'Session history' })).toBeFocused();
+    await expect(page.locator(`[data-history-row="${newest.sessionId}"]`)).toBeVisible();
+    await expect(nearby).toHaveCount(0);
+  });
+}
+
+test('D06 and P08 keep driver A’s stored evidence hidden after driver B signs in before Back', async ({ page, request }) => {
+  const driverAToken = await signInFixture(page, 'd06-driver-a');
+  const driverB = fixtureIdentity('d06-driver-b');
+  let persisted: {
+    driverBSessionId: string;
+    privateRecord: ReturnType<typeof endedRecord>;
+    storage: EvidenceStorage;
+    evidence: Record<string, unknown>[];
+  } | undefined;
+  if (durableReviewApi) {
+    const response = await request.get(durableReviewApi + '/fixture');
+    expect(response.ok()).toBe(true);
+    persisted = await response.json();
+  }
+  const driverBSessionId = persisted?.driverBSessionId ?? randomUUID();
+  const privateRecord = persisted?.privateRecord ?? { ...endedRecord(), analyticsState: 'ready' };
+  if (!persisted) await summaryFixture(page, privateRecord);
+  await page.goto(origin + '/healthz');
+  await seedLocalEvidence(page, privateRecord.sessionId, persisted ? persisted.evidence : [{
+    itemId: randomUUID(), sessionId: privateRecord.sessionId, schemaVersion: 'local-item-1',
+    versions: privateRecord.versions, captureTime: privateRecord.startedAt, kind: 'observationInterval',
+    startMs: 0, endMs: 12000, status: 'usable', reason: null, observableBehaviors: ['drowsiness'],
+  }], persisted?.storage);
+
+  let requestedPrivatePageAsB = false;
+  const driverBRecord = { ...endedRecord(), sessionId: driverBSessionId };
+  const isSessionList = (route: Route) => new URL(route.request().url()).pathname === sessionsPath;
+  await page.route(api + '/**', async (route) => {
     if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
-    const cursor = new URL(route.request().url()).searchParams.get('cursor');
-    if (!cursor) return route.fulfill({ json: { items: [newest], nextCursor: 'older' } });
-    olderReads += 1;
-    if (expireCursor) return route.fulfill({ status: 404, json: { code: 'resource_unavailable' } });
-    return route.fulfill({ json: {
-      items: removeOpened ? older.filter((row) => row !== opened) : older, nextCursor: null,
-    } });
+    const url = new URL(route.request().url());
+    const auth = route.request().headers().authorization;
+    const isDriverB = auth === 'Bearer ' + driverB.token;
+    if (!isDriverB && auth !== 'Bearer ' + driverAToken) {
+      return route.fulfill({ status: 401, json: { code: 'authentication_required' } });
+    }
+    if (url.pathname === deviceKeysPath + '/unwrap') {
+      expect(Object.keys(route.request().postDataJSON()).sort()).toEqual([
+        'algorithm', 'deviceId', 'keyId', 'keyVersion', 'wrappedKey',
+      ]);
+    }
+    const older = url.searchParams.has('cursor');
+    if (isDriverB && isSessionList(route) && older) requestedPrivatePageAsB = true;
+    if (durableReviewApi) {
+      const response = await route.fetch({ url: durableReviewApi + url.pathname + url.search, headers: {
+        'x-rafiq-fixture-driver': isDriverB ? 'b' : 'a',
+        'content-type': 'application/json',
+      } });
+      return route.fulfill({ response, headers: { ...response.headers(), ...corsHeaders } });
+    }
+    if (isSessionList(route)) {
+      if (isDriverB) return route.fulfill({ json: { items: [driverBRecord], nextCursor: null } });
+      return route.fulfill({ json: { items: older ? [privateRecord] : [endedRecord()], nextCursor: older ? null : 'older' } });
+    }
+    if (!isDriverB) return route.fallback();
+    return url.pathname === accountPath
+      ? route.fulfill({ json: { accountId: 'synthetic-account-b', verified: true, status: 'active' } })
+      : route.fulfill({ status: 404, json: { code: 'resource_unavailable' } });
   });
 
   await page.goto(origin + '/account/sessions');
+  if (persisted) await expect(page.getByText('Syncing records', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Older sessions' }).click();
-  await expect(page.getByRole('heading', { name: 'Session history' })).toBeFocused();
-  const row = page.locator(`[data-history-row="${opened.sessionId}"]`);
-  await row.scrollIntoViewIfNeeded();
-  const before = await row.evaluate((link) => link.closest('li')!.getBoundingClientRect().top);
-  await row.focus();
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+  await page.locator('[data-history-row="' + privateRecord.sessionId + '"]').click();
+  const timeline = page.getByRole('region', { name: 'Timeline plot' });
+  await expect(timeline).toBeVisible();
+  if (persisted) {
+    await expect(page.getByText('12,000 ms')).toBeVisible();
+    await page.getByRole('region', { name: 'Visible range events' }).getByRole('button', { name: /^Incident/ }).click();
+    await expect(page.getByRole('heading', { name: /^Incident details/ })).toBeVisible();
+    await expect(page.getByText('Overlap: 1.000 s')).toBeVisible();
+    await expect(page.locator('.incident-evidence').getByText(/Combined warning: Drowsiness and Phone use/)).toBeVisible();
+  }
+  const staleLink = page.url();
+
+  await page.context().addCookies([
+    { url: origin!, name: '__session', value: driverB.token },
+    { url: origin!, name: '__client_uat', value: String(driverB.now) },
+  ]);
+  await page.evaluate((driver) => window.dispatchEvent(new CustomEvent('rafiq-fixture-switch', { detail: driver })), driverB);
+  await expect(page.getByRole('heading', { name: 'Unavailable link' })).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem('rafiq-history-return'))).toBeNull();
+
+  function watchForPrivateFlash(sessionId: string) {
+    const selector = '[data-history-row="' + sessionId + '"], .timeline-grid';
+    new MutationObserver(() => {
+      if (Array.from(document.querySelectorAll(selector)).some((element) => element.getClientRects().length > 0)) {
+        sessionStorage.setItem('rafiq-fixture-private-flash', '1');
+      }
+    }).observe(document, { subtree: true, childList: true, attributes: true });
+  }
+  await page.evaluate(watchForPrivateFlash, privateRecord.sessionId);
+  await page.addInitScript(watchForPrivateFlash, privateRecord.sessionId);
   await page.goBack();
-  await expect(row).toBeFocused();
-  expect(Math.abs(await row.evaluate((link) => link.closest('li')!.getBoundingClientRect().top) - before)).toBeLessThan(4);
-  expect(olderReads).toBe(2);
+  await expect(page.locator('[data-history-row="' + driverBSessionId + '"]')).toBeVisible();
+  expect(requestedPrivatePageAsB).toBe(false);
 
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('heading', { name: 'Session ended' })).toBeVisible();
-  removeOpened = true;
+  await page.goto(staleLink);
+  await expect(page.getByRole('heading', { name: 'Unavailable link' })).toBeFocused();
+  await expect(timeline).toHaveCount(0);
   await page.getByRole('link', { name: 'Back to Sessions' }).click();
-  const nearby = page.locator(`[data-history-row="${older[9].sessionId}"]`);
-  await expect(nearby).toBeFocused();
-  await expect(row).toHaveCount(0);
-  expect(olderReads).toBe(3);
-
-  await nearby.click();
-  await expect(page.getByRole('link', { name: 'Back to Sessions' })).toBeVisible();
-  expireCursor = true;
-  await page.getByRole('link', { name: 'Back to Sessions' }).click();
-  await expect(page.getByRole('heading', { name: 'Session history' })).toBeFocused();
-  await expect(page.locator(`[data-history-row="${newest.sessionId}"]`)).toBeVisible();
-  await expect(nearby).toHaveCount(0);
+  await expect(page.locator('[data-history-row="' + driverBSessionId + '"]')).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem('rafiq-fixture-private-flash'))).toBeNull();
 });
 
 test('D06 discards a saved return from another owner before requesting any older page', async ({ page }) => {

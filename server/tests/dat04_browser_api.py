@@ -1,0 +1,148 @@
+"""Serve the durable DAT-04 fixture to the isolated Playwright run."""
+
+import json
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from os import urandom
+from uuid import uuid4
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from sqlalchemy import text
+
+from fixture.analytics import ValidatedAnalytics
+from test_accounts import accounts, published_conditions
+from test_sessions import SESSIONS, VERSIONS, admitted_driver, start_body
+from test_sync import DEVICE_KEYS, registration, sync_item, token
+
+
+def test_serve_dat04_browser(accounts, published_conditions):
+    client, identity, engine = accounts
+
+    def credentials():
+        return identity(claims={"exp": int(datetime.now(timezone.utc).timestamp()) + 300})
+
+    subject_a, credentials_a = credentials()
+    headers_a, owner_a = admitted_driver(client, lambda: (subject_a, credentials_a))
+    headers_b, _ = admitted_driver(client, credentials)
+    started = datetime.now(timezone.utc).replace(microsecond=123456) - timedelta(minutes=5)
+    finished = started + timedelta(seconds=30)
+    ids = sorted(str(uuid4()) for _ in range(26))
+    oldest, driver_b_session = ids[0], str(uuid4())
+    device = uuid4()
+    raw_key = b"t" * 32
+    key = registration(device, raw_key=raw_key)
+
+    def start(session_id, headers, when, device_id=None):
+        response = client.put(f"{SESSIONS}/{session_id}", headers=headers,
+                              json=start_body(device=device_id, startedAt=when.isoformat()))
+        assert response.status_code == 201, response.json()
+
+    for session_id in ids:
+        start(session_id, headers_a, started, device if session_id == oldest else None)
+    start(driver_b_session, headers_b, started)
+    assert client.put(DEVICE_KEYS, headers=headers_a, json=key).status_code == 200
+    path = f"{SESSIONS}/{oldest}"
+    def evidence_item(kind, **fields):
+        return {"itemId": str(uuid4()), "sessionId": oldest, "schemaVersion": "local-item-1",
+                "versions": VERSIONS, "captureTime": started.isoformat(), "kind": kind, **fields}
+
+    observation = evidence_item("observationInterval", startMs=0, endMs=12000, status="usable",
+                                reason=None, observableBehaviors=["drowsiness", "phoneUse"])
+    drowsiness = evidence_item("detection", behavior="drowsiness", startMs=3000, endMs=6000,
+                               confidence=0.9, measurementRefs=[])
+    phone_use = evidence_item("detection", behavior="phoneUse", startMs=5000, endMs=8000,
+                               confidence=0.8, measurementRefs=[])
+    detection_ids = [drowsiness["itemId"], phone_use["itemId"]]
+    incident = evidence_item("incident", startMs=3000, endMs=8000, detectionIds=detection_ids)
+    warning = evidence_item("warning", incidentId=incident["itemId"], detectionIds=detection_ids,
+                            level=2, atMs=6000)
+    evidence = [observation, drowsiness, phone_use, incident, warning]
+
+    def sync_envelope(item):
+        aad = json.dumps({"ownerId": owner_a, "sessionId": oldest, "deviceId": str(device),
+                          "keyId": key["keyId"], "itemId": item["itemId"]}, separators=(",", ":")).encode()
+        iv = urandom(12)
+        ciphertext = AESGCM(raw_key).encrypt(iv, json.dumps(item).encode(), aad)
+        payload = token(json.dumps({"iv": token(iv), "ciphertext": token(ciphertext)}).encode())
+        envelope = sync_item(item["itemId"], payload=payload, end_ms=item.get("endMs", item.get("atMs")))
+        return {**envelope, "kind": item["kind"]}
+
+    recorded = client.put(f"{path}/sync", headers=headers_a, json={
+        "keyId": key["keyId"], "items": [sync_envelope(item) for item in evidence],
+    })
+    assert recorded.status_code == 200, recorded.json()
+    assert [receipt["status"] for receipt in recorded.json()["receipts"]] == ["committed"] * len(evidence)
+    assert client.put(f"{path}/finalization", headers=headers_a, json={
+        "kind": "normal", "endedAt": finished.isoformat(), "elapsedMs": 30000,
+        "requiredItemIds": [item["itemId"] for item in evidence],
+    }).status_code == 200
+
+    # Publish a synthetic validated result through the same fixture runtime role
+    # used by the existing analytics contract tests.
+    provenance = {
+        "inputRevision": "dat04-browser-1", "methodVersion": "fixture-1",
+        "analysisVersion": "fixture-1", "observationUnit": "session", "seed": None,
+        "validation": {"independentRerun": True, "matchingCounts": True, "maxAbsoluteError": 0.0,
+                       "reviewer": "fixture-reviewer", "reviewedAt": finished.isoformat(),
+                       "publicationRevision": "fixture-1"},
+    }
+    result = {
+        "sessionId": oldest, "versions": VERSIONS, "provenance": provenance, "behaviors": ["drowsiness"],
+        "metrics": [{"code": "monitoredMs", "value": 12000.0, "unit": "ms", "denominator": None}],
+        "limitations": [],
+    }
+    result = ValidatedAnalytics.model_validate(result).model_dump(mode="json")
+    with engine.begin() as connection:
+        connection.execute(text("SELECT set_config('rafiq.driver_subject', :subject, true)"),
+                           {"subject": subject_a})
+        connection.execute(text("UPDATE rafiq_fixture.sessions SET state = 'syncing' WHERE id = :session"),
+                           {"session": ids[-1]})
+        connection.execute(text("""
+            UPDATE rafiq_fixture.sessions SET analytics_state = 'ready' WHERE id = :session
+        """), {"session": oldest})
+        connection.execute(text("""
+            INSERT INTO rafiq_fixture.analytics_results (session_id, driver_id, versions, provenance, result)
+            VALUES (:session, :owner, CAST(:versions AS jsonb), CAST(:provenance AS jsonb), CAST(:result AS jsonb))
+        """), {"session": oldest, "owner": owner_a, "versions": json.dumps(VERSIONS),
+               "provenance": json.dumps(result["provenance"]), "result": json.dumps(result)})
+
+    assert client.get(f"{path}/analytics", headers=headers_a).json()["state"] == "ready"
+    fixture = {
+        "privateRecord": client.get(path, headers=headers_a).json(),
+        "driverBSessionId": driver_b_session,
+        "storage": {"ownerId": owner_a, "dataKey": token(raw_key), **key},
+        "evidence": evidence,
+    }
+
+    class FixtureHandler(BaseHTTPRequestHandler):
+        def send_content(self, status, content):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        def relay(self):
+            # The two fixture labels select real, independently authenticated
+            # API credentials. Ownership and pagination are decided by FastAPI.
+            driver = self.headers.get("X-RAFIQ-Fixture-Driver")
+            if driver not in ("a", "b") or not self.path.startswith("/api/v1/"):
+                self.send_content(404, b"{}")
+                return
+            headers = dict(headers_a if driver == "a" else headers_b)
+            headers["Content-Type"] = "application/json"
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            response = client.request(self.command, self.path, headers=headers, content=body)
+            self.send_content(response.status_code, response.content)
+
+        def do_GET(self):
+            if self.path == "/fixture":
+                self.send_content(200, json.dumps(fixture).encode())
+                return
+            self.relay()
+
+        def do_POST(self):
+            self.relay()
+
+    with ThreadingHTTPServer(("0.0.0.0", 3188), FixtureHandler) as bridge:
+        bridge.serve_forever()

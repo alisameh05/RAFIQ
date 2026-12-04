@@ -182,6 +182,27 @@ jobs:
         run: |
           docker compose stop worker
           docker compose run --build --rm --no-deps worker-test
+      - name: Verify DAT-04 browser access through the authenticated database fixture
+        shell: bash
+        run: |
+          container="${COMPOSE_PROJECT_NAME}-dat04"
+          cleanup() {
+            if [[ $? -ne 0 ]]; then docker logs "$container" || true; fi
+            docker rm -f "$container" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          cat <<'YAML' | docker compose -f compose.yaml -f - run --detach --no-deps \
+            --name "$container" --publish 127.0.0.1:3188:3188 worker-test \
+            python -u -m pytest -s -p no:cacheprovider tests/dat04_browser_api.py
+          services:
+            worker-test:
+              networks: [data, default]
+          YAML
+          curl --fail --silent --show-error --retry 25 --retry-all-errors --retry-delay 1 --max-time 3 \
+            http://127.0.0.1:3188/fixture --output /dev/null
+          cd web
+          RAFIQ_DAT04_BROWSER_API=http://127.0.0.1:3188 RAFIQ_LANDING_LOCAL=1 \
+            npm run test:e2e -- mon-01.spec.ts --grep 'driver B signs in before Back'
       - name: Recreate containers and verify persisted result
         run: |
           docker compose down
