@@ -491,3 +491,11 @@
   .timeline-row { grid-template-columns: 7rem minmax(0, 1fr); }
   .timeline-grid { min-inline-size: 32rem; }
 }
+
+.privacy-settings { max-width: 46rem; }
+.privacy-settings > section { padding-block: 1rem; border-bottom: 1px solid currentColor; }
+.privacy-settings table { width: 100%; border-collapse: collapse; text-align: left; }
+.privacy-settings th, .privacy-settings td { padding: .65rem .5rem; border-bottom: 1px solid currentColor; }
+.privacy-settings details { padding-block: .5rem; }
+.privacy-settings summary { cursor: pointer; }
+.deletion-action { color: #a91c2b; }

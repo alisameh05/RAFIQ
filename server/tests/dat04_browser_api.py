@@ -11,7 +11,9 @@ from sqlalchemy import text
 
 from fixture.analytics import ValidatedAnalytics
 from test_accounts import accounts, published_conditions
-from test_clips import CLIPS, clip_registration, enable_recording
+from test_clips import (
+    CLIPS, admitted_session, clip_registration, enable_recording, padded_webm, register_incident,
+)
 from test_sessions import SESSIONS, VERSIONS, admitted_driver, start_body
 from test_sync import DEVICE_KEYS, registration, sync_item, token
 
@@ -120,6 +122,18 @@ def test_serve_dat04_browser(accounts, published_conditions):
     registered = client.put(incident_path, headers=headers_a,
                             params={"behaviors": "drowsiness,phoneUse", "startMs": 3000})
     assert registered.status_code == 200, registered.content
+    lifecycle_a, lifecycle_owner = admitted_driver(client, credentials)
+    lifecycle_b, lifecycle_other = admitted_driver(client, credentials)
+    lifecycle_consent = enable_recording(client, lifecycle_a)["revision"]
+    lifecycle_session = admitted_session(client, lifecycle_a, consent=lifecycle_consent)
+    lifecycle_survivor = admitted_session(client, lifecycle_b, recording=False)
+    lifecycle_incident, lifecycle_clip = str(uuid4()), str(uuid4())
+    register_incident(client, lifecycle_a, lifecycle_session, lifecycle_incident)
+    lifecycle_clip_path = f"{CLIPS}/{lifecycle_clip}"
+    assert client.put(lifecycle_clip_path, headers=lifecycle_a,
+                      json=clip_registration(lifecycle_incident, lifecycle_consent)).status_code == 201
+    assert client.put(lifecycle_clip_path + "/content", content=padded_webm(),
+                      headers={**lifecycle_a, "Content-Type": "video/webm"}).status_code == 200
     fixture = {
         "privateRecord": client.get(path, headers=headers_a).json(),
         "driverBSessionId": driver_b_session,
@@ -128,7 +142,10 @@ def test_serve_dat04_browser(accounts, published_conditions):
         "clipId": clip_id,
         "incidentId": incident_id,
         "capturedAt": (started + timedelta(seconds=2)).isoformat(),
+        "lifecycle": {"owner": lifecycle_owner, "other": lifecycle_other, "session": lifecycle_session,
+                      "survivor": lifecycle_survivor, "incident": lifecycle_incident, "clip": lifecycle_clip},
     }
+    credentials_by_driver = {"a": headers_a, "b": headers_b, "lifecycle-a": lifecycle_a, "lifecycle-b": lifecycle_b}
 
     class FixtureHandler(BaseHTTPRequestHandler):
         def send_content(self, status, content, headers=None):
@@ -145,10 +162,10 @@ def test_serve_dat04_browser(accounts, published_conditions):
             # The two fixture labels select real, independently authenticated
             # API credentials. Ownership and pagination are decided by FastAPI.
             driver = self.headers.get("X-RAFIQ-Fixture-Driver")
-            if driver not in ("a", "b") or not self.path.startswith("/api/v1/"):
+            if driver not in credentials_by_driver or not self.path.startswith("/api/v1/"):
                 self.send_content(404, b"{}")
                 return
-            headers = dict(headers_a if driver == "a" else headers_b)
+            headers = dict(credentials_by_driver[driver])
             headers["Content-Type"] = "application/json"
             if self.headers.get("Range"):
                 headers["Range"] = self.headers["Range"]
@@ -187,5 +204,6 @@ def test_serve_dat04_browser(accounts, published_conditions):
                                    content=data)
             self.send_content(published.status_code, published.content, published.headers)
 
-    with ThreadingHTTPServer((getenv("RAFIQ_BROWSER_FIXTURE_BIND", "0.0.0.0"), 3188), FixtureHandler) as bridge:
+    port = int(getenv("RAFIQ_BROWSER_FIXTURE_PORT", "3188"))
+    with ThreadingHTTPServer((getenv("RAFIQ_BROWSER_FIXTURE_BIND", "0.0.0.0"), port), FixtureHandler) as bridge:
         bridge.serve_forever()

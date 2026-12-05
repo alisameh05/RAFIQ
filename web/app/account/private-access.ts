@@ -1,6 +1,8 @@
 export type PrivateAccessChange =
   | { type: 'identityChanged' | 'signedOut' | 'authorityExpired'; sessionId: string }
-  | { type: 'restricted'; userId: string; sessionId: string; supportContact?: string };
+  | { type: 'restricted'; userId: string; sessionId: string; supportContact?: string }
+  | { type: 'accountDeleted'; userId: string; accountId: string }
+  | { type: 'sessionDeleted' | 'clipDeleted'; accountId: string; resourceId: string };
 
 const channelName = 'rafiq-private-access';
 const localChangeEvent = channelName + ':change';

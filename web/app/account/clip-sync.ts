@@ -1,6 +1,8 @@
 'use client';
 
-import { clipNeedsTransfer, decryptQueuedClip, queuedClips, updateClipTransfer } from './clip-private-store';
+import {
+  clipNeedsTransfer, clipQueueExpired, clipQueueRemaining, decryptQueuedClip, queuedClips, updateClipTransfer,
+} from './clip-private-store';
 import type { KeyHandle, KeyRegistration } from './private-store';
 import { pendingRecordingWithdrawal } from './recording-consent';
 import { GateProblem, type GateRequest } from './session-contract';
@@ -19,11 +21,12 @@ export async function syncQueuedClips({ accountId, sessionId, deviceId, request,
     if (!clipNeedsTransfer(clip) || clip.deviceId !== deviceId || (clip.retryAt ?? 0) > Date.now()) continue;
     if (pendingRecordingWithdrawal(accountId)) return;
     const path = '/clips/' + clip.clipId;
-    const expired = clip.state === 'checkingExpiry';
+    const expired = clip.state === 'checkingExpiry' || clipQueueExpired(clip);
     try {
       if (expired) {
         // A lost acknowledgment may already have committed a clip. Check
         // metadata without unlocking or sending footage beyond the queue window.
+        await queuedClips(accountId, sessionId);
         const status = await request(path, signal);
         signal.throwIfAborted();
         if (status.state === 'available') await updateClipTransfer(clip.clipId, 'published', null);
@@ -47,14 +50,32 @@ export async function syncQueuedClips({ accountId, sessionId, deviceId, request,
         await updateClipTransfer(clip.clipId, 'unavailable', String(registered.unavailableReason ?? 'transferRejected'));
         continue;
       }
+      if (registered.state === 'available') {
+        await updateClipTransfer(clip.clipId, 'published', null);
+        continue;
+      }
+      if (clipQueueExpired(clip)) {
+        await queuedClips(accountId, sessionId);
+        continue;
+      }
       const handle = await unlock(clip.keyRegistration);
+      if (clipQueueExpired(clip)) {
+        await queuedClips(accountId, sessionId);
+        continue;
+      }
       if (handle.deviceId !== deviceId || (clip.keyRegistration && handle.keyId !== clip.keyRegistration.keyId)) {
         throw new Error('The driver and device key does not match the queued clip');
       }
       const blob = await decryptQueuedClip(handle.key, clip);
       signal.throwIfAborted();
       if (pendingRecordingWithdrawal(accountId)) return;
-      const result = await request(path + '/content', signal, 'PUT', blob);
+      const remaining = clipQueueRemaining(clip);
+      if (remaining <= 0) {
+        await queuedClips(accountId, sessionId);
+        continue;
+      }
+      const transfer = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(remaining))]);
+      const result = await request(path + '/content', transfer, 'PUT', blob);
       signal.throwIfAborted();
       if (result.state === 'available') await updateClipTransfer(clip.clipId, 'published', null);
       else if (result.state === 'unavailable') {
@@ -64,6 +85,10 @@ export async function syncQueuedClips({ accountId, sessionId, deviceId, request,
       }
     } catch (error) {
       if (signal.aborted || pendingRecordingWithdrawal(accountId)) return;
+      if (!expired && clipQueueExpired(clip)) {
+        await queuedClips(accountId, sessionId);
+        continue;
+      }
       if (error instanceof GateProblem && ['authentication_required', 'verification_required',
         'account_restricted', 'controlled_use_required'].includes(error.code)) return;
       const status = error instanceof GateProblem ? error.status : undefined;

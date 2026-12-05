@@ -1964,3 +1964,113 @@ for (const denial of [
     await expect(neutralFailure).toHaveCount(0);
   });
 }
+
+test('DAT-03 deletes clip, session and account with keyboard confirmation and reconciliation', async ({ page, request }) => {
+  test.skip(!durableReviewApi, 'Requires the authenticated PostgreSQL fixture.');
+  test.setTimeout(60_000);
+  const { lifecycle } = await (await request.get(durableReviewApi + '/fixture')).json();
+  await signInFixture(page, 'dat03-driver-a');
+  const clip = '/api/v1/clips/' + lifecycle.clip;
+  const session = sessionsPath + '/' + lifecycle.session;
+  let clipDeletes = 0;
+  let clipChecks = 0;
+  let accountDeletes = 0;
+  let accountChecks = 0;
+  await page.route(api + '/**', async (route) => {
+    const method = route.request().method();
+    if (method === 'OPTIONS') return route.fulfill({
+      status: 204, headers: { ...corsHeaders, 'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS' },
+    });
+    const { pathname, search } = new URL(route.request().url());
+    if (pathname === clip && method === 'DELETE') clipDeletes += 1;
+    if (pathname === clip + '/deletion') clipChecks += 1;
+    if (pathname === accountPath + '/deletion') accountChecks += 1;
+    const response = await route.fetch({ url: durableReviewApi + pathname + search, headers: {
+      'x-rafiq-fixture-driver': 'lifecycle-a', 'content-type': 'application/json',
+    } });
+    if (pathname === clip && method === 'DELETE' && clipDeletes === 1) {
+      expect(response.status()).toBe(204);
+      return route.abort('failed');
+    }
+    if (pathname === accountPath && method === 'DELETE') {
+      accountDeletes += 1;
+      expect(response.status()).toBe(202);
+      return route.abort('failed');
+    }
+    return route.fulfill({ response, headers: { ...response.headers(), ...corsHeaders } });
+  });
+
+  await page.goto(origin + '/account/privacy');
+  await expect(page.getByRole('rowheader', { name: 'Clip waiting to upload' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open Clips' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open Sessions' })).toBeVisible();
+  const dialog = page.getByRole('alertdialog');
+  await page.goto(origin + '/account/replay?clip=' + lifecycle.clip);
+  const deleteClip = page.getByRole('button', { name: 'Delete clip', exact: true });
+  await deleteClip.click();
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(deleteClip).toBeFocused();
+  expect(clipDeletes).toBe(0);
+  await deleteClip.click();
+  await dialog.getByRole('button', { name: 'Delete clip' }).click();
+  await page.waitForURL('**/account/clips');
+  await expect(page.getByText('Clip deleted', { exact: true })).toBeVisible();
+  expect(clipDeletes).toBe(1);
+  expect(clipChecks).toBe(1);
+  const driverA = { 'x-rafiq-fixture-driver': 'lifecycle-a' };
+  const driverB = { 'x-rafiq-fixture-driver': 'lifecycle-b' };
+  const sync = await request.get(durableReviewApi + session + '/sync', { headers: driverA });
+  expect((await sync.json()).durableItemIds).toContain(lifecycle.incident);
+  expect((await request.get(durableReviewApi + clip + '/content', { headers: driverA })).status()).toBe(404);
+
+  await page.goto(origin + '/account/detail?session=' + lifecycle.session);
+  await page.getByRole('button', { name: 'Delete session', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Delete session' }).click();
+  await expect(page.getByRole('heading', { name: 'Session history' })).toBeFocused();
+  await expect(page.getByRole('status', { name: '' }).filter({ hasText: 'Session deleted' })).toBeVisible();
+  expect((await request.get(durableReviewApi + session, { headers: driverA })).status()).toBe(404);
+
+  const localSession = randomUUID();
+  const localB = randomUUID();
+  await seedLocalEvidence(page, localSession, [{
+    ownerId: lifecycle.owner, sessionId: localSession, itemId: randomUUID(), kind: 'measurement',
+  }], await makeLifecycleStorage(page, lifecycle.owner));
+  await seedLocalEvidence(page, localB, [{
+    ownerId: lifecycle.other, sessionId: localB, itemId: randomUUID(), kind: 'measurement',
+  }], await makeLifecycleStorage(page, lifecycle.other));
+  await page.goto(origin + '/account/privacy');
+  await page.getByRole('button', { name: 'Delete account', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expect(dialog.getByText('driver@example.net')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Delete account' }).click();
+  await expect(page.getByRole('heading', { name: 'Account access removed' })).toBeFocused();
+  await page.waitForURL('**/account/deleted');
+  expect(accountDeletes).toBe(1);
+  expect(accountChecks).toBe(1);
+  expect((await request.get(durableReviewApi + accountPath, { headers: driverA })).status()).toBe(401);
+  expect((await request.get(durableReviewApi + sessionsPath + '/' + lifecycle.survivor, { headers: driverB })).status()).toBe(200);
+  const owners = await page.evaluate(() => new Promise<string[]>((resolve, reject) => {
+    const database = indexedDB.open('rafiq-private-store', 1);
+    database.onerror = () => reject(database.error);
+    database.onsuccess = () => {
+      const rows = database.result.transaction('items', 'readonly').objectStore('items').getAll();
+      rows.onerror = () => reject(rows.error);
+      rows.onsuccess = () => { resolve(rows.result.map((row) => row.ownerId)); database.result.close(); };
+    };
+  }));
+  expect(owners).toEqual([lifecycle.other]);
+});
+
+async function makeLifecycleStorage(page: Page, ownerId: string): Promise<EvidenceStorage> {
+  const sample = await page.evaluate(async () => {
+    const keys = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+    const data = new Uint8Array(await crypto.subtle.exportKey('raw', keys));
+    return [...data];
+  });
+  return {
+    ownerId, deviceId: randomUUID(), keyId: randomUUID(), keyVersion: 'fixture-key-1',
+    dataKey: Buffer.from(sample).toString('base64url'), wrappedKey: Buffer.from(sample).toString('base64url'),
+  };
+}

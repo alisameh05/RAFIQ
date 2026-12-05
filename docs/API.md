@@ -265,6 +265,23 @@ paths:
         "403": {"$ref":"#/components/responses/Http403"}
         "409": {"$ref":"#/components/responses/Http409"}
         "500": {"$ref":"#/components/responses/Http500"}
+  "/api/v1/account/deletion":
+    get:
+      operationId: "getAccountDeletion"
+      tags: ["M01"]
+      description: "Reconcile an uncertain account deletion using the current verified subject. Return only active or accessRevoked. An owner with a committed deletion receipt can read this status while the same Clerk session remains verifiable. No account or driving data is returned."
+      x-authority: "Verified Clerk subject · its own deletion receipt"
+      responses:
+        "200":
+          description: "Current account deletion status."
+          headers:
+            Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
+          content:
+            "application/json":
+              schema: {"type":"object","required":["state"],"properties":{"state":{"type":"string","enum":["active","accessRevoked"]}}}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "503": {"$ref":"#/components/responses/Http503"}
   "/api/v1/account/controlled-use":
     get:
       operationId: "getControlledUse"
@@ -5711,6 +5728,7 @@ Current requirements reflect the later client-neutral MCP, independently qualifi
 - `GET /api/v1/clips/{clipId}/playback` and `GET /api/v1/sessions/{sessionId}/incidents/{incidentId}/clip` both return clip metadata, source session start, recorded behaviors, and nullable incident start and end. Protected resources that are gone, expired, or outside the caller’s scope return the generic unavailable problem. The incident lookup also requires the durable incident to belong to the supplied session and owner. D10 and D11 show the recorded incident start when known, the confirmed end when older captures have only an end, and an unavailable label otherwise.
 - The fixture incident registration accepts an optional `startMs` from the captured incident. It records the first value only after finding the same owned, durable incident with a strictly later end. Older queued captures can omit the field.
 - `GET /api/v1/clips/{clipId}/content` returns full WebM with `200` and a single closed, open-ended, or suffix byte range with `206`. Closed ends past the representation clamp to the final byte. Malformed, multipart, and unsatisfiable requests return `416` with `Content-Range: bytes */length` only after authorizing an eligible representation. An eligible pending clip returns `409 clip_pending`. Absent or terminal content returns the generic unavailable problem, with no representation metadata. The fixture reads the full object or the selected slice from private PostgreSQL byte storage.
+- DAT-03 uses `GET /api/v1/sessions/{sessionId}/deletion` and `GET /api/v1/clips/{clipId}/deletion` to reconcile lost responses. The current eligible owner receives `{"state":"deleted"}` for an acknowledged deletion or `{"state":"active"}` for an eligible target. Expired, unknown and other-driver references return the generic unavailable problem. These responses are private and non-cacheable.
 - D11 fetches bytes with the active driver’s bearer token after explicit Play. The browser caps the in-memory object at 20 MB, rechecks clip metadata every ten seconds while visible, and clears bytes and the object URL on teardown, loss of access, hide, or disconnection. An expiry timer clears playback at the known deadline. A retry reauthorizes before fetching. Return state binds to the tab, driver account and Clerk session. D10 reopens the authorized page and focuses the opener or a surviving result. D08 reauthorizes the originating incident before restoring focus.
 
 [Issue #78](https://github.com/alisameh05/RAFIQ/issues/78) · [D10 brief](design/screens/D10-SHAPE.md) · [D11 brief](design/screens/D11-SHAPE.md) · [HTTP range semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.1.2)

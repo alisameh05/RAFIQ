@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from fixture.data_lifecycle import record_denial, session_eligibility, terminal_receipt
 from fixture.recording_consent import admits_recording_revision, revision_token
 
 Token = Annotated[str, Field(min_length=1, max_length=64)]
@@ -168,7 +169,7 @@ def owned_session(connection: Connection, owner: UUID, session_id: UUID, *, for_
         SELECT id, driver_id, device_id, started_at, ended_at, state, analytics_state,
                last_durable_observation_ms, versions, admission_fingerprint, finalization_kind,
                finalization_fingerprint
-        FROM rafiq_fixture.sessions WHERE id = :id AND driver_id = :owner {lock}
+        FROM rafiq_fixture.sessions WHERE id = :id AND driver_id = :owner AND {session_eligibility()} {lock}
     """), {"id": session_id, "owner": owner}).mappings().one_or_none()
     if row is None:
         raise SessionProblem(404, "resource_unavailable", "Session unavailable")
@@ -176,6 +177,8 @@ def owned_session(connection: Connection, owner: UUID, session_id: UUID, *, for_
 
 
 def admit_session(connection: Connection, owner: UUID, session_id: UUID, start: StartSession) -> tuple[dict, bool]:
+    if terminal_receipt(connection, "session", session_id):
+        raise SessionProblem(404, "resource_unavailable", "Session unavailable")
     validate_readiness(connection, owner, start)
     fingerprint = admission_fingerprint(session_id, owner, start)
     readiness_snapshot = start.readiness.model_dump()
@@ -212,6 +215,19 @@ def admit_session(connection: Connection, owner: UUID, session_id: UUID, start: 
     if existing["admission_fingerprint"] != fingerprint:
         raise SessionProblem(409, "session_conflict", "Session ID was used with different inputs")
     return session_response(existing), False
+
+
+def delete_session(connection: Connection, owner: UUID, session_id: UUID) -> None:
+    if terminal_receipt(connection, "session", session_id) == "deleted":
+        return
+    updated = connection.execute(text(f"""
+        UPDATE rafiq_fixture.sessions SET deleted_at = clock_timestamp()
+        WHERE id = :id AND driver_id = :owner AND {session_eligibility()}
+        RETURNING id
+    """), {"id": session_id, "owner": owner}).scalar_one_or_none()
+    if updated is None:
+        raise SessionProblem(404, "resource_unavailable", "Session unavailable")
+    record_denial(connection, "session", session_id, owner)
 
 
 def replay_finalization(row, fingerprint: str) -> dict | None:
@@ -279,7 +295,7 @@ def list_sessions(connection: Connection, owner: UUID, limit: int = 25,
     rows = connection.execute(text(f"""
         SELECT id, started_at, ended_at, state, analytics_state, last_durable_observation_ms,
                versions, finalization_kind
-        FROM rafiq_fixture.sessions WHERE driver_id = :owner {before}
+        FROM rafiq_fixture.sessions WHERE driver_id = :owner AND {session_eligibility()} {before}
         ORDER BY started_at DESC, id DESC LIMIT :limit
     """), bounds).mappings().all()
     page = rows[:limit]

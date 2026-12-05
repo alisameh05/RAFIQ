@@ -32,16 +32,18 @@ from fixture.clips import (
     upload_clip,
 )
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, CLIP_PLAYBACK_SCHEMA_REVISION, PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
+    ACCOUNT_SCHEMA_REVISIONS, DATA_LIFECYCLE_SCHEMA_REVISION,
+    PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
     RECORDING_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
-    engine_for, schema_ready, schema_revision,
+    engine_for, schema_revision,
 )
+from fixture.data_lifecycle import record_denial, recovery_open, terminal_receipt
 from fixture.identity import https_origin, session_claims, verification_key
 from fixture.recording_consent import (
     RecordingCategoryUnavailable, RecordingChange, RecordingConflict, RecordingConsent, recording_consent,
 )
 from fixture.sessions import (
-    Finalization, SessionContext, SessionProblem, StartSession, admit_session, finalize_session,
+    Finalization, SessionContext, SessionProblem, StartSession, admit_session, delete_session, finalize_session,
     list_sessions, owned_session, session_context, session_response,
 )
 from fixture.sync import (
@@ -227,16 +229,24 @@ def verified_identity(authorization: str | None, settings: AccountSettings,
 
 @contextmanager
 def account_access(engine: Engine, identity: DriverIdentity, settings: AccountSettings, *,
-                   supported_revisions=ACCOUNT_SCHEMA_REVISIONS):
+                   supported_revisions=ACCOUNT_SCHEMA_REVISIONS, exclusive=False, allow_deletion_receipt=False):
     subject = identity.subject
     try:
         with engine.begin() as connection:
-            if schema_revision(connection, "api") not in supported_revisions:
+            revision = schema_revision(connection, "api")
+            if revision != DATA_LIFECYCLE_SCHEMA_REVISION or revision not in supported_revisions:
+                raise unavailable()
+            if not recovery_open(connection):
                 raise unavailable()
             connection.execute(
                 text("SELECT set_config('rafiq.driver_subject', :subject, true)"), {"subject": subject}
             )
-            lock_identity(connection, subject, shared=True)
+            lock_identity(connection, subject, shared=not exclusive)
+            if terminal_receipt(connection, "account", subject):
+                if not allow_deletion_receipt:
+                    raise sign_in_required()
+                yield connection, None, None
+                return
             lifecycle = identity_lifecycle(connection, subject)
             if lifecycle:
                 if lifecycle["state"] == "deleted":
@@ -383,11 +393,14 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
     def ready():
         try:
             with engine.connect() as connection:
-                if not schema_ready(connection, "api", account_entry=True):
+                revision = schema_revision(connection, "api")
+                if revision != DATA_LIFECYCLE_SCHEMA_REVISION:
+                    raise unavailable()
+                if not recovery_open(connection):
                     raise unavailable()
             if callback is not None:
                 with callback.engine.connect() as connection:
-                    if not schema_ready(connection, "callback", account_entry=True):
+                    if schema_revision(connection, "callback") != DATA_LIFECYCLE_SCHEMA_REVISION:
                         raise unavailable()
             return {"status": "ready"}
         except SQLAlchemyError:
@@ -400,6 +413,22 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         with account_access(engine, identity, settings) as (_, row, conditions):
             required = conditions.version if conditions else settings.required_version
             return account_response(row, identity.email, required, published=conditions is not None)
+
+    @app.delete("/api/v1/account", operation_id="deleteAccount", status_code=202)
+    def remove_account(request: Request, authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings, supported_revisions=(DATA_LIFECYCLE_SCHEMA_REVISION,),
+                            exclusive=True, allow_deletion_receipt=True) as (connection, row, _):
+            if row is not None:
+                record_denial(connection, "account", identity.subject, row["id"])
+        return {"state": "accessRevoked"}
+
+    @app.get("/api/v1/account/deletion", operation_id="getAccountDeletion")
+    def get_account_deletion(request: Request, authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings, supported_revisions=(DATA_LIFECYCLE_SCHEMA_REVISION,),
+                            allow_deletion_receipt=True) as (_, row, _):
+            return {"state": "active" if row is not None else "accessRevoked"}
 
     @app.patch("/api/v1/account", operation_id="updateAccount", response_model=Account)
     def update_account(patch: AccountPatch, request: Request, authorization: Annotated[str | None, Header()] = None):
@@ -505,6 +534,24 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             return session_response(owned_session(connection, row["id"], session_reference(session_id)))
+
+    @app.delete("/api/v1/sessions/{session_id}", operation_id="deleteSession", status_code=204)
+    def remove_session(session_id: str, request: Request, authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings, supported_revisions=(DATA_LIFECYCLE_SCHEMA_REVISION,),
+                            exclusive=True) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            delete_session(connection, row["id"], session_reference(session_id))
+        return Response(status_code=204)
+
+    @app.get("/api/v1/sessions/{session_id}/deletion", operation_id="getSessionDeletion")
+    def get_session_deletion(session_id: str, request: Request, authorization: Annotated[str | None, Header()] = None):
+        reference = session_reference(session_id)
+        with playback_access(request, authorization) as (connection, owner):
+            if terminal_receipt(connection, "session", reference) == "deleted":
+                return {"state": "deleted"}
+            owned_session(connection, owner, reference)
+            return {"state": "active"}
 
     @app.put("/api/v1/sessions/{session_id}/finalization", operation_id="finalizeSession")
     def put_finalization(session_id: str, end: Finalization, request: Request,
@@ -616,8 +663,6 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             behaviors = [entry for entry in request.query_params.get("behaviors", "").split(",") if entry]
-            if startMs is not None and schema_revision(connection, "api") != CLIP_PLAYBACK_SCHEMA_REVISION:
-                startMs = None
             register_incident(connection, row["id"], session_reference, incident_reference, behaviors, startMs)
         return {"sessionId": session_id, "incidentId": incident_id, "state": "registered"}
 
@@ -625,7 +670,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
     def playback_access(request: Request, authorization: str | None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
         with account_access(engine, identity, settings,
-                            supported_revisions=(CLIP_PLAYBACK_SCHEMA_REVISION,)) as (connection, row, conditions):
+                            supported_revisions=(DATA_LIFECYCLE_SCHEMA_REVISION,)) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             yield connection, row["id"]
 
@@ -704,10 +749,19 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         except ValueError:
             raise AccountProblem(404, "resource_unavailable", "Clip unavailable") from None
         with account_access(engine, identity, settings,
-                            supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
+                            supported_revisions=(DATA_LIFECYCLE_SCHEMA_REVISION,), exclusive=True) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             delete_clip(connection, row["id"], reference)
         return Response(status_code=204)
+
+    @app.get("/api/v1/clips/{clip_id}/deletion", operation_id="getClipDeletion")
+    def get_clip_deletion(clip_id: str, request: Request, authorization: Annotated[str | None, Header()] = None):
+        reference = session_reference(clip_id)
+        with playback_access(request, authorization) as (connection, owner):
+            if terminal_receipt(connection, "clip", reference) == "deleted":
+                return {"state": "deleted"}
+            get_playback_metadata(connection, owner, clip_id=reference)
+            return {"state": "active"}
 
     @app.put("/api/v1/clips/{clip_id}/content", operation_id="uploadClip")
     async def put_clip_content(clip_id: str, request: Request,

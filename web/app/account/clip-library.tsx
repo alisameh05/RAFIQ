@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { privatePath } from '../account-entry/return';
 import {
-  clearClipOrigin, clipBehaviors, clipDate, clipHref, clipListPath, incidentHref, noClipFilters, parseClipPage,
+  clearClipOrigin, clipBehaviors, clipDate, clipHref, clipListPath, consumeClipDeleted, incidentHref, noClipFilters, parseClipPage,
   readClipOrigin, rememberClipOrigin, type ClipEvidence, type ClipFilters, type ClipPage,
 } from './clip-playback-contract';
 import { GateProblem, parseSessionList, sessionHref, type GateRequest, type SessionRecord } from './session-contract';
@@ -41,6 +41,7 @@ export function ClipLibrary({ accountId, authorityId, active, generation, reques
   const [filterError, setFilterError] = useState('');
   const [failure, setFailure] = useState('');
   const [announcement, setAnnouncement] = useState('Loading clips…');
+  const [deleted, setDeleted] = useState(false);
   const pageScope = useRef<AbortController | null>(null);
   const sessionScope = useRef<AbortController | null>(null);
   const target = useRef<PageTarget>(firstPage);
@@ -146,6 +147,10 @@ export function ClipLibrary({ accountId, authorityId, active, generation, reques
   }, [accountId, authorityId, active, generation]);
 
   useEffect(() => {
+    if (active && consumeClipDeleted(accountId)) queueMicrotask(() => setDeleted(true));
+  }, [accountId, active]);
+
+  useEffect(() => {
     if (!page?.items.length || !active) return;
     const expiry = Math.min(...page.items.map((clip) => Date.parse(clip.expiresAt)));
     const timer = window.setTimeout(() => {
@@ -197,6 +202,7 @@ export function ClipLibrary({ accountId, authorityId, active, generation, reques
   ].join(' · ');
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return <div className="clips-library">
+    {deleted && <p role="status">Clip deleted</p>}
     <div className="profile-actions"><Link href={privatePath('readiness')} prefetch={false}>Start session</Link></div>
     <form className="clip-filters" onSubmit={(event) => apply(draft, event)}>
       <label>Behavior <select value={draft.behavior} onChange={(event) => setDraft({ ...draft, behavior: event.target.value })}>

@@ -3,8 +3,13 @@
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { privatePath } from '../account-entry/return';
-import { clipBehaviors, clipDate, incidentHref, parseClip, readClipOrigin, type ClipEvidence } from './clip-playback-contract';
+import {
+  clipBehaviors, clipDate, incidentHref, parseClip, readClipOrigin, rememberClipDeleted, type ClipEvidence,
+} from './clip-playback-contract';
 import { canRetryRead, GateProblem, sessionHref, type GateRequest } from './session-contract';
+import { DeleteAction } from './delete-action';
+import { clearLocalClips } from './clip-private-store';
+import { notifyPrivateAccess } from './private-access';
 
 type Playback = 'checking' | 'ready' | 'fetching' | 'retry' | 'terminal' | 'gone';
 
@@ -31,6 +36,7 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, generation,
   const [seekRange, setSeekRange] = useState<{ start: number; end: number } | null>(null);
   const [retryAt, setRetryAt] = useState(0);
   const [online, setOnline] = useState(true);
+  const [deleted, setDeleted] = useState(false);
   const [origin, setOrigin] = useState<ReturnType<typeof readClipOrigin>>(null);
   const video = useRef<HTMLVideoElement>(null);
   const unavailableHeading = useRef<HTMLHeadingElement>(null);
@@ -38,6 +44,7 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, generation,
   const transport = useRef<HTMLButtonElement>(null);
   const restorePlayFocus = useRef(false);
   const scrubbing = useRef(false);
+  const confirmingDeletion = useRef(false);
   const scope = useRef<AbortController | null>(null);
   const transfer = useRef<AbortController | null>(null);
   const current = useRef<ClipEvidence | null>(null);
@@ -115,6 +122,7 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, generation,
     current.current = null;
     terminal.current = false;
     setOrigin(readClipOrigin(accountId, authorityId));
+    setDeleted(false);
     setClip(null);
     setPlaying(false);
     setBuffering(false);
@@ -138,11 +146,11 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, generation,
     resetForVisit();
 
     async function check(first = false) {
-      if (signal.aborted || inFlight || !navigator.onLine) return;
+      if (signal.aborted || inFlight || confirmingDeletion.current || !navigator.onLine) return;
       inFlight = true;
       try {
         const result = await metadata(clipPath + '/playback', signal);
-        if (signal.aborted || !navigator.onLine) return;
+        if (signal.aborted || confirmingDeletion.current || !navigator.onLine) return;
         const next = acceptMetadata(result);
         if (next) {
           window.clearTimeout(expiryTimer);
@@ -153,7 +161,7 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, generation,
           }
         }
       } catch (error) {
-        if (!signal.aborted) failed(error);
+        if (!signal.aborted && !confirmingDeletion.current) failed(error);
       } finally {
         inFlight = false;
       }
@@ -287,7 +295,7 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, generation,
   const back = <Link href={backLink} prefetch={false}>{fromIncident ? 'Back to incident' : 'Back to Clips'}</Link>;
   if (!active || phase === 'checking') return <p role="status">Checking clip access…</p>;
   if (phase === 'gone') return <section>
-    <h2 ref={unavailableHeading} tabIndex={-1}>This item is unavailable.</h2>
+    <h2 ref={unavailableHeading} tabIndex={-1}>{deleted ? 'Clip deleted' : 'This item is unavailable.'}</h2>
     {back}
   </section>;
 
@@ -366,5 +374,22 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, generation,
     {phase === 'retry' && <button type="button" disabled={!online || Boolean(retryAt)} onClick={() => void play(true)}>
       Retry playback
     </button>}
+    {clip && <DeleteAction scope="clip" title="Delete this clip?" onOpen={() => {
+      confirmingDeletion.current = true;
+      stopPlayback('ready');
+    }} onClose={() => { confirmingDeletion.current = false; }}
+      submit={async (signal) => { await request(clipPath, signal, 'DELETE'); }}
+      check={async (signal) => (await request(clipPath + '/deletion', signal)).state === 'deleted'}
+      onDeleted={() => {
+        loseAccess();
+        setDeleted(true);
+        rememberClipDeleted(accountId, fromIncident ? clip.incidentId : undefined);
+        try { notifyPrivateAccess({ type: 'clipDeleted', accountId, resourceId: clip.clipId }); } catch { /* optional */ }
+        void clearLocalClips(accountId, clip.sessionId, clip.clipId).catch(() => undefined)
+          .then(() => window.location.replace(backLink));
+      }}>
+      <p>{clip.behaviors.map((behavior) => clipBehaviors[behavior]).join(' and ') || 'Recorded clip'} · {clipDate(clip.incidentStartedAt ?? clip.capturedAt)} · {zone}</p>
+      <p>This removes replay and access through clip links. Your session and incident record remain. RAFIQ withdraws hosted reports that depend on this clip.</p>
+    </DeleteAction>}
   </section>;
 }

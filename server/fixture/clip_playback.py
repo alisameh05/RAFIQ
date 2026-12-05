@@ -11,8 +11,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from fixture.clips import MAX_CLIP_BYTES, ClipProblem, clip_response, utc
+from fixture.data_lifecycle import SESSION_RETENTION, session_eligibility
 
-CLIP_SOURCE = """
+CLIP_SOURCE = f"""
     FROM rafiq_fixture.clips AS c
     JOIN rafiq_fixture.sessions AS s ON (s.id, s.driver_id) = (c.session_id, c.driver_id)
     JOIN rafiq_fixture.session_incidents AS i
@@ -21,11 +22,12 @@ CLIP_SOURCE = """
       ON (item.item_id, item.session_id, item.driver_id) = (i.id, i.session_id, i.driver_id)
       AND item.kind = 'incident'
     WHERE c.driver_id = :owner AND c.deleted_at IS NULL
-      AND (s.ended_at IS NULL OR s.ended_at + interval '90 days' > statement_timestamp())
+      AND {session_eligibility('s')}
 """
 
-METADATA = """
-    c.id, c.session_id, c.incident_id, c.captured_at, c.expires_at, c.duration_ms, c.byte_length,
+METADATA = f"""
+    c.id, c.session_id, c.incident_id, c.captured_at,
+    LEAST(c.expires_at, s.ended_at + {SESSION_RETENTION}) AS expires_at, c.duration_ms, c.byte_length,
     c.truncated, c.state, c.unavailable_reason, i.behaviors, s.started_at AS session_started_at,
     s.started_at + i.started_ms * interval '1 millisecond' AS incident_started_at,
     s.started_at + item.end_ms * interval '1 millisecond' AS incident_ended_at
@@ -109,6 +111,7 @@ def list_clips(connection: Connection, owner: UUID, limit: int, cursor: str | No
     # A tombstone confirms prior use without disclosing a deleted row or its metadata.
     prior_use = bool(rows) or connection.execute(text("""
         SELECT EXISTS (SELECT 1 FROM rafiq_fixture.clips WHERE driver_id = :owner)
+            OR EXISTS (SELECT 1 FROM rafiq_fixture.lifecycle_events WHERE kind = 'clip' AND owner_id = :owner)
     """), {"owner": owner}).scalar_one()
     return {"items": [playback_metadata(row) for row in rows[:limit]], "nextCursor": next_cursor,
             "hasClipHistory": prior_use}
@@ -132,7 +135,7 @@ def read_clip_content(connection: Connection, owner: UUID, clip_id: UUID, header
     params = {"owner": owner, "clip_id": clip_id}
     row = connection.execute(text(f"""
         SELECT c.state, octet_length(c.content) AS length,
-               LEAST(c.expires_at, s.ended_at + interval '90 days') AS expires_at {CLIP_SOURCE}
+               LEAST(c.expires_at, s.ended_at + {SESSION_RETENTION}) AS expires_at {CLIP_SOURCE}
           AND c.id = :clip_id AND c.expires_at > statement_timestamp()
         FOR SHARE OF c, s, i
     """), params).mappings().one_or_none()
@@ -158,7 +161,8 @@ def read_clip_content(connection: Connection, owner: UUID, clip_id: UUID, header
         SELECT substring(c.content FROM :start FOR :count) {CLIP_SOURCE}
           AND c.id = :clip_id AND c.expires_at > statement_timestamp()
     """), params).scalar_one_or_none()
-    if content is None:
+    if content is None or not connection.execute(text("SELECT :expiry > clock_timestamp()"),
+                                                 {"expiry": row["expires_at"]}).scalar_one():
         raise unavailable()
     headers["Content-Length"] = str(len(content))
     if header is not None:

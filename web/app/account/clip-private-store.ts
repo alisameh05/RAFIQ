@@ -76,6 +76,31 @@ export function clipNeedsTransfer(clip: QueuedClip) {
     || clip.state === 'checkingExpiry';
 }
 
+export function clipQueueExpired(clip: QueuedClip) {
+  return clipQueueRemaining(clip) <= 0;
+}
+
+export function clipQueueRemaining(clip: QueuedClip) {
+  return Date.parse(clip.capturedAt) + queuedLifetimeMs - Date.now();
+}
+
+export async function clearLocalClips(ownerId: string, sessionId?: string, clipId?: string) {
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction('clips', 'readwrite');
+    const committed = transactionDone(transaction);
+    const store = transaction.objectStore('clips');
+    const rows = sessionId ? await requestDone(store.index('ownerSession').getAll([ownerId, sessionId]))
+      : await requestDone(store.index('ownerId').getAll(ownerId));
+    for (const row of rows as QueuedClip[]) {
+      if (!clipId || row.clipId === clipId) store.delete(row.clipId);
+    }
+    await committed;
+  } finally {
+    database.close();
+  }
+}
+
 function terminalClip(clip: QueuedClip, state: 'published' | 'unavailable', reason: string | null) {
   return { ...clip, state, unavailableReason: reason, ciphertext: '', iv: '', keyRegistration: undefined };
 }
@@ -89,7 +114,7 @@ function expireClips(clips: QueuedClip[], store: IDBObjectStore): QueuedClip[] {
       store.put(expired);
       return expired;
     }
-    if (clip.ciphertext && clipNeedsTransfer(clip) && age >= queuedLifetimeMs) {
+    if (clip.ciphertext && clipNeedsTransfer(clip) && clipQueueExpired(clip)) {
       const checking: QueuedClip = { ...terminalClip(clip, 'unavailable', 'expired'), state: 'checkingExpiry' };
       store.put(checking);
       return checking;

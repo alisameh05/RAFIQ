@@ -1,6 +1,7 @@
 'use client';
 
 import { IncidentClip } from './incident-clip';
+import { DeleteSessionAction } from './delete-session-action';
 import { clipUuid, readClipOrigin } from './clip-playback-contract';
 
 import Link from 'next/link';
@@ -204,6 +205,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
   headingRef: RefObject<HTMLHeadingElement | null>;
 }) {
   const [record, setRecord] = useState<SessionRecord | null>(null);
+  const [deleted, setDeleted] = useState(false);
   const [analytics, setAnalytics] = useState<AnalyticsStatus | null>(null);
   const [analyticsFailure, setAnalyticsFailure] = useState<AnalyticsFailure>(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
@@ -445,12 +447,15 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     void loadAnalytics(record, controller.signal, button);
   }
 
+  if (deleted) return <p role="status">Session deleted</p>;
   if (loading) return <p role="status">Loading session detail…</p>;
   if (failure || !record) return <>
     <p role="alert">This session detail is unavailable.</p>
     {failure && <button className="entry-action entry-secondary" type="button" onClick={retry}>Retry</button>}
     <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
   </>;
+  const deleteAction = <DeleteSessionAction accountId={accountId} record={record} request={request}
+    onDeleted={() => setDeleted(true)} />;
   if (!reviewReady) return <>
     <p role="status">
       {record.state !== 'ended' || record.analyticsState === 'pending' || analytics?.state === 'pending'
@@ -459,6 +464,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     </p>
     <p><Link href={sessionHref('summary', sessionId)} prefetch={false}>View session status</Link></p>
     <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
+    {deleteAction}
   </>;
 
   const startedAt = localDateTime(record.startedAt);
@@ -696,6 +702,6 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     </section>
 
     <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
-    <div className="session-actions"><Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link></div>
+    <div className="session-actions"><Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>{deleteAction}</div>
   </div>;
 }

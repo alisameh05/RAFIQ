@@ -24,6 +24,20 @@ export type Clip = {
 };
 
 export type ClipEvidence = Clip & { behaviors: (keyof typeof clipBehaviors)[] };
+
+const clipDeletionNotice = 'rafiq-clip-deleted';
+
+export function rememberClipDeleted(ownerId: string, incidentId = '') {
+  try { sessionStorage.setItem(clipDeletionNotice, ownerId + '|' + incidentId); } catch { /* optional storage */ }
+}
+
+export function consumeClipDeleted(ownerId: string, incidentId = '') {
+  try {
+    const matches = sessionStorage.getItem(clipDeletionNotice) === ownerId + '|' + incidentId;
+    if (matches) sessionStorage.removeItem(clipDeletionNotice);
+    return matches;
+  } catch { return false; }
+}
 export type ClipPage = { items: ClipEvidence[]; nextCursor: string | null; hasClipHistory: boolean };
 export type ClipFilters = { behavior: string; sessionId: string; from: string; through: string };
 export const noClipFilters: ClipFilters = { behavior: '', sessionId: '', from: '', through: '' };
