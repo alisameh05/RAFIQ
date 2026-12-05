@@ -1468,7 +1468,7 @@ paths:
     post:
       operationId: "receiveResendEvent"
       tags: ["M05"]
-      description: "Verify Svix headers on exact raw bytes. Match the tracked provider message and event ID; durably apply a new event or acknowledge an authenticated duplicate or irrelevant event."
+      description: "Verify Svix headers on exact raw bytes. Use the signed rafiq_attempt tag to match the durable email attempt and its Resend email ID. Acknowledge only after applying the event or identifying an authenticated duplicate or irrelevant event."
       x-authority: "Verified resend callback"
       security: [{"resendSignature":[]}]
       parameters: [{"$ref":"#/components/parameters/SvixId"},{"$ref":"#/components/parameters/SvixTimestamp"},{"$ref":"#/components/parameters/SvixSignature"}]
@@ -1477,7 +1477,7 @@ paths:
         content:
           "application/json":
             schema: {"$ref":"#/components/schemas/ResendEnvelope"}
-            example: {"type":"email.delivered","created_at":"2026-11-10T09:15:00Z","data":{"email_id":"2aa31ec7-64ca-4e08-8569-65d8aac0be42"}}
+            example: {"type":"email.delivered","created_at":"2026-11-10T09:15:00Z","data":{"email_id":"2aa31ec7-64ca-4e08-8569-65d8aac0be42","tags":{"rafiq_attempt":"e8a9ebcd-60bd-4fc6-987d-aa51ec76b20e"}}}
       responses:
         "200":
           description: "Authenticated callback was applied durably, already recorded, or safe to ignore. Empty body."
@@ -1485,7 +1485,8 @@ paths:
             X-Request-Id: {"$ref":"#/components/headers/RequestId"}
             Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
         "400": {"$ref":"#/components/responses/Http400"}
-        "401": {"$ref":"#/components/responses/Http401"}
+        "409": {"$ref":"#/components/responses/Http409"}
+        "413": {"$ref":"#/components/responses/Http413"}
         "500": {"$ref":"#/components/responses/Http500"}
         "503": {"$ref":"#/components/responses/Http503"}
   "/webhooks/whatsapp":
@@ -4157,7 +4158,7 @@ components:
       type: "object"
       additionalProperties: false
       required: ["challenge","expiresAt"]
-      properties: {"challenge":{"type":"string","minLength":1,"maxLength":128},"expiresAt":{"type":"string","format":"date-time"}}
+      properties: {"challenge":{"type":"string","minLength":1,"maxLength":128},"expiresAt":{"type":"string","format":"date-time"},"locationPermitted":{"type":"boolean","description":"Current separate sharing decision for the Resend simulator. Checked again at dispatch."}}
     EmergencyConfirmation:
       type: "object"
       additionalProperties: false
@@ -4216,6 +4217,9 @@ components:
       additionalProperties: false
       required: ["sequenceId","countdownStartedAt","deadline","state","attempts"]
       properties:
+        emailLocationEnabled:
+          type: "boolean"
+          description: "Optional simulator capability on sequence creation. The browser still requires current location sharing and an existing geolocation grant."
         sequenceId:
           type: "string"
           format: "uuid"
@@ -4272,7 +4276,7 @@ components:
     ResendEnvelope:
       type: "object"
       required: ["type","created_at","data"]
-      properties: {"type":{"type":"string","minLength":1,"maxLength":160},"created_at":{"type":"string","format":"date-time"},"data":{"type":"object","required":[],"properties":{"email_id":{"type":"string","minLength":1,"maxLength":128}}}}
+      properties: {"type":{"type":"string","minLength":1,"maxLength":160},"created_at":{"type":"string","format":"date-time"},"data":{"type":"object","properties":{"email_id":{"type":"string","format":"uuid"},"tags":{"type":"object","properties":{"rafiq_attempt":{"type":"string","format":"uuid"}},"additionalProperties":{"type":"string"}}}}}
     WhatsAppEnvelope:
       type: "object"
       required: ["object","entry"]
@@ -5476,13 +5480,15 @@ The local simulator reads the admitted `operatingMode` through the owner-scoped 
 
 The authenticated #90 fixture adds a `PUT` to the sequence resource with `monitoringTabId` and the session's `incidentId`. The server persists the start time and returns `EmergencySequence`. It holds the full cancellation window from that time before issuing a challenge. Invalidation includes the same `monitoringTabId` and can arrive before the start request. The owner reads per-incident attempts by passing `incidentId` to the attempts collection. The fixture's application opt-in returns `syntheticDispatch: true` in the session context for its authorized test driver.
 
-For each eligible channel of the current contact, prepare a challenge tied to the authenticated monitoring tab, owned session, sequence, channel and current contact destination version. Obtain fresh final confirmation only while the active tab can attest to current qualification, usable observation, absence of cancellation and current session state. The final confirmation includes `observedAt` and `supervisorAuthorized`. Check the tab connection, live request, standing eligibility, remaining provider deadline, current supervision, consent, and destination again at the dispatch boundary. Serialize invalidation against the claim and consume the short-lived challenge and unique attempt in one durable transition. Call the provider at most once and in the live dispatch flow. A claimed attempt can remain uncertain after interruption and is never reclaimed by a background worker. Loss of proof withholds dispatch. Use the fixed message and include current usable precise location only with separate permission. The #90 fixture accepts only `location: null` and qualifies one attempt per countdown. [Simulator race decision and owner handoff](PHASE_4_DISPATCH_QUALIFICATION.md)
+For each eligible channel of the current contact, prepare a challenge tied to the authenticated monitoring tab, owned session, sequence, channel and current contact destination version. Obtain fresh final confirmation only while the active tab can attest to current qualification, usable observation, absence of cancellation and current session state. The final confirmation includes `observedAt` and `supervisorAuthorized`. Check the tab connection, live request, standing eligibility, remaining provider deadline, current supervision, consent, and destination again at the dispatch boundary. Serialize invalidation against the claim and consume the short-lived challenge and unique attempt in one durable transition. Call the provider at most once and in the live dispatch flow. A claimed attempt can remain uncertain after interruption and is never reclaimed by a background worker. Loss of proof withholds dispatch. [Simulator race decision and owner handoff](PHASE_4_DISPATCH_QUALIFICATION.md)
 
 Skip contacts with no eligible channels. For the current contact, advance only after every eligible channel was attempted and reports terminal failure. Positive delivery on either closes progression. Provider acceptance records `accepted` and keeps the contact active. A pending or ambiguous outcome prevents fallback and becomes `unconfirmed` at expiry. A later bounce can update recorded channel evidence while the closed sequence remains closed. Each new attempt, including for the second contact, requires its own fresh confirmation. On ambiguous HTTP outcome, read sequence status. Reconnect and ordinary retry cannot send the same attempt again.
 
 The #91 simulator includes `checkedAt` and `nextTarget` in the sequence read. `checkedAt` is the server time used to evaluate the deadline. An available `nextTarget` contains `contactId`, `destinationVersion`, `contactOrder`, and `channel`. This read carries no authority. The first claim records the eligible contact and channel order for that sequence. Each later claim still checks the selected destination and its current eligibility. The simulator accepts signed synthetic receipts at `POST /fixture/webhooks/emergency` only when a synthetic recipient and receipt verifier are configured. The signed provider event ID is deduplicated within its channel. The owner-scoped incident read lists recorded delivery updates with their timestamps.
 
 The Resend and WhatsApp adapters verify raw request signatures before extracting provider identifiers. Deduplicate by durable provider event identity. For a provider that has no separate status-event ID, use the provider/account, message ID, status and provider timestamp tuple. Apply only evidence associated with a known attempt, preserve event timestamps and precedence, and make duplicate and reordered events safe. Persist before acknowledgment, returning retryable provider errors only when durable processing remains unresolved. Provider acceptance and confirmed delivery are distinct. The recipient receives the alert and any permitted map link directly. [Resend raw signature guidance](https://resend.com/changelog/managing-webhooks-via-api) · [Meta webhook event verification](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
+
+The #92 simulator can send through the Resend adapter when injected for an allowlisted driver and destination, and when email independently qualifies. Sequence creation advertises `emailLocationEnabled`. The browser uses an existing geolocation grant and checks D21 sharing before capture. The server checks sharing again at dispatch and omits coordinates at 24 hours from capture. It uses the fixed alert with the observation time, and keeps the coordinates transient. Signed Resend events at `POST /webhooks/resend` correlate the `rafiq_attempt` tag and `email_id` to a durable email attempt. A signed event can establish the provider message ID after a lost send response. Live email follows separate qualification. [Email verification and owner handoff](PHASE_4_RESEND_QUALIFICATION.md)
 
 ### Durable jobs, report rendering and R
 

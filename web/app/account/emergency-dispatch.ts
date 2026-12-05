@@ -2,6 +2,7 @@ import { canRetryRead, GateProblem, monitoringTabId, type GateRequest } from './
 import { cancellationMs } from './emergency-fixture';
 
 const maxSampleAgeMs = 250;
+const maxLocationAgeMs = 24 * 60 * 60 * 1_000;
 export const initialDeliveryPollMs = 2_000;
 const channelLabels = { email: 'Email', whatsapp: 'WhatsApp' };
 const stateLabels = {
@@ -71,6 +72,7 @@ function nextTarget(value: unknown) {
 }
 
 type ContactTarget = NonNullable<ReturnType<typeof nextTarget>>;
+type PreciseLocation = { capturedAt: string; latitude: number; longitude: number };
 type Countdown = {
   id: string;
   path: string;
@@ -85,6 +87,7 @@ type Countdown = {
   read: boolean;
   unacknowledged?: ContactTarget;
   onObservation?: () => void;
+  location?: { permission: PermissionStatus; sample: PreciseLocation };
 };
 
 export class EmergencyDispatch {
@@ -138,6 +141,7 @@ export class EmergencyDispatch {
       // PostgreSQL starts its full cancellation window when it records this sequence.
       countdown.readyAt = performance.now() + cancellationMs;
       this.extendCancellation(countdown.readyAt);
+      if (value.emailLocationEnabled === true) void this.captureLocation(countdown);
     }).catch(() => {
       if (!scope.signal.aborted) this.display({ message: 'The contact alert could not be authorized.', attempts: [] });
     });
@@ -162,6 +166,7 @@ export class EmergencyDispatch {
     const countdown = this.countdown;
     this.countdown = undefined;
     if (!countdown) return;
+    countdown.location = undefined;
     countdown.scope.abort();
     countdown.canSend = false;
     // Even if countdown creation is in flight, persist the stop using its original ID.
@@ -227,6 +232,26 @@ export class EmergencyDispatch {
     }
   }
 
+  private async captureLocation(countdown: Countdown) {
+    try {
+      const permission = await navigator.permissions.query({ name: 'geolocation' });
+      if (permission.state !== 'granted' || countdown.scope.signal.aborted) return;
+      const signal = AbortSignal.any([countdown.scope.signal, AbortSignal.timeout(2_000)]);
+      const settings = await this.request('/emergency/settings', signal);
+      if (settings.sharePreciseLocation !== true || permission.state !== 'granted' || signal.aborted) return;
+      // Use a browser grant made earlier. The passive monitoring view never asks for one.
+      navigator.geolocation.getCurrentPosition(({ coords, timestamp }) => {
+        if (!countdown.scope.signal.aborted && permission.state === 'granted' && Number.isFinite(timestamp)) {
+          countdown.location = { permission, sample: {
+            capturedAt: new Date(timestamp).toISOString(), latitude: coords.latitude, longitude: coords.longitude,
+          } };
+        }
+      }, () => undefined, { timeout: 5_000, maximumAge: 0 });
+    } catch {
+      // Location is optional; delivery can proceed without it.
+    }
+  }
+
   private async send(countdown: Countdown, choice: ContactTarget) {
     const { scope, proof } = countdown;
     const { contactId, destinationVersion, channel } = choice;
@@ -237,11 +262,15 @@ export class EmergencyDispatch {
     if (typeof challenge.challenge !== 'string') throw new Error('Invalid contact challenge');
     const observation = await this.observeAfterChallenge(countdown);
     if (!observation) throw new Error('Contact observation expired');
+    const location = challenge.locationPermitted === true ? countdown.location : undefined;
+    const age = location ? Date.now() - Date.parse(location.sample.capturedAt) : Infinity;
     countdown.unacknowledged = choice;
     await this.request(this.base + '/attempts',
       AbortSignal.any([scope.signal, AbortSignal.timeout(2_000)]), 'POST', {
         target, challenge: challenge.challenge, observedAt: observation.observedAt,
-        usableCamera: true, qualifyingDrowsiness: true, supervisorAuthorized: true, uncanceled: true, location: null,
+        usableCamera: true, qualifyingDrowsiness: true, supervisorAuthorized: true, uncanceled: true,
+        location: channel === 'email' && location?.permission.state === 'granted' && age >= 0 && age < maxLocationAgeMs
+          ? location.sample : null,
       });
     countdown.unacknowledged = undefined;
   }
@@ -286,7 +315,10 @@ export class EmergencyDispatch {
       const remaining = typeof status.deadline === 'string' && typeof status.checkedAt === 'string'
         ? Math.max(50, Date.parse(status.deadline) - Date.parse(status.checkedAt)) : NaN;
       if (!Number.isFinite(remaining)) throw new Error('Invalid contact deadline');
-      if (!active) countdown.canSend = false;
+      if (!active) {
+        countdown.canSend = false;
+        countdown.location = undefined;
+      }
       const changed = this.display({ attempts, message: attempts.length ? undefined : candidate
         ? 'Checking contact eligibility…' : status.state === 'closed'
           ? 'No contact channel is eligible.' : 'No contact attempt was recorded.' });

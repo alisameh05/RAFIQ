@@ -25,7 +25,7 @@ from fixture.account_lifecycle import (
 )
 from fixture.analytics import analytics_status
 from fixture import emergency_dispatch, emergency_dispatch_routes
-from fixture.emergency_receipts import SyntheticReceipts
+from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
 from fixture.disposition import reaching_disposition
 from fixture.callback import InvalidCallback
 from fixture.clip_playback import get_playback_metadata, list_clips, read_clip_content
@@ -34,10 +34,10 @@ from fixture.clips import (
     upload_clip,
 )
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_OUTCOMES_SCHEMA_REVISION,
+    ACCOUNT_SCHEMA_REVISIONS, DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_OUTCOMES_SCHEMA_REVISIONS,
     EMERGENCY_SCHEMA_REVISIONS,
     PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
-    RECORDING_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
+    RECORDING_SCHEMA_REVISIONS, RESEND_SCHEMA_REVISION, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
     engine_for, schema_revision,
 )
 from fixture.data_lifecycle import record_denial, recovery_open, terminal_receipt
@@ -308,8 +308,11 @@ def require_account_conditions(row, conditions: Conditions | None) -> Conditions
 def create_account_app(settings: AccountSettings, engine: Engine, provider: httpx.Client | None = None,
                        *, callback: ClerkCallback | None = None,
                        synthetic_recipient: emergency_dispatch.SyntheticRecipient | None = None,
-                       synthetic_receipts: SyntheticReceipts | None = None):
+                       synthetic_receipts: SyntheticReceipts | None = None,
+                       resend_channel: ResendChannel | None = None):
     dispatch_fixture = synthetic_recipient if settings.local_fixture else None
+    dispatch_revisions = ((RESEND_SCHEMA_REVISION,) if resend_channel is not None
+                          else EMERGENCY_OUTCOMES_SCHEMA_REVISIONS)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -584,7 +587,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             tab_id: UUID | None = None):
             identity = verified_identity(authorization, settings, request.app.state.clerk)
             with account_access(engine, identity, settings, exclusive=tab_id is not None,
-                                supported_revisions=(EMERGENCY_OUTCOMES_SCHEMA_REVISION,)) as (connection, row, conditions):
+                                supported_revisions=dispatch_revisions) as (connection, row, conditions):
                 require_account_conditions(row, conditions)
                 reference = session_reference(session_id)
                 if not dispatch_fixture.allows_driver(row["id"]):
@@ -595,7 +598,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                     emergency_dispatch.require_active_tab(connection, row["id"], reference, identity.session_id, tab_id)
                 yield connection, row, reference
 
-        emergency_dispatch_routes.register(app, dispatch_access, dispatch_fixture, synthetic_receipts)
+        emergency_dispatch_routes.register(app, dispatch_access, dispatch_fixture, synthetic_receipts, resend_channel)
 
     @app.put("/api/v1/sessions/{session_id}", operation_id="startSession")
     def put_session(session_id: str, start: StartSession, request: Request,
@@ -609,7 +612,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             session, created = admit_session(connection, row["id"], reference, start)
             if (created and dispatch_fixture and dispatch_fixture.allows_driver(row["id"])
                     and start.readiness.operatingMode == "supervised"
-                    and schema_revision(connection, "api") == EMERGENCY_OUTCOMES_SCHEMA_REVISION):
+                    and schema_revision(connection, "api") in dispatch_revisions):
                 emergency_dispatch.admit_dispatch(connection, reference, identity.session_id)
         return JSONResponse(session, status_code=201 if created else 200)
 
@@ -923,7 +926,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             accepted = require_account_conditions(row, conditions)
             context = session_context(connection, row["id"], accepted.version, session_reference(sessionId), destination)
             if (dispatch_fixture and dispatch_fixture.allows_driver(row["id"])
-                    and schema_revision(connection, "api") == EMERGENCY_OUTCOMES_SCHEMA_REVISION):
+                    and schema_revision(connection, "api") in dispatch_revisions):
                 context.syntheticDispatch = True
             return context
 

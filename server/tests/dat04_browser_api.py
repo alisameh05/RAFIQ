@@ -8,10 +8,12 @@ from threading import Lock
 from uuid import UUID, uuid4
 
 import pytest
+import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import text
 
 from fixture.analytics import ValidatedAnalytics
+from resend_fixture import ResendInbox, resend_receipt
 from test_accounts import accounts, published_conditions
 from test_clips import (
     CLIPS, admitted_session, clip_registration, enable_recording, padded_webm, register_incident,
@@ -26,9 +28,15 @@ class BrowserRecipient:
         self.owners = set()
         self._calls = []
         self._lock = Lock()
+        self._clock_offset = timedelta()
 
     def now(self):
-        return datetime.now(timezone.utc)
+        with self._lock:
+            return datetime.now(timezone.utc) + self._clock_offset
+
+    def expire_sequences(self, expired):
+        with self._lock:
+            self._clock_offset = timedelta(seconds=120 if expired else 0)
 
     def allows_driver(self, owner):
         return owner in self.owners
@@ -49,8 +57,23 @@ class BrowserRecipient:
                 "fixedMessage": (message.startswith("RAFIQ observed sustained signs of drowsiness")
                                  and message.endswith("Location unavailable.")),
             })
-        if destination == "eme03-outcomes@example.net":
-            raise TimeoutError("Synthetic recipient reply lost")
+
+    def record_email(self, message):
+        destination, = message["to"]
+        if not self.accepts("email", destination):
+            raise AssertionError("Resend received a destination outside the synthetic allowlist")
+        with self._lock:
+            self._calls.append({
+                "channel": "email", "email": message,
+                "recipient": "fallback" if destination == "eme03-fallback@example.net" else "primary",
+                "fixedMessage": message["text"].startswith("RAFIQ observed sustained signs of drowsiness"),
+            })
+
+    def email(self, index):
+        with self._lock:
+            if 0 <= index < len(self._calls):
+                return self._calls[index].get("email")
+        return None
 
     def evidence(self):
         with self._lock:
@@ -61,12 +84,33 @@ class BrowserRecipient:
             if not 0 <= index < len(self._calls):
                 return 404
             row = self._calls[index]
+        if row["channel"] == "email":
+            kind = {"accepted": "email.sent", "delivered": "email.delivered", "failed": "email.bounced"}[state]
+            response = resend_receipt(client, row["email"], kind, self.now())
+            return 204 if response.status_code == 200 else response.status_code
         return signed_receipt(client, session=row["sessionId"], attempt=row, occurred=self.now(), state=state).status_code
 
 
 @pytest.fixture
 def synthetic_recipient():
     return BrowserRecipient()
+
+
+@pytest.fixture
+def resend_inbox(synthetic_recipient):
+    class BrowserInbox(ResendInbox):
+        def receive(self, request):
+            response = super().receive(request)
+            message_id = response.json()["id"]
+            message = next(message for message in self.messages if message["id"] == message_id)
+            synthetic_recipient.record_email(message)
+            if message["to"] == ["eme03-outcomes@example.net"]:
+                raise httpx.ReadTimeout("Synthetic Resend reply lost")
+            return response
+
+    inbox = BrowserInbox()
+    with inbox.http:
+        yield inbox
 
 
 def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient):
@@ -203,6 +247,9 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
     dispatch_a, dispatch_owner = admitted_driver(client, credentials)
     dispatch_b, _ = admitted_driver(client, credentials)
     outcomes_a, outcomes_owner = admitted_driver(client, credentials)
+    assert client.patch("/api/v1/account", headers=dispatch_a, json={
+        "displayName": "Synthetic " + "A" * 80,
+    }).status_code == 200
     synthetic_recipient.owners.update((UUID(dispatch_owner), UUID(outcomes_owner)))
     contact = client.put(f"/api/v1/emergency/contacts/{uuid4()}", headers=dispatch_a, json={
         "name": "Synthetic Contact", "email": "eme03-browser@example.net", "whatsappNumber": None,
@@ -258,6 +305,11 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             if self.path == "/fixture/emergency-deliveries":
                 self.send_content(200, json.dumps(synthetic_recipient.evidence()).encode())
                 return
+            if self.path.startswith("/fixture/resend-message/"):
+                index = self.path.rsplit("/", 1)[1]
+                message = synthetic_recipient.email(int(index)) if index.isascii() and index.isdecimal() else None
+                self.send_content(200 if message else 404, json.dumps(message).encode())
+                return
             self.relay()
 
         def do_POST(self):
@@ -275,6 +327,10 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             self.relay()
 
         def do_PUT(self):
+            if self.path in ("/fixture/emergency-clock/expired", "/fixture/emergency-clock/current"):
+                synthetic_recipient.expire_sequences(self.path.endswith("/expired"))
+                self.send_content(204, b"")
+                return
             if self.path == "/fixture/enable-synthetic-email":
                 with published_conditions.begin() as connection:
                     connection.execute(text("""

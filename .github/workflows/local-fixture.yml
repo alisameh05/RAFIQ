@@ -182,7 +182,7 @@ jobs:
         run: |
           docker compose stop worker
           docker compose run --build --rm --no-deps worker-test
-      - name: Verify DAT-02, DAT-03, DAT-04, EME-01, EME-02 and EME-03 through the authenticated database fixture
+      - name: Verify DAT-02, DAT-03, DAT-04 and EME-01 through EME-04 with the authenticated database fixture
         shell: bash
         run: |
           container="${COMPOSE_PROJECT_NAME}-dat04"
@@ -210,13 +210,14 @@ jobs:
           path: web/test-results/**/eme-01-settings.png
           if-no-files-found: error
           retention-days: 14
-      - name: Upload synthetic contact attempt evidence
+      - name: Upload synthetic contact attempt and recipient evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: synthetic-eme-03-browser
           path: |
             web/test-results/**/eme-03-attempt.png
             web/test-results/**/eme-03-outcomes.png
+            web/test-results/**/eme-04-recipient.png
           if-no-files-found: error
           retention-days: 14
       - name: Recreate containers and verify persisted result
