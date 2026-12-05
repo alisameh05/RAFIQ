@@ -1,0 +1,59 @@
+:root {
+  color-scheme: dark;
+  font-family: "Space Grotesk", system-ui, sans-serif;
+  background: #0e100f;
+  color: #fffce1;
+  line-height: 1.55;
+}
+* { box-sizing: border-box; }
+body { margin: 0; overflow-wrap: anywhere; }
+header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 24px;
+  padding: 16px clamp(20px, 4vw, 48px);
+  border-bottom: 1px solid #585952;
+}
+header a { font-weight: 700; text-decoration: none; letter-spacing: .12em; }
+main { max-inline-size: 52rem; padding: 24px clamp(20px, 4vw, 48px) 48px; margin-inline: auto; }
+h1, h2, h3, h4, p { margin-block: 0 12px; }
+h1 { margin-block-end: 24px; }
+fieldset, article { border: 1px solid #585952; border-radius: 8px; margin: 16px 0; padding: 16px; min-inline-size: 0; }
+.permission { border-top: 1px solid #585952; padding-block: 12px; }
+dt { color: #bbbaa6; font-size: .9rem; }
+dd { margin: 0 0 12px; }
+summary, label, button, .button { cursor: pointer; }
+summary { padding-block: 8px; }
+label { display: flex; align-items: flex-start; gap: 8px; font-weight: 700; padding-block: 4px; }
+input { margin-block-start: .35em; accent-color: #fffce1; }
+button, .button {
+  display: inline-block;
+  max-inline-size: 100%;
+  padding: 8px 14px;
+  margin-block: 4px;
+  border: 1px solid #bbbaa6;
+  border-radius: 8px;
+  background: #fffce1;
+  color: #0e100f;
+  font: inherit;
+  font-weight: 650;
+  text-decoration: none;
+}
+.secondary { color: #fffce1; background: transparent; }
+button:disabled { opacity: .6; cursor: default; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+dialog {
+  max-inline-size: min(28rem, calc(100% - 40px));
+  color: inherit;
+  background: #161816;
+  border: 1px solid #bbbaa6;
+  border-radius: 8px;
+  padding: 16px;
+}
+dialog::backdrop { background: #000a; }
+a { color: inherit; }
+:focus-visible { outline: 2px solid #f6da87; outline-offset: 4px; }
+.skip { position: absolute; top: 0; left: 20px; transform: translateY(-120%); padding: 8px; background: #0e100f; }
+.skip:focus { transform: none; }
+[role="alert"] { color: #ffbcae; }

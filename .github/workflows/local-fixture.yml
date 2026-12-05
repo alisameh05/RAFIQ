@@ -137,6 +137,19 @@ jobs:
           curl --fail --silent --show-error http://127.0.0.1:3000/healthz
           curl --fail --silent --show-error http://127.0.0.1:8000/internal/livez
           curl --fail --silent --show-error http://127.0.0.1:8000/internal/readyz
+      - name: Verify loopback MCP consent and Connections with the reference client
+        env:
+          RAFIQ_MCP_ORIGIN: 'http://127.0.0.1:8765'
+          RAFIQ_MCP_PYTHON: python3
+        run: |
+          container="$COMPOSE_PROJECT_NAME-mcp"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker run --detach --name "$container" --network host --read-only --tmpfs /tmp \
+            --cap-drop ALL --security-opt no-new-privileges \
+            rafiq-fixture-api:local python -m fixture.mcp_local --database /tmp/qualification.sqlite3
+          curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 \
+            "$RAFIQ_MCP_ORIGIN/.well-known/oauth-protected-resource/mcp"
+          npm --prefix web run test:e2e -- mcp-local.spec.ts --output=test-results/mcp-local
       - name: Verify synthetic Storage policy isolation
         run: |
           docker compose cp supabase/migrations/20261126232258_validation_private_object.sql db:/tmp/rafiq-validation-policy.sql
