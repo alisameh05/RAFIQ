@@ -95,8 +95,11 @@ function memoryKey(ownerId: string, keyId: string) {
 }
 
 /** Called on sign-out, identity change and restriction so no usable key survives. */
-export function clearPrivateMemory() {
-  memoryKeys.clear();
+export function clearPrivateMemory(ownerId?: string) {
+  if (ownerId === undefined) memoryKeys.clear();
+  else for (const id of memoryKeys.keys()) {
+    if (id.startsWith(ownerId + '|')) memoryKeys.delete(id);
+  }
 }
 
 function base64Url(bytes: Uint8Array | ArrayBuffer): string {
@@ -204,9 +207,10 @@ function requestDone<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-function deleteOwnerRows(store: IDBObjectStore, ownerId: string): Promise<void> {
+function deleteOwnerRows(store: IDBObjectStore, ownerId: string, sessionId?: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const request = store.index('ownerId').openCursor(IDBKeyRange.only(ownerId));
+    const request = sessionId ? store.index('ownerSession').openCursor(IDBKeyRange.only([ownerId, sessionId]))
+      : store.index('ownerId').openCursor(IDBKeyRange.only(ownerId));
     request.onsuccess = () => {
       const cursor = request.result;
       if (!cursor) {
@@ -219,6 +223,20 @@ function deleteOwnerRows(store: IDBObjectStore, ownerId: string): Promise<void> 
     };
     request.onerror = () => reject(request.error ?? new Error('Private storage cursor failed'));
   });
+}
+
+export async function clearPrivateSession(ownerId: string, sessionId: string) {
+  const database = await openPrivateDatabase();
+  try {
+    const transaction = database.transaction('items', 'readwrite');
+    const committed = new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error);
+    });
+    await Promise.all([deleteOwnerRows(transaction.objectStore('items'), ownerId, sessionId), committed]);
+  } finally {
+    database.close();
+  }
 }
 
 function openPrivateDatabase(): Promise<IDBDatabase> {
@@ -264,11 +282,15 @@ async function clearIndexedDbRows(ownerId?: string): Promise<void> {
   const database = await openPrivateDatabase();
   try {
     const transaction = database.transaction(['keys', 'items'], 'readwrite');
-    for (const storeName of ['keys', 'items']) {
+    const committed = new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error);
+    });
+    const deletions = ['keys', 'items'].map((storeName) => {
       const store = transaction.objectStore(storeName);
-      if (ownerId) await deleteOwnerRows(store, ownerId);
-      else await deleteAllRows(store);
-    }
+      return ownerId ? deleteOwnerRows(store, ownerId) : deleteAllRows(store);
+    });
+    await Promise.all([...deletions, committed]);
   } finally {
     database.close();
   }
@@ -560,9 +582,7 @@ function createStore(callbacks: StoreCallbacks, adapter: StoreAdapter) {
       return adapter.listItems(ownerId, sessionId);
     },
     async clear(ownerId: string) {
-      for (const id of memoryKeys.keys()) {
-        if (id.startsWith(ownerId + '|')) memoryKeys.delete(id);
-      }
+      clearPrivateMemory(ownerId);
       await adapter.clearOwner(ownerId);
     },
   };
@@ -580,7 +600,7 @@ export function createMemoryPrivateStore(callbacks: StoreCallbacks): PrivateStor
 
 /** Remove usable memory keys and private ciphertext/wrapped keys for one driver. */
 export async function clearPrivateStoreForOwner(ownerId: string) {
-  clearPrivateMemory();
+  clearPrivateMemory(ownerId);
   if (!ownerId) return;
   await clearIndexedDbRows(ownerId);
 }

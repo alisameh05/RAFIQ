@@ -13,7 +13,8 @@ import { DriverProfile, type ProfileAccount } from './driver-profile';
 import { DriverNavigation, SettingsLayout } from './settings-layout';
 import { parseRecordingConsent, RecordingRevisionConflict, type RecordingChange } from './recording-consent';
 import { clearPrivateStores, clearPrivateStoreForOwner } from './private-store';
-import { RecordingPrivacy } from './recording-settings';
+import { clearLocalClips } from './clip-private-store';
+import { PrivacySettings } from './privacy-settings';
 import { MonitoringSettings, ReadinessPreferences, parsePreferences, type Preferences } from './monitoring-preferences';
 import { SessionReadiness, type RequestAdmission } from './session-readiness';
 import { LiveSession } from './live-session';
@@ -35,7 +36,7 @@ const sections = [
 
 type Conditions = { version: string } & Record<(typeof sections)[number][0], string>;
 type View = PrivateDestination | 'checking' | 'onboarding' | 'restricted' | 'verification' | 'signIn'
-  | 'detail' | 'unavailable' | 'unavailableLink' | 'signingOut' | 'signOutFailed';
+  | 'detail' | 'unavailable' | 'unavailableLink' | 'signingOut' | 'signOutFailed' | 'accountDeleted';
 type GateProps = {
   apiOrigin: string | null;
   entry: EntryContext;
@@ -60,6 +61,7 @@ function profileAccount(result: Record<string, unknown>): ProfileAccount {
 }
 const returnKey = 'rafiq-readiness-return-driver';
 const returnFocusKey = 'rafiq-readiness-return-focus';
+const accountDeletionAcknowledgment = 'rafiq-account-deletion-acknowledged';
 const destinationRecheckInterval = 10_000;
 
 function forgetReadinessReturn() {
@@ -81,6 +83,7 @@ const titles: Record<View, string> = {
   unavailableLink: 'Unavailable link',
   signingOut: 'Signing out…',
   signOutFailed: 'Couldn’t sign out',
+  accountDeleted: 'Account access removed',
 };
 
 export function AccountGate(props: GateProps) {
@@ -122,6 +125,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const [preferencesDraft, setPreferencesDraft] = useState<{ accountId: string; value: Preferences } | null>(null);
   const [preferencesResume, setPreferencesResume] = useState(0);
   const [settingsAccountId, setSettingsAccountId] = useState<string>();
+  const [privacyEmail, setPrivacyEmail] = useState('');
+  const confirmingAccountDeletion = useRef(false);
   const [sessionReadsActive, setSessionReadsActive] = useState(true);
   const [privateReadGeneration, setPrivateReadGeneration] = useState(0);
   const [conditions, setConditions] = useState<Conditions | null>(null);
@@ -207,6 +212,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           if (typeof account.accountId !== 'string' || !account.accountId) throw new Error();
           currentAccount.current = account.accountId;
           if (isSettingsEntry(target)) setSettingsAccountId(account.accountId);
+          if (target === 'privacy') setPrivacyEmail(typeof account.registeredEmail === 'string' ? account.registeredEmail : '');
           if (target === 'monitoring') {
             setPreferencesDraft((current) => current?.accountId === account.accountId ? current : null);
           }
@@ -258,7 +264,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     });
     deadline.throwIfAborted();
     if (response.status === 401) throw new GateProblem('authentication_required');
-    const result = readMedia && response.ok ? await boundedClipBlob(response, deadline) : await response.json().catch((error) => {
+    const result = readMedia && response.ok ? await boundedClipBlob(response, deadline)
+      : response.status === 204 ? {} : await response.json().catch((error) => {
       if (response.ok) throw error;
       return {};
     });
@@ -287,7 +294,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         && error.status === 404 && error.code === 'resource_unavailable';
       const optionalClipUnavailable = (path.startsWith('/clips/') || path.endsWith('/clip')) && error instanceof GateProblem
         && ['resource_unavailable', 'capture_expired'].includes(error.code);
-      if (!scopedSignal.aborted && !unavailablePage && !missingLocalKey && !optionalClipUnavailable) {
+      const rejectedDeletion = (method === 'DELETE' || path.endsWith('/deletion'))
+        && error instanceof GateProblem && error.status === 404;
+      if (!scopedSignal.aborted && !unavailablePage && !missingLocalKey && !optionalClipUnavailable && !rejectedDeletion) {
         showAccessProblem(error);
       }
       throw error;
@@ -303,12 +312,13 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     window.clearTimeout(linkExpiryTimer.current);
     if (panel.current && view !== next) panel.current.hidden = true;
     if (next === 'signIn' || next === 'verification' || next === 'restricted'
-      || next === 'signingOut' || next === 'signOutFailed') {
+      || next === 'signingOut' || next === 'signOutFailed' || next === 'accountDeleted') {
       clearHistoryReturn();
       clearClipOrigin();
     }
     currentAccount.current = null;
     setSettingsAccountId(undefined);
+    setPrivacyEmail('');
     inFlight.current = false;
     setVerified(false);
     setProfile(null);
@@ -536,6 +546,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   };
 
   async function recheckSettings(view: View, owner: string | null, signal: AbortSignal) {
+    if (view === 'privacy' && confirmingAccountDeletion.current) return;
     const version = profileRequestVersion.current;
     const canRefresh = view === 'profile' && !editingProfile.current;
     const account = await request('/account', signal);
@@ -557,6 +568,20 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
 
   const onPrivateAccessChange = useEffectEvent((change: Parameters<typeof notifyPrivateAccess>[0]) => {
     if (signingOut.current) return;
+    if (change.type === 'accountDeleted') {
+      if (change.userId !== userId) return;
+      void finishAccountDeletion(change.accountId, false);
+      return;
+    }
+    if ('resourceId' in change) {
+      if (change.accountId !== currentAccount.current) return;
+      if (change.type === 'sessionDeleted' && sessionIdFromLocation() === change.resourceId) {
+        clearPrivateView('unavailableLink');
+      } else if (view === 'replay' || view === 'clips' || view === 'sessions' || view === 'detail') {
+        retry();
+      }
+      return;
+    }
     const clearCurrent = () => {
       void (currentAccount.current
         ? clearPrivateStoreForOwner(currentAccount.current)
@@ -662,6 +687,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         await openDestination(view, accountId, signal);
       }
     } catch (error) {
+      if (view === 'privacy' && confirmingAccountDeletion.current) return;
       if (!signal.aborted && !showAccessProblem(error)) clearPrivateView('unavailable');
     }
   });
@@ -723,6 +749,26 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     } catch {
       signingOut.current = false;
       setView('signOutFailed');
+    }
+  }
+
+  async function finishAccountDeletion(accountId: string, broadcast = true) {
+    if (signingOut.current) return;
+    signingOut.current = true;
+    rememberPendingSignOut(sessionId, true);
+    forgetReadinessReturn();
+    clearPrivateView('accountDeleted');
+    try {
+      if (broadcast && userId) notifyPrivateAccess({ type: 'accountDeleted', userId, accountId });
+    } catch { /* authoritative revocation still applies across sessions */ }
+    await Promise.allSettled([clearPrivateStoreForOwner(accountId), clearLocalClips(accountId)]);
+    if (!broadcast) return;
+    try { sessionStorage.setItem(accountDeletionAcknowledgment, '1'); } catch { /* optional storage */ }
+    try {
+      await clerk.signOut({ sessionId, redirectUrl: '/account/deleted' });
+      setPendingSignOut(sessionId, false);
+    } catch {
+      // Access is already revoked and the browser remains fenced.
     }
   }
 
@@ -839,7 +885,17 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     return <div ref={panel} className="driver-private">
       <SettingsLayout current={view} heading={heading}>
         {view === 'privacy' && settingsAccountId
-          ? <RecordingPrivacy accountId={settingsAccountId} request={requestRecordingConsent} resume={preferencesResume} />
+          ? <PrivacySettings accountId={settingsAccountId} email={privacyEmail} recordingRequest={requestRecordingConsent}
+            request={request} resume={preferencesResume} onDeleted={() => void finishAccountDeletion(settingsAccountId)}
+            onConfirm={(confirming) => {
+              confirmingAccountDeletion.current = confirming;
+              if (!confirming) {
+                const signal = requestScope.current?.signal;
+                if (signal && !signal.aborted) void recheckSettings('privacy', settingsAccountId, signal)
+                  .catch((error) => { if (!signal.aborted) showAccessProblem(error); });
+              }
+            }}
+            onRejected={(error) => { if (error.status === 401 || error.status === 403) showAccessProblem(error); }} />
           : settingsAccountId ? <SessionHistory accountId={settingsAccountId} authorityId={sessionId}
             request={requestSessionView} active={sessionReadsActive} />
             : <p>Session history is currently unavailable.</p>}
@@ -871,6 +927,11 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       </>}
     </div>;
   }
+
+  if (view === 'accountDeleted') return <div ref={panel}>
+    <h1 ref={heading} tabIndex={-1}>Account access removed</h1>
+    <p>Retained copies are due for purge within 30 days. <Link href="/">Return to RAFIQ</Link></p>
+  </div>;
 
   return (
     <div ref={panel}>

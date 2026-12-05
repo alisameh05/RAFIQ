@@ -126,3 +126,20 @@ test('CLIP checks both local limits independently', () => {
   expect(fitsLocalQuota(20, 1, 1)).toBe(false);
   expect(fitsLocalQuota(1, 100_000_000, 1)).toBe(false);
 });
+
+test('DAT-03 discards a capture in progress when recording is withdrawn', async () => {
+  const { handle, clips } = capture(3, 3);
+  now = 4_000;
+  handle.capture('incident', 'consent-1');
+  emitFrame(now + 250, 1);
+  now = 5_000;
+  handle.beginPostContext();
+  const finish = deadline?.complete;
+  expect(finish).toBeDefined();
+  handle.discard();
+  expect(deadline).toBeUndefined();
+  emitFrame(now + 250, 2);
+  finish?.();
+  await handle.finishAtEnd();
+  expect(clips).toHaveLength(0);
+});

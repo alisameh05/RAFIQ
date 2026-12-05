@@ -7,6 +7,7 @@ import {
   type AnalyticsStatus, type ReachingDisposition,
 } from './evaluation';
 import { historyBackHref, historyDetailHref } from './session-history';
+import { DeleteSessionAction } from './delete-session-action';
 import { InterruptedRecovery } from './session-recovery';
 import {
   canRetryRead, GateProblem, parseSession, parseSyncState, type GateRequest, type SessionRecord, type SyncState,
@@ -85,6 +86,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
   headingRef: RefObject<HTMLHeadingElement | null>;
 }) {
   const [data, setData] = useState<SummaryData>(initialState);
+  const [deleted, setDeleted] = useState(false);
   const [clips, setClips] = useState<QueuedClip[]>([]);
   const [clipReadFailed, setClipReadFailed] = useState(false);
   const [recoveryRevision, setRecoveryRevision] = useState(0);
@@ -103,7 +105,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
   const ended = data.record?.state === 'ended';
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || deleted) return;
     let current = true;
     let inFlight = false;
     const controller = new AbortController();
@@ -154,10 +156,10 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
       window.clearInterval(timer);
       window.removeEventListener('online', wake);
     };
-  }, [accountId, active, boundDeviceId, ended, fixture, sessionId]);
+  }, [accountId, active, boundDeviceId, deleted, ended, fixture, sessionId]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || deleted) return;
     let timer: number | undefined;
     let current: AbortController | null = null;
     let manual: StatusScope | null = null;
@@ -297,7 +299,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
       window.removeEventListener('pagehide', pause);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [active, accountId, sessionId, recoveryRevision]);
+  }, [active, accountId, deleted, sessionId, recoveryRevision]);
 
   useLayoutEffect(() => {
     const focused = focusAfterUpdate.current;
@@ -316,6 +318,8 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
     : clipUploadSummary(clips, clipChoice);
   const durable = sync?.durableItemIds.length ?? 0;
   const back = <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>;
+  const deleteAction = record && <DeleteSessionAction accountId={accountId} record={record} request={request}
+    onDeleted={() => setDeleted(true)} />;
   const retry = (scope: StatusScope) => failures[scope]?.retryable && <button
     className="entry-action entry-secondary" type="button" data-summary-retry={scope}
     aria-disabled={checking !== null || retryBlocked} onClick={() => check.current?.(scope)}>
@@ -326,11 +330,12 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
     : record?.endedAt && record.startedAt
       ? Math.max(0, Date.parse(record.endedAt) - Date.parse(record.startedAt)) : null;
 
+  if (deleted) return <p role="status">Session deleted</p>;
   if (record && interrupted) {
     if (!fixture) return <>
       <h1 ref={headingRef} tabIndex={-1}>Session recovery</h1>
       <p role="status">Private recovery is unavailable in this environment. The camera is off.</p>
-      <div className="session-actions">{back}</div>
+      <div className="session-actions">{back}{deleteAction}</div>
     </>;
     return <><InterruptedRecovery record={record} accountId={accountId} request={request}
       headingRef={headingRef} boundDeviceId={boundDeviceId}
@@ -339,7 +344,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
         snapshot.current = { ...snapshot.current, interrupted: false };
         setRecoveryRevision((revision) => revision + 1);
       }} />
-      <div className="session-actions">{back}</div></>;
+      <div className="session-actions">{back}{deleteAction}</div></>;
   }
 
   return <div className="session-summary">
@@ -402,6 +407,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
     <div className="session-actions">
       {result && <a href={historyDetailHref(sessionId)}>Open session details</a>}
       {back}
+      {deleteAction}
     </div>
     {result && <section id="session-details" className="analytics-result" tabIndex={-1}>
       <h2>Session details</h2>

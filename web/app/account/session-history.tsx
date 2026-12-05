@@ -224,6 +224,10 @@ function nearestSurvivor(saved: HistoryReturn, page: SessionPage) {
 }
 
 /** D06 owner-scoped newest-first status list with cursor paging and browser return. */
+export function rememberSessionDeleted(accountId: string) {
+  try { sessionStorage.setItem('rafiq-session-deleted', accountId); } catch { /* optional storage */ }
+}
+
 export function SessionHistory({ accountId, authorityId, request, active }: {
   accountId: string;
   authorityId: string;
@@ -232,6 +236,7 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
 }) {
   const router = useRouter();
   const [history, setHistory] = useState<HistoryPage | null>(null);
+  const [deleted, setDeleted] = useState(false);
   const [busy, setBusy] = useState(true);
   const [failure, setFailure] = useState<{ cursors: string[]; expired: boolean; saved: HistoryReturn | null } | null>(null);
   const results = useRef<HTMLDivElement>(null);
@@ -292,12 +297,18 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
   const readCurrentPage = useEffectEvent(() => {
     const saved = readHistoryReturn(accountId, authorityId);
     const restoring = saved !== null && saved.entryId !== lastReturn.current;
+    let removed = false;
+    try {
+      removed = sessionStorage.getItem('rafiq-session-deleted') === accountId;
+      if (removed) sessionStorage.removeItem('rafiq-session-deleted');
+    } catch { /* optional storage */ }
+    if (removed) queueMicrotask(() => setDeleted(true));
     if (returnIdFromLocation()) {
       // Consume the in-app return token. Native Back uses the same entry marker.
       window.history.replaceState({ ...window.history.state,
         [historyReturnKey]: saved?.entryId ?? null }, '', historyPath);
     }
-    void load(restoring ? saved.cursors : displayedCursors.current, restoring ? saved : null, restoring);
+    void load(restoring ? saved.cursors : displayedCursors.current, restoring ? saved : null, restoring || removed);
   });
 
   useEffect(() => {
@@ -366,6 +377,7 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
   }
 
   return <div className="session-history">
+    {deleted && <p role="status">Session deleted</p>}
     <p>Newest first · {Intl.DateTimeFormat().resolvedOptions().timeZone}</p>
     <div ref={results} aria-busy={busy}>
       <h2 ref={resultsHeading} tabIndex={-1}>Session history</h2>

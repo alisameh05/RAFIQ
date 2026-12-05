@@ -1,10 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { ClipStatus } from './clip-library';
 import {
-  clearClipOrigin, clipHref, incidentHref, parseClip, readClipOrigin, rememberClipOrigin, type ClipEvidence,
+  clearClipOrigin, clipHref, consumeClipDeleted, incidentHref, parseClip, readClipOrigin, rememberClipOrigin, type ClipEvidence,
 } from './clip-playback-contract';
 import { canRetryRead, type GateRequest } from './session-contract';
 
@@ -20,6 +20,7 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
   const [status, setStatus] = useState<'loading' | 'settled' | 'retry'>('loading');
   const [clip, setClip] = useState<ClipEvidence | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [deleted, setDeleted] = useState(false);
   const open = useRef<HTMLAnchorElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const read = useEffectEvent((signal: AbortSignal) =>
@@ -28,6 +29,10 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
     setStatus('loading');
     setClip(null);
   });
+
+  useEffect(() => {
+    if (active && consumeClipDeleted(accountId, incidentId)) queueMicrotask(() => setDeleted(true));
+  }, [accountId, active, incidentId]);
 
   useLayoutEffect(() => {
     if (!active) return;
@@ -69,6 +74,7 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
 
   return <section className="incident-clip">
     <h3 ref={heading} tabIndex={-1}>Incident clip</h3>
+    {deleted && <p role="status">Clip deleted</p>}
     {status === 'loading' || !active ? <p role="status">Checking clip availability…</p>
       : status === 'retry' ? <p>Clip status could not load. <button type="button" onClick={() => setAttempt(attempt + 1)}>Retry clip status</button></p>
         : clip ? <div><ClipStatus clip={clip} />
