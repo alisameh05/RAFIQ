@@ -1021,7 +1021,7 @@ test('D07 decrypts local timeline evidence and keeps full-session metrics invari
   await expect(main.getByRole('heading', { name: 'Incident details' })).toBeVisible();
   await expect(main.getByText('Overlap: 1.000 s')).toBeVisible();
   await expect(main.locator('.incident-evidence').getByText(/Drowsiness and Phone use/i).first()).toBeVisible();
-  await expect(main.getByText('Clip status was not provided with local incident evidence.')).toBeVisible();
+  await expect(main.getByText('No playable clip is available for this incident.')).toBeVisible();
   await expect(main.getByText('Emergency delivery outcomes are not included in this session’s local review data.')).toBeVisible();
   const drowsinessMeasurements = main.locator('.incident-evidence details')
     .filter({ hasText: 'Supporting measurements · Drowsiness' });
