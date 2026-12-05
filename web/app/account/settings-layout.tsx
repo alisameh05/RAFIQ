@@ -4,7 +4,7 @@ import { privatePath, privateTitles } from '../account-entry/return';
 import './settings.css';
 
 type WorkspaceSection = 'sessions' | 'clips';
-type Section = 'profile' | 'monitoring' | 'privacy' | WorkspaceSection;
+type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | WorkspaceSection;
 
 export function DriverNavigation({ current }: { current: 'dashboard' | WorkspaceSection | 'settings' }) {
   return <nav className="driver-navigation" aria-label="Driver workspace">
@@ -25,6 +25,8 @@ function SettingsLinks({ current }: { current: Exclude<Section, WorkspaceSection
       aria-current={current === 'profile' ? 'page' : undefined}>Profile</Link>
     <Link href={privatePath('monitoring')} prefetch={false}
       aria-current={current === 'monitoring' ? 'page' : undefined}>Monitoring</Link>
+    <Link href={privatePath('emergency-contacts')} prefetch={false}
+      aria-current={current === 'emergency-contacts' ? 'page' : undefined}>Emergency contacts</Link>
     <Link href={privatePath('privacy')} prefetch={false}
       aria-current={current === 'privacy' ? 'page' : undefined}>Privacy</Link>
   </nav>;

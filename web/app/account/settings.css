@@ -57,6 +57,79 @@
 .settings-selector { display: none; }
 
 .settings-content { min-width: 0; }
+.driver-layout:has(.emergency-settings) {
+  grid-template-columns: minmax(0, 12rem) minmax(0, 1fr);
+}
+
+.emergency-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1.5rem clamp(1.5rem, 4vw, 4rem);
+  overflow-wrap: anywhere;
+}
+
+.emergency-list-heading,
+.emergency-location-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.emergency-list-heading { justify-content: space-between; }
+.emergency-list { margin: 0; padding: 0; list-style: none; }
+.emergency-list > li { border-block-start: 1px solid #42463e; padding-block: 1rem; }
+.emergency-list h3 { margin-block: 0 0.75rem; }
+.emergency-destinations { display: grid; gap: 0.5rem; margin-block: 0.5rem 1rem; padding: 0; list-style: none; }
+.emergency-destinations .profile-status { margin-block-start: 0.25rem; }
+.emergency-row-actions { margin-block-start: 0.75rem; }
+
+.emergency-editor {
+  display: grid;
+  gap: 0.5rem;
+  margin-block: 1rem;
+  animation: emergency-editor-in 140ms ease-out;
+}
+
+.emergency-editor fieldset {
+  min-inline-size: 0;
+  display: grid;
+  gap: 0.5rem;
+  border: 1px solid #42463e;
+  padding: 0.75rem;
+}
+
+.emergency-editor p { margin: 0; }
+.emergency-editor input { width: 100%; min-width: 0; }
+.emergency-settings [aria-disabled="true"] { opacity: 0.68; cursor: default; }
+.emergency-location-choice input { accent-color: #fffce1; }
+.emergency-privacy > section + section { margin-block-start: 1.5rem; border-block-start: 1px solid #42463e; }
+.emergency-preview h3 { font-size: 1rem; }
+.emergency-preview blockquote {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border-inline-start: 2px solid var(--settings-stone);
+  background: #171b18;
+}
+.emergency-preview blockquote p { margin: 0; }
+.emergency-preview blockquote p + p { margin-block-start: 0.75rem; }
+@keyframes emergency-editor-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .emergency-editor { animation: none; }
+}
+
+@media (max-width: 64rem) {
+  .emergency-settings { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 48rem) {
+  .driver-layout:has(.emergency-settings) { grid-template-columns: minmax(0, 1fr); }
+}
+
 .driver-layout:has(.clips-library, .clip-replay) {
   grid-template-columns: minmax(0, 68rem);
 }

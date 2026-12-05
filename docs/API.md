@@ -1168,7 +1168,7 @@ paths:
     put:
       operationId: "putEmergencyContact"
       tags: ["M05"]
-      description: "Create or replace one of at most two owned contacts with at least one valid destination. Deduplicate identical writes. Rotate destination version on changes, recheck WhatsApp eligibility, and invalidate pending authority for old destinations."
+      description: "Create or replace one of at most two owned contacts with at least one valid destination. Deduplicate identical writes. Rotate destination version on changes, recheck WhatsApp eligibility for the exact saved number, and invalidate pending authority for old destinations."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathContact"}]
       requestBody:
@@ -1207,7 +1207,7 @@ paths:
     delete:
       operationId: "deleteEmergencyContact"
       tags: ["M05"]
-      description: "Remove a contact and revoke unconsumed authorization for its destinations. Keep existing attempt evidence under its lifecycle."
+      description: "Remove a contact and revoke unconsumed authorization for its destinations. Its identifier cannot register a contact again. Keep existing attempt evidence under its lifecycle."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathContact"}]
       responses:
@@ -1258,7 +1258,7 @@ paths:
     put:
       operationId: "putLocationConsent"
       tags: ["M05"]
-      description: "Record separate sharing consent. Recheck immediately before attempting delivery and omit coordinates when permission or usable location is absent."
+      description: "Record separate sharing consent. Recheck immediately before attempting delivery and omit coordinates when permission or usable location is absent. After recovery, the driver must explicitly enable sharing again."
       x-authority: "Verified eligible driver · current owner and action"
       requestBody:
         required: true

@@ -4,9 +4,17 @@ Issue [#79](https://github.com/alisameh05/RAFIQ/issues/79) covers J2, D05, D07, 
 
 ## Recovery and disposal
 
-The Accounts API and Clerk callback require migration `0015_data_lifecycle` and a current recovery gate. They hold a shared database lock through authorization and data access. The operator takes the exclusive lock to close reads. The lifecycle journal and recovery singleton live in `rafiq_fixture.lifecycle_events` and `rafiq_fixture.lifecycle_recovery`. Retain the current versions of both tables and the event sequence in the recovery environment. Application-data backup and restore jobs must exclude those records and their sequence. A database-wide rollback that replaces the lifecycle authority requires separately recovering and reconciling that authority while the gateway remains disconnected.
+The Accounts API and Clerk callback require a supported lifecycle schema and a current recovery gate. The Phase 4 build supports `0015_data_lifecycle` and `0016_emergency_settings`. They hold a shared database lock through authorization and data access. The operator takes the exclusive lock to close reads. The lifecycle journal and recovery singleton live in `rafiq_fixture.lifecycle_events` and `rafiq_fixture.lifecycle_recovery`. Retain the current versions of both tables and the event sequence in the recovery environment. Application-data backup and restore jobs must exclude those records and their sequence. A database-wide rollback that replaces the lifecycle authority requires separately recovering and reconciling that authority while the gateway remains disconnected.
 
 Migration `0015_data_lifecycle` is forward-only because it holds the authoritative deletion receipts. Keep the gateway closed during repair and preserve the journal. An older application build can bypass its checks.
+
+### Emergency settings upgrade and restore
+
+Before applying `0016_emergency_settings`, roll out and smoke-test the compatible Accounts API and Clerk callback on `0015_data_lifecycle`. Earlier binaries accept only 0015. Apply 0016 after those binaries have drained, then smoke-test D21 and the existing account and callback paths. Keep the 0016-compatible runtime available for rollback. The 0016 migration is forward-only because removing its journal entries would undo destination revocation.
+
+While reopening a restored database, replay destination invalidations before serving D21. The journal records contact and version identifiers and leaves out names, email addresses, phone numbers, and coordinates. If a backup holds a superseded contact version, clear that contact and let the driver enter current details again. After restore, precise sharing, WhatsApp opt-in, and positive channel qualification must be renewed. WhatsApp opt-outs present in the restored data remain in force.
+
+### Operator procedure
 
 1. In the approved isolated environment, run `python -m fixture.lifecycle_operator close` from `server/` with the configured migration principal. Confirm the Accounts API readiness and B’s previously eligible media response are both unavailable before loading the old data.
 2. Load the selected older application data and its media while the gate is closed. Keep the API configuration on that gated database. Finish the import before replay and record the snapshot time and the time access closed. For a different snapshot after replay has started, finish recovery on the current snapshot or reset the recovery environment to a fresh closed state before importing again.

@@ -32,12 +32,17 @@ from fixture.clips import (
     upload_clip,
 )
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, DATA_LIFECYCLE_SCHEMA_REVISION,
+    ACCOUNT_SCHEMA_REVISIONS, DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_SCHEMA_REVISION,
     PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
     RECORDING_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
     engine_for, schema_revision,
 )
 from fixture.data_lifecycle import record_denial, recovery_open, terminal_receipt
+from fixture.emergency_contacts import (
+    Contact, ContactCapacity, ContactInput, ContactUnavailable, EmergencySettings, LocationConsent,
+    OrderContacts, StaleContactOrder, emergency_settings, remove_contact, reorder_contacts,
+    save_contact, set_location_consent,
+)
 from fixture.identity import https_origin, session_claims, verification_key
 from fixture.recording_consent import (
     RecordingCategoryUnavailable, RecordingChange, RecordingConflict, RecordingConsent, recording_consent,
@@ -234,7 +239,7 @@ def account_access(engine: Engine, identity: DriverIdentity, settings: AccountSe
     try:
         with engine.begin() as connection:
             revision = schema_revision(connection, "api")
-            if revision != DATA_LIFECYCLE_SCHEMA_REVISION or revision not in supported_revisions:
+            if revision not in DATA_LIFECYCLE_SCHEMA_REVISIONS or revision not in supported_revisions:
                 raise unavailable()
             if not recovery_open(connection):
                 raise unavailable()
@@ -360,6 +365,9 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         elif request.url.path == "/api/v1/recording-consent":
             allowed_fields = set(RecordingChange.model_fields)
             title = "Check the recording consent settings"
+        elif request.url.path.startswith("/api/v1/emergency/"):
+            allowed_fields = set(ContactInput.model_fields) | {"contactIds", "sharePreciseLocation"}
+            title = "Check the emergency settings"
         elif request.url.path.startswith("/api/v1/sessions"):
             allowed_fields = set(StartSession.model_fields) | set(Finalization.model_fields) | set(SyncBatch.model_fields)
             title = "Check the session fields"
@@ -394,13 +402,13 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         try:
             with engine.connect() as connection:
                 revision = schema_revision(connection, "api")
-                if revision != DATA_LIFECYCLE_SCHEMA_REVISION:
+                if revision not in DATA_LIFECYCLE_SCHEMA_REVISIONS:
                     raise unavailable()
                 if not recovery_open(connection):
                     raise unavailable()
             if callback is not None:
                 with callback.engine.connect() as connection:
-                    if schema_revision(connection, "callback") != DATA_LIFECYCLE_SCHEMA_REVISION:
+                    if schema_revision(connection, "callback") not in DATA_LIFECYCLE_SCHEMA_REVISIONS:
                         raise unavailable()
             return {"status": "ready"}
         except SQLAlchemyError:
@@ -417,7 +425,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
     @app.delete("/api/v1/account", operation_id="deleteAccount", status_code=202)
     def remove_account(request: Request, authorization: Annotated[str | None, Header()] = None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
-        with account_access(engine, identity, settings, supported_revisions=(DATA_LIFECYCLE_SCHEMA_REVISION,),
+        with account_access(engine, identity, settings, supported_revisions=DATA_LIFECYCLE_SCHEMA_REVISIONS,
                             exclusive=True, allow_deletion_receipt=True) as (connection, row, _):
             if row is not None:
                 record_denial(connection, "account", identity.subject, row["id"])
@@ -426,7 +434,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
     @app.get("/api/v1/account/deletion", operation_id="getAccountDeletion")
     def get_account_deletion(request: Request, authorization: Annotated[str | None, Header()] = None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
-        with account_access(engine, identity, settings, supported_revisions=(DATA_LIFECYCLE_SCHEMA_REVISION,),
+        with account_access(engine, identity, settings, supported_revisions=DATA_LIFECYCLE_SCHEMA_REVISIONS,
                             allow_deletion_receipt=True) as (_, row, _):
             return {"state": "active" if row is not None else "accessRevoked"}
 
@@ -504,6 +512,54 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                               authorization: Annotated[str | None, Header()] = None):
         return owned_recording_consent(request, authorization, change)
 
+    @contextmanager
+    def emergency_access(request: Request, authorization: str | None, *, write: bool = False):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings, supported_revisions=(EMERGENCY_SCHEMA_REVISION,),
+                            exclusive=write) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            try:
+                yield connection, row["id"]
+            except ContactUnavailable:
+                raise AccountProblem(404, "contact_unavailable", "Contact unavailable") from None
+            except ContactCapacity:
+                raise AccountProblem(409, "contact_capacity", "Two emergency contacts are already saved") from None
+            except StaleContactOrder:
+                raise AccountProblem(409, "contact_order_changed", "The emergency contact set changed") from None
+
+    @app.get("/api/v1/emergency/settings", operation_id="getEmergencySettings", response_model=EmergencySettings)
+    def get_emergency_settings(request: Request, authorization: Annotated[str | None, Header()] = None):
+        with emergency_access(request, authorization) as (connection, owner):
+            return emergency_settings(connection, owner)
+
+    @app.put("/api/v1/emergency/contacts/{contact_id}", operation_id="putEmergencyContact", response_model=Contact)
+    def put_emergency_contact(contact_id: UUID, draft: ContactInput, request: Request, response: Response,
+                              authorization: Annotated[str | None, Header()] = None):
+        with emergency_access(request, authorization, write=True) as (connection, owner):
+            saved, created = save_contact(connection, owner, contact_id, draft)
+        response.status_code = 201 if created else 200
+        return saved
+
+    @app.delete("/api/v1/emergency/contacts/{contact_id}", operation_id="deleteEmergencyContact", status_code=204)
+    def delete_emergency_contact(contact_id: UUID, request: Request,
+                                 authorization: Annotated[str | None, Header()] = None):
+        with emergency_access(request, authorization, write=True) as (connection, owner):
+            remove_contact(connection, owner, contact_id)
+        return Response(status_code=204)
+
+    @app.put("/api/v1/emergency/contact-order", operation_id="putEmergencyContactOrder",
+             response_model=EmergencySettings)
+    def put_emergency_contact_order(order: OrderContacts, request: Request,
+                                    authorization: Annotated[str | None, Header()] = None):
+        with emergency_access(request, authorization, write=True) as (connection, owner):
+            return reorder_contacts(connection, owner, order)
+
+    @app.put("/api/v1/emergency/location-consent", operation_id="putLocationConsent", response_model=LocationConsent)
+    def put_emergency_location_consent(consent: LocationConsent, request: Request,
+                                       authorization: Annotated[str | None, Header()] = None):
+        with emergency_access(request, authorization, write=True) as (connection, owner):
+            return set_location_consent(connection, owner, consent)
+
     def session_reference(value: str) -> UUID:
         try:
             return UUID(value)
@@ -538,7 +594,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
     @app.delete("/api/v1/sessions/{session_id}", operation_id="deleteSession", status_code=204)
     def remove_session(session_id: str, request: Request, authorization: Annotated[str | None, Header()] = None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
-        with account_access(engine, identity, settings, supported_revisions=(DATA_LIFECYCLE_SCHEMA_REVISION,),
+        with account_access(engine, identity, settings, supported_revisions=DATA_LIFECYCLE_SCHEMA_REVISIONS,
                             exclusive=True) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             delete_session(connection, row["id"], session_reference(session_id))
@@ -670,7 +726,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
     def playback_access(request: Request, authorization: str | None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
         with account_access(engine, identity, settings,
-                            supported_revisions=(DATA_LIFECYCLE_SCHEMA_REVISION,)) as (connection, row, conditions):
+                            supported_revisions=DATA_LIFECYCLE_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             yield connection, row["id"]
 
@@ -749,7 +805,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         except ValueError:
             raise AccountProblem(404, "resource_unavailable", "Clip unavailable") from None
         with account_access(engine, identity, settings,
-                            supported_revisions=(DATA_LIFECYCLE_SCHEMA_REVISION,), exclusive=True) as (connection, row, conditions):
+                            supported_revisions=DATA_LIFECYCLE_SCHEMA_REVISIONS, exclusive=True) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             delete_clip(connection, row["id"], reference)
         return Response(status_code=204)

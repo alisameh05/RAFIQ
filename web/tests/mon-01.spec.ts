@@ -21,13 +21,258 @@ test.beforeEach(() => {
 
 const corsHeaders = {
   'access-control-allow-origin': origin ?? '*',
-  'access-control-allow-methods': 'GET, POST, PUT, PATCH, OPTIONS',
+  'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
   'access-control-allow-headers': 'authorization, content-type',
 };
 
 function respondToPreflight(route: Route) {
   return route.fulfill({ status: 204, headers: corsHeaders, body: '' });
 }
+
+test('EME-01 manages private emergency settings with keyboard and lost responses', async ({ page, browser, request }) => {
+  test.skip(!durableReviewApi, 'Requires the authenticated PostgreSQL browser fixture.');
+  const emergency = '/api/v1/emergency';
+  const main = page.getByRole('main');
+  const order = page.getByRole('list', { name: 'Contact order' });
+  const sharing = page.getByRole('checkbox', { name: 'Share precise location with emergency contacts' });
+  const add = page.getByRole('button', { name: 'Add contact' });
+  const name = page.getByRole('textbox', { name: 'Contact name' });
+  const email = page.getByRole('textbox', { name: 'Email address' });
+  const whatsapp = page.getByRole('textbox', { name: 'WhatsApp number' });
+  const submit = page.getByRole('button', { name: 'Save contact', exact: true });
+  const driverA = { 'x-rafiq-fixture-driver': 'emergency-a' };
+  const driverB = { 'x-rafiq-fixture-driver': 'emergency-b' };
+  const initial = await request.get(durableReviewApi + emergency + '/settings', { headers: driverA });
+  expect(initial.ok()).toBe(true);
+  for (const { contactId } of (await initial.json()).contacts) {
+    const cleanup = await request.delete(durableReviewApi + emergency + '/contacts/' + contactId, { headers: driverA });
+    expect(cleanup.status()).toBe(204);
+  }
+  const resetConsent = await request.put(durableReviewApi + emergency + '/location-consent', {
+    headers: driverA, data: { sharePreciseLocation: false },
+  });
+  expect(resetConsent.ok()).toBe(true);
+  const driverAToken = await signInFixture(page, 'eme01-driver-a');
+  await page.addInitScript(() => {
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { get: () => hidden });
+    window.addEventListener('rafiq-fixture-visibility', (event) => {
+      hidden = (event as CustomEvent<boolean>).detail;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+  });
+  const setHidden = (value: boolean) => page.evaluate((detail) =>
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-visibility', { detail })), value);
+  let loadFailure = true;
+  let contactSaves = 0;
+  let contactCommitted = false;
+  const contactResponse = Promise.withResolvers<void>();
+  let droppedConsent = false;
+  let droppedRemoval = false;
+  const proxy = async (route: Route, owner: Record<string, string>, token: string) => {
+    const call = route.request();
+    const target = new URL(call.url());
+    if (call.method() === 'OPTIONS') return respondToPreflight(route);
+    if (call.headers().authorization !== 'Bearer ' + token) {
+      return route.fulfill({ status: 401, headers: corsHeaders, json: { code: 'authentication_required' } });
+    }
+    const isA = owner === driverA;
+    if (isA && loadFailure && target.pathname === emergency + '/settings') {
+      loadFailure = false;
+      return route.fulfill({ status: 503, headers: corsHeaders, json: { code: 'account_unavailable' } });
+    }
+    const isFirstContactSave = isA && call.method() === 'PUT' && target.pathname.startsWith(emergency + '/contacts/')
+      && call.postDataJSON().name === 'Casey Example';
+    if (isFirstContactSave && ++contactSaves === 1) {
+      return route.fulfill({ status: 503, headers: corsHeaders, json: { code: 'account_unavailable' } });
+    }
+    const response = await route.fetch({ url: durableReviewApi + target.pathname + target.search,
+      headers: { ...owner, 'content-type': 'application/json' } });
+    if (isFirstContactSave && contactSaves === 2 && response.status() === 201) {
+      contactCommitted = true;
+      await contactResponse.promise;
+      return route.abort('failed').catch(() => {});
+    }
+    if (isA && !droppedConsent && target.pathname === emergency + '/location-consent' && response.ok()) {
+      droppedConsent = true;
+      return route.abort('failed');
+    }
+    if (isA && !droppedRemoval && call.method() === 'DELETE' && response.status() === 204) {
+      droppedRemoval = true;
+      return route.abort('failed');
+    }
+    return route.fulfill({ response, headers: { ...response.headers(), ...corsHeaders } });
+  };
+  await page.route(api + '/**', (route) => proxy(route, driverA, driverAToken));
+  await page.goto(origin + '/account/readiness');
+  await page.getByRole('link', { name: 'Emergency contacts', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Emergency contacts' })).toBeFocused();
+  await expect(main.getByRole('alert')).toContainText('couldn’t be loaded');
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.getByText('No emergency contacts saved.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Return to stationary readiness' })).toHaveAttribute('href', '/account/readiness');
+
+  await add.focus();
+  await add.press('Enter');
+  await expect(name).toBeFocused();
+  await name.fill('Casey Example');
+  await submit.press('Enter');
+  await expect(email).toBeFocused();
+  await expect(page.getByText('Enter an email address or a WhatsApp number.')).toBeVisible();
+  await email.fill('casey@example.net');
+  await whatsapp.fill('+12025550101');
+  await submit.press('Enter');
+  await expect(main.getByRole('alert')).toContainText('Your draft is ready to retry');
+  await expect(name).toHaveValue('Casey Example');
+  await expect(whatsapp).toHaveValue('+12025550101');
+  await submit.press('Enter');
+  try {
+    await expect.poll(() => contactCommitted).toBe(true);
+    await setHidden(true);
+    await expect(name).toHaveCount(0);
+  } finally {
+    contactResponse.resolve();
+    await setHidden(false);
+  }
+  await expect(page.getByRole('button', { name: 'Edit Casey Example' })).toBeFocused();
+  await expect(name).toHaveCount(0);
+  await expect(order.getByText('Channel not qualified')).toHaveCount(2);
+  await expect.poll(() => contactSaves).toBe(2);
+
+  await add.press('Enter');
+  await name.fill('Morgan Example');
+  await email.fill('long-contact-address-'.repeat(3) + '@fixture.example.net');
+  await submit.press('Enter');
+  await expect(page.getByText('2 of 2 saved')).toBeVisible();
+  await expect(add).toHaveCount(0);
+  const rows = order.getByRole('heading');
+  await expect(rows).toHaveText([/First contact.*Casey Example/, /Second contact.*Morgan Example/]);
+  await page.getByRole('button', { name: 'Move down Casey Example' }).press('Enter');
+  await expect(rows).toHaveText([/First contact.*Morgan Example/, /Second contact.*Casey Example/]);
+  await expect(order).toMatchAriaSnapshot(`
+    - list "Contact order":
+      - listitem:
+        - heading "First contact · Morgan Example" [level=3]
+      - listitem:
+        - heading "Second contact · Casey Example" [level=3]
+  `);
+  await expect(page.getByRole('button', { name: 'Move up Casey Example' })).toBeFocused();
+  await expect(page.getByRole('status').filter({ hasText: 'Casey Example is now second contact.' })).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Edit Casey Example' }).press('Enter');
+  await expect(name).toBeFocused();
+  await whatsapp.fill('+12025550102');
+  await page.getByRole('button', { name: 'Save changes' }).press('Enter');
+  await expect(order.getByText(/\+12025550102/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Edit Casey Example' })).toBeFocused();
+
+  const before = await request.get(durableReviewApi + emergency + '/settings', { headers: driverA });
+  const [morgan, casey] = (await before.json()).contacts;
+  const bWrite = await request.put(durableReviewApi + emergency + '/contacts/' + casey.contactId, {
+    headers: driverB, data: { name: 'Unauthorized replacement', email: 'other@example.net', whatsappNumber: null },
+  });
+  expect(bWrite.status()).toBe(404);
+  expect((await request.delete(durableReviewApi + emergency + '/contacts/' + casey.contactId, { headers: driverB })).status()).toBe(404);
+
+  await sharing.press('Space');
+  await expect(sharing).toBeChecked();
+  await expect(page.getByRole('status').filter({ hasText: 'Location sharing saved on.' })).toBeVisible();
+  expect(droppedConsent).toBe(true);
+  const preview = page.getByRole('region', { name: 'Alert message preview' });
+  await expect(preview.getByText('RAFIQ observed sustained signs of drowsiness for Jordan Lee at 10:30 AM. Please call Jordan Lee to check on them.')).toHaveCount(2);
+  await expect(preview.getByText('Location unavailable.')).toBeVisible();
+  await expect(preview.getByText('Example map location · 51.50°, −0.12°')).toBeVisible();
+  await expect(page.getByText(/24 hours after capture.*Recipients control copies/)).toBeVisible();
+
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+  await page.setViewportSize({ width: 640, height: 900 });
+  await page.evaluate(() => { document.body.style.zoom = '2'; });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.evaluate(() => { document.body.style.zoom = ''; });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({ path: test.info().outputPath('eme-01-settings.png'), animations: 'disabled' });
+
+  const otherContext = await browser.newContext();
+  try {
+    const other = await otherContext.newPage();
+    const otherToken = await signInFixture(other, 'eme01-driver-b');
+    await other.route(api + '/**', (route) => proxy(route, driverB, otherToken));
+    await other.goto(origin + '/account/emergency-contacts');
+    await expect(other.getByText('No emergency contacts saved.')).toBeVisible();
+    await expect(other.getByRole('checkbox', { name: 'Share precise location with emergency contacts' })).not.toBeChecked();
+    await expect(other.getByText(/Casey Example|Morgan Example/)).toHaveCount(0);
+    await expect(sharing).toBeChecked();
+  } finally {
+    await otherContext.close();
+  }
+
+  const removedElsewhere = await request.delete(durableReviewApi + emergency + '/contacts/' + morgan.contactId, { headers: driverA });
+  expect(removedElsewhere.status()).toBe(204);
+  await page.getByRole('button', { name: 'Move up Casey Example' }).press('Enter');
+  await expect(main.getByRole('alert')).toContainText('The contact list changed elsewhere.');
+  await expect(rows).toHaveText([/First contact.*Casey Example/]);
+
+  const opener = page.getByRole('button', { name: 'Remove Casey Example' });
+  await opener.press('Enter');
+  const dialog = page.getByRole('alertdialog', { name: 'Remove Casey Example?' });
+  const cancel = dialog.getByRole('button', { name: 'Cancel' });
+  await expect(cancel).toBeFocused();
+  await cancel.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
+  await opener.press('Enter');
+  await expect(cancel).toBeFocused();
+  await cancel.press('Tab');
+  const remove = dialog.getByRole('button', { name: 'Remove contact' });
+  await expect(remove).toBeFocused();
+  await remove.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(add).toBeFocused();
+  expect(droppedRemoval).toBe(true);
+  await expect(page.getByText('No emergency contacts saved.')).toBeVisible();
+  await expect(sharing).toBeChecked();
+  await sharing.press('Space');
+  await expect(sharing).not.toBeChecked();
+  await page.getByRole('link', { name: 'Return to stationary readiness' }).click();
+  await expect(page.getByRole('heading', { name: 'Stationary readiness' })).toBeVisible();
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+test('EME-01 exposes saved destinations and all eligibility reasons to assistive technology', async ({ page }) => {
+  await signInFixture(page, 'eme01-eligibility');
+  await page.route(accountApi, (route) => route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+    : route.fulfill({ headers: corsHeaders, json: { accountId: syntheticAccount, verified: true, status: 'active' } }));
+  const availableChannels = [
+    { channel: 'email', status: 'notQualified' }, { channel: 'whatsapp', status: 'eligible' },
+  ];
+  const first = { contactId: randomUUID(), name: 'First Example', destinationVersion: randomUUID(),
+    email: 'first@example.net', whatsappNumber: '+12025550101' };
+  const second = { contactId: randomUUID(), name: 'Second Example', destinationVersion: randomUUID(),
+    email: 'second@example.net', whatsappNumber: '+12025550102' };
+  let eligible = false;
+  await page.route(api + '/emergency/settings', (route) => route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+    : route.fulfill({ headers: corsHeaders, json: {
+      messageTemplate: 'RAFIQ observed sustained signs of drowsiness for [driver name] at [time]. Please call [driver name] to check on them.',
+      availableChannels, sharePreciseLocation: false,
+      contacts: [
+        { ...first, channels: [availableChannels[0], { channel: 'whatsapp', status: eligible ? 'eligible' : 'optInRequired' }] },
+        { ...second, channels: [{ channel: 'email', status: 'unavailable' }, { channel: 'whatsapp', status: 'optedOut' }] },
+      ],
+    } }));
+  await page.goto(origin + '/account/emergency-contacts');
+  const order = page.getByRole('list', { name: 'Contact order' });
+  await expect(order).toBeVisible();
+  const tree = await order.ariaSnapshot();
+  for (const status of ['Channel not qualified', 'Recipient opt-in required', 'Unavailable', 'Opted out']) {
+    expect(tree).toContain('Saved ' + status);
+  }
+  eligible = true;
+  await page.reload();
+  await expect.poll(async () => order.ariaSnapshot()).toContain('Saved Eligible');
+});
 
 function fixtureIdentity(driver: string) {
   const userId = 'user_' + driver;

@@ -1,4 +1,5 @@
-export type PrivateDestination = 'dashboard' | 'readiness' | 'session' | 'summary' | 'detail' | 'profile' | 'monitoring' | 'sessions' | 'privacy' | 'clips' | 'replay';
+export type PrivateDestination = 'dashboard' | 'readiness' | 'session' | 'summary' | 'detail' | 'profile' | 'monitoring'
+  | 'emergency-contacts' | 'sessions' | 'privacy' | 'clips' | 'replay';
 export type EntryContext = 'account' | PrivateDestination | undefined;
 
 export const privateTitles: Record<PrivateDestination, string> = {
@@ -9,6 +10,7 @@ export const privateTitles: Record<PrivateDestination, string> = {
   detail: 'Session detail',
   profile: 'Profile',
   monitoring: 'Monitoring settings',
+  'emergency-contacts': 'Emergency contacts',
   sessions: 'Sessions',
   privacy: 'Privacy',
   clips: 'Clips',
@@ -24,6 +26,7 @@ export function privateDestination(value: unknown): PrivateDestination | undefin
     case 'detail':
     case 'profile':
     case 'monitoring':
+    case 'emergency-contacts':
     case 'sessions':
     case 'privacy':
     case 'clips':

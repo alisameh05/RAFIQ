@@ -1,4 +1,4 @@
-"""Serve the durable DAT-04 fixture to the isolated Playwright run."""
+"""Serve authenticated durable fixtures to the isolated Playwright run."""
 
 import json
 from datetime import datetime, timedelta, timezone
@@ -145,7 +145,12 @@ def test_serve_dat04_browser(accounts, published_conditions):
         "lifecycle": {"owner": lifecycle_owner, "other": lifecycle_other, "session": lifecycle_session,
                       "survivor": lifecycle_survivor, "incident": lifecycle_incident, "clip": lifecycle_clip},
     }
-    credentials_by_driver = {"a": headers_a, "b": headers_b, "lifecycle-a": lifecycle_a, "lifecycle-b": lifecycle_b}
+    emergency_a, _ = admitted_driver(client, credentials)
+    emergency_b, _ = admitted_driver(client, credentials)
+    credentials_by_driver = {
+        "a": headers_a, "b": headers_b, "lifecycle-a": lifecycle_a, "lifecycle-b": lifecycle_b,
+        "emergency-a": emergency_a, "emergency-b": emergency_b,
+    }
 
     class FixtureHandler(BaseHTTPRequestHandler):
         def send_content(self, status, content, headers=None):
@@ -186,6 +191,9 @@ def test_serve_dat04_browser(accounts, published_conditions):
             self.relay()
 
         def do_PUT(self):
+            if self.path.startswith("/api/v1/emergency/"):
+                self.relay()
+                return
             if self.path != "/fixture/clip":
                 self.send_content(404, b"{}")
                 return
