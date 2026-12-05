@@ -1,5 +1,7 @@
 'use client';
 
+import { IncidentContactAttempts } from './incident-contact-attempts';
+
 import { IncidentClip } from './incident-clip';
 import { DeleteSessionAction } from './delete-session-action';
 import { clipUuid, readClipOrigin } from './clip-playback-contract';
@@ -196,13 +198,14 @@ function analyticsMessage(
     : 'Validated analytics are unavailable.';
 }
 
-export function SessionDetail({ sessionId, accountId, authorityId, request, active, headingRef }: {
+export function SessionDetail({ sessionId, accountId, authorityId, request, active, headingRef, syntheticDispatch }: {
   sessionId: string;
   accountId: string;
   authorityId: string;
   request: GateRequest;
   active: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
+  syntheticDispatch: boolean;
 }) {
   const [record, setRecord] = useState<SessionRecord | null>(null);
   const [deleted, setDeleted] = useState(false);
@@ -656,17 +659,23 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
       })()}
       {warnings.filter((warning) => warning.incidentId === selectedIncident.itemId).map((warning) =>
         <p key={warning.itemId}>{eventLabel({ kind: 'warning', item: warning }, items)} · severity {warning.level}</p>)}
-      <IncidentClip key={selectedIncident.itemId} accountId={accountId} authorityId={authorityId}
+      {syntheticDispatch && active && <IncidentContactAttempts key={'contact-attempts-' + selectedIncident.itemId}
+        sessionId={sessionId} incidentId={selectedIncident.itemId} request={request} />}
+      <IncidentClip key={'clip-' + selectedIncident.itemId} accountId={accountId} authorityId={authorityId}
         sessionId={sessionId} incidentId={selectedIncident.itemId} request={request} active={active} range={range} />
-      <p>Emergency delivery outcomes are not included in this session’s local review data.</p>
+      {!syntheticDispatch && <p>Emergency delivery outcomes are not included in this session’s local review data.</p>}
       <div className="profile-actions">
         {selectedOutOfRange && <button type="button" onClick={returnToSelected}>Back to selected time</button>}
         <button type="button" onClick={closeDetails}>Close details</button>
       </div>
     </section>}
 
-    {routeIncident && !selectedIncident && <IncidentClip key={routeIncident} accountId={accountId} authorityId={authorityId}
-      sessionId={sessionId} incidentId={routeIncident} request={request} active={active} range={range} />}
+    {routeIncident && !selectedIncident && <>
+      {syntheticDispatch && active && <IncidentContactAttempts key={'contact-attempts-' + routeIncident}
+        sessionId={sessionId} incidentId={routeIncident} request={request} />}
+      <IncidentClip key={'clip-' + routeIncident} accountId={accountId} authorityId={authorityId}
+        sessionId={sessionId} incidentId={routeIncident} request={request} active={active} range={range} />
+    </>}
 
     {selectedWarning && <section aria-labelledby="warning-evidence-heading" className="incident-evidence">
       <h2 id="warning-evidence-heading" ref={panelHeading} tabIndex={-1}>Warning details · {elapsedExact(selectedWarning.atMs)}</h2>
@@ -684,7 +693,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
       {acknowledgments.filter((ack) => ack.warningId === selectedWarning.itemId)
         .map((ack) => <p key={ack.itemId}>Acknowledged at {elapsedExact(ack.atMs)}</p>)}
       <p>Clip status was not provided with local warning evidence.</p>
-      <p>Emergency delivery outcomes are not included in this session’s local review data.</p>
+      {!syntheticDispatch && <p>Emergency delivery outcomes are not included in this session’s local review data.</p>}
       <div className="profile-actions">
         {selectedOutOfRange && <button type="button" onClick={returnToSelected}>Back to selected time</button>}
         <button type="button" onClick={closeDetails}>Close details</button>

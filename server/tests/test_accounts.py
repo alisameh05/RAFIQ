@@ -36,7 +36,7 @@ CONDITIONS = {
 
 
 @pytest.fixture
-def accounts(request):
+def accounts(request, synthetic_recipient):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
@@ -94,7 +94,8 @@ def accounts(request):
 
     with httpx.Client(transport=httpx.MockTransport(clerk), base_url="https://api.clerk.com/v1/") as provider:
         callback = ClerkCallback(callback_engine, CLERK_INSTANCE, SIGNING_SECRET)
-        with TestClient(create_account_app(settings, engine, provider, callback=callback)) as client:
+        with TestClient(create_account_app(settings, engine, provider, callback=callback,
+                                           synthetic_recipient=synthetic_recipient)) as client:
             client.app.state.synthetic_users = users
             yield client, session, engine
     engine.dispose()

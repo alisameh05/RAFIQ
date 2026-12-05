@@ -927,6 +927,86 @@ test('EME-02 authenticates supervised admission and recovery through PostgreSQL'
   expect(deliveryRequests).toEqual([]);
 });
 
+test('EME-03 reconciles a lost attempt response and shows owner-only incident evidence', async ({ page, request }) => {
+  test.skip(!durableReviewApi, 'Requires the authenticated PostgreSQL browser fixture.');
+  test.setTimeout(75_000);
+  expect((await request.put(durableReviewApi + '/fixture/enable-synthetic-email')).status()).toBe(204);
+  const token = await signInFixture(page, 'eme03-durable');
+  await installCamera(page, 'granted');
+  const driver = { 'x-rafiq-fixture-driver': 'dispatch-a' };
+  const evidence = durableReviewApi + '/fixture/emergency-deliveries';
+  const before = (await (await request.get(evidence)).json()).length;
+  let attempts = 0;
+  let incidentId = '';
+  let sequencePath = '';
+  const reconciliations: string[] = [];
+  await page.route(api + '/**', async (route) => {
+    const call = route.request();
+    if (call.method() === 'OPTIONS') return respondToPreflight(route);
+    const { pathname, search } = new URL(call.url());
+    if (call.headers().authorization !== 'Bearer ' + token) {
+      return route.fulfill({ status: 401, headers: corsHeaders, json: { code: 'authentication_required' } });
+    }
+    if (call.method() === 'PUT' && pathname.includes('/emergency/sequences/') && !pathname.endsWith('/invalidation')) {
+      incidentId = call.postDataJSON().incidentId;
+      sequencePath = pathname;
+    }
+    if (call.method() === 'GET' && pathname === sequencePath) reconciliations.push(pathname);
+    const response = await route.fetch({ url: durableReviewApi + pathname + search,
+      headers: { ...driver, 'content-type': 'application/json' } });
+    if (call.method() === 'POST' && pathname.endsWith('/emergency/attempts')) {
+      attempts += 1;
+      expect(response.status()).toBe(202);
+      await page.context().setOffline(true);
+      return route.abort('connectionreset');
+    }
+    return route.fulfill({ response, headers: { ...response.headers(), ...corsHeaders } });
+  });
+
+  await page.goto(origin + '/account/readiness');
+  const main = page.getByRole('main');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await main.getByRole('radio', { name: 'Supervised simulator' }).check();
+  await main.getByRole('button', { name: 'Authorize supervisor' }).click();
+  await main.getByRole('button', { name: 'Start session' }).click();
+  await expect(main.getByText('Supervisor authorized for this session.')).toBeVisible();
+  await expect(page).toHaveURL(/\/account\/session\?session=/);
+
+  await main.getByRole('button', { name: 'Synthetic drowsiness' }).click();
+  await expect(main.getByRole('timer')).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => sequencePath).not.toBe('');
+  const stoppedSequence = sequencePath;
+  await main.getByRole('button', { name: 'Synthetic feed loss' }).click();
+  await expect(main.getByText('Contact alert stopped. Observation was lost.')).toBeVisible();
+  await expect.poll(async () => {
+    const response = await request.get(durableReviewApi + stoppedSequence, { headers: driver });
+    return response.ok() ? (await response.json()).state : undefined;
+  }).toBe('canceled');
+  await main.getByRole('button', { name: 'Synthetic drowsiness' }).click();
+  await main.getByRole('button', { name: 'Resume monitoring' }).click();
+  await expect(main.getByRole('timer')).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => page.evaluate(() => navigator.onLine), { timeout: 23_000 }).toBe(false);
+  await page.context().setOffline(false);
+  await expect(main.getByText('Contact 1 · Email · Accepted')).toBeVisible();
+
+  const delivered = await request.get(evidence);
+  expect((await delivered.json()).slice(before)).toEqual([{ channel: 'email', fixedMessage: true }]);
+  expect(attempts).toBe(1);
+  expect(reconciliations).toContain(sequencePath);
+  const other = { 'x-rafiq-fixture-driver': 'dispatch-b' };
+  expect((await request.get(durableReviewApi + sequencePath, { headers: other })).status()).toBe(404);
+
+  await main.getByRole('button', { name: 'End session' }).click();
+  await main.getByRole('dialog').getByRole('button', { name: 'End session' }).click();
+  await expect(main.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+  const sessionId = sequencePath.split('/')[4];
+  await page.goto(origin + '/account/detail?' + new URLSearchParams({ session: sessionId, incident: incidentId }));
+  const panel = main.getByRole('region', { name: 'Contact attempts' });
+  await expect(panel.getByText('Contact 1 · Email · Accepted')).toBeVisible();
+  await panel.screenshot({ path: test.info().outputPath('eme-03-attempt.png') });
+  expect(attempts).toBe(1);
+});
+
 test('MON-01 blocks a denied camera and retries failed admission without losing readiness', async ({ page }) => {
   await signInFixture(page, 'mon02');
   await installCamera(page, 'denied');

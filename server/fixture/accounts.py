@@ -24,6 +24,7 @@ from fixture.account_lifecycle import (
     SUBJECT, ClerkCallback, LifecycleUnavailable, identity_lifecycle, lock_identity, valid_revision,
 )
 from fixture.analytics import analytics_status
+from fixture import emergency_dispatch, emergency_dispatch_routes
 from fixture.disposition import reaching_disposition
 from fixture.callback import InvalidCallback
 from fixture.clip_playback import get_playback_metadata, list_clips, read_clip_content
@@ -32,7 +33,8 @@ from fixture.clips import (
     upload_clip,
 )
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_SCHEMA_REVISION,
+    ACCOUNT_SCHEMA_REVISIONS, DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_DISPATCH_SCHEMA_REVISION,
+    EMERGENCY_SCHEMA_REVISIONS,
     PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
     RECORDING_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
     engine_for, schema_revision,
@@ -197,6 +199,7 @@ class DriverIdentity:
     subject: str
     email: str
     session_created_at: int
+    session_id: str = field(repr=False)
 
 
 def verified_identity(authorization: str | None, settings: AccountSettings,
@@ -228,7 +231,7 @@ def verified_identity(authorization: str | None, settings: AccountSettings,
             email, verification = address.get("email_address"), address.get("verification")
             if (isinstance(email, str) and "@" in email and isinstance(verification, dict)
                     and verification.get("status") == "verified"):
-                return DriverIdentity(subject, email, created_at if valid_revision(created_at) else 0)
+                return DriverIdentity(subject, email, created_at if valid_revision(created_at) else 0, sid)
     raise AccountProblem(403, "verification_required", "Verify your email to continue")
 
 
@@ -302,7 +305,10 @@ def require_account_conditions(row, conditions: Conditions | None) -> Conditions
 
 
 def create_account_app(settings: AccountSettings, engine: Engine, provider: httpx.Client | None = None,
-                       *, callback: ClerkCallback | None = None):
+                       *, callback: ClerkCallback | None = None,
+                       synthetic_recipient: emergency_dispatch.SyntheticRecipient | None = None):
+    dispatch_fixture = synthetic_recipient if settings.local_fixture else None
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if provider is not None:
@@ -515,7 +521,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
     @contextmanager
     def emergency_access(request: Request, authorization: str | None, *, write: bool = False):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
-        with account_access(engine, identity, settings, supported_revisions=(EMERGENCY_SCHEMA_REVISION,),
+        with account_access(engine, identity, settings, supported_revisions=EMERGENCY_SCHEMA_REVISIONS,
                             exclusive=write) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             try:
@@ -570,6 +576,25 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         if not settings.local_fixture:
             raise AccountProblem(503, "monitoring_unavailable", "Monitoring is currently unavailable")
 
+    if dispatch_fixture is not None:
+        @contextmanager
+        def dispatch_access(request: Request, authorization: str | None, session_id: str,
+                            tab_id: UUID | None = None):
+            identity = verified_identity(authorization, settings, request.app.state.clerk)
+            with account_access(engine, identity, settings, exclusive=tab_id is not None,
+                                supported_revisions=(EMERGENCY_DISPATCH_SCHEMA_REVISION,)) as (connection, row, conditions):
+                require_account_conditions(row, conditions)
+                reference = session_reference(session_id)
+                if not dispatch_fixture.allows_driver(row["id"]):
+                    raise emergency_dispatch.missing()
+                if tab_id is None:
+                    owned_session(connection, row["id"], reference)
+                else:
+                    emergency_dispatch.require_active_tab(connection, row["id"], reference, identity.session_id, tab_id)
+                yield connection, row, reference
+
+        emergency_dispatch_routes.register(app, dispatch_access, dispatch_fixture)
+
     @app.put("/api/v1/sessions/{session_id}", operation_id="startSession")
     def put_session(session_id: str, start: StartSession, request: Request,
                     authorization: Annotated[str | None, Header()] = None):
@@ -580,6 +605,10 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             reference = session_reference(session_id)
             require_fixture_monitoring()
             session, created = admit_session(connection, row["id"], reference, start)
+            if (created and dispatch_fixture and dispatch_fixture.allows_driver(row["id"])
+                    and start.readiness.operatingMode == "supervised"
+                    and schema_revision(connection, "api") == EMERGENCY_DISPATCH_SCHEMA_REVISION):
+                emergency_dispatch.admit_dispatch(connection, reference, identity.session_id)
         return JSONResponse(session, status_code=201 if created else 200)
 
     @app.get("/api/v1/sessions/{session_id}", operation_id="getSession")
@@ -882,15 +911,19 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             items, next_cursor = list_sessions(connection, row["id"], limit, cursor)
             return {"items": items, "nextCursor": next_cursor}
 
-    @app.get("/api/v1/account/session-context", operation_id="getSessionContext", response_model=SessionContext)
+    @app.get("/api/v1/account/session-context", operation_id="getSessionContext", response_model=SessionContext,
+             response_model_exclude_none=True)
     def get_session_context(request: Request, authorization: Annotated[str | None, Header()] = None,
                             *, sessionId: str, destination: Literal["session", "summary"]):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
         with account_access(engine, identity, settings,
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             accepted = require_account_conditions(row, conditions)
-            return session_context(connection, row["id"], accepted.version,
-                                   session_reference(sessionId), destination)
+            context = session_context(connection, row["id"], accepted.version, session_reference(sessionId), destination)
+            if (dispatch_fixture and dispatch_fixture.allows_driver(row["id"])
+                    and schema_revision(connection, "api") == EMERGENCY_DISPATCH_SCHEMA_REVISION):
+                context.syntheticDispatch = True
+            return context
 
     @app.get("/api/v1/account/controlled-use", operation_id="getControlledUse", response_model=Conditions)
     def get_conditions(request: Request, authorization: Annotated[str | None, Header()] = None):

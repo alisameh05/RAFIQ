@@ -106,6 +106,7 @@ class SessionContext(BaseModel):
     deviceId: UUID
     state: Literal["active", "syncing", "ended"]
     operatingMode: Literal["stationary", "supervised"]
+    syntheticDispatch: Literal[True] | None = None
 
 
 def canonical(value: object) -> str:
@@ -169,7 +170,7 @@ def owned_session(connection: Connection, owner: UUID, session_id: UUID, *, for_
     row = connection.execute(text(f"""
         SELECT id, driver_id, device_id, started_at, ended_at, state, analytics_state,
                last_durable_observation_ms, versions, admission_fingerprint, finalization_kind,
-               finalization_fingerprint, readiness
+               finalization_fingerprint, readiness, monitoring_tab_id
         FROM rafiq_fixture.sessions WHERE id = :id AND driver_id = :owner AND {session_eligibility()} {lock}
     """), {"id": session_id, "owner": owner}).mappings().one_or_none()
     if row is None:
