@@ -10,6 +10,7 @@ export class GateProblem extends Error {
     readonly supportContact?: string,
     readonly status?: number,
     readonly retryAt = 0,
+    readonly fields: string[] = [],
   ) {
     super(code);
   }

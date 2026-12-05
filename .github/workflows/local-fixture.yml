@@ -182,7 +182,7 @@ jobs:
         run: |
           docker compose stop worker
           docker compose run --build --rm --no-deps worker-test
-      - name: Verify DAT-02, DAT-03 and DAT-04 through the authenticated database fixture
+      - name: Verify DAT-02, DAT-03, DAT-04 and EME-01 through the authenticated database fixture
         shell: bash
         run: |
           container="${COMPOSE_PROJECT_NAME}-dat04"
@@ -202,7 +202,7 @@ jobs:
             http://127.0.0.1:3188/fixture --output /dev/null
           cd web
           RAFIQ_DAT04_BROWSER_API=http://127.0.0.1:3188 RAFIQ_LANDING_LOCAL=1 \
-            npm run test:e2e -- mon-01.spec.ts --grep 'driver B signs in before Back|DAT-02 filters|DAT-03 deletes'
+            npm run test:e2e -- mon-01.spec.ts --grep 'driver B signs in before Back|DAT-02 filters|DAT-03 deletes|EME-01'
       - name: Recreate containers and verify persisted result
         run: |
           docker compose down

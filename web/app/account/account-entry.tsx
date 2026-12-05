@@ -6,17 +6,18 @@ import { signInPath, type EntryContext, type PrivateDestination } from '../accou
 import { EntryIdentity, EntryShell } from '../account-entry/shell';
 import { AccountGate } from './account-gate';
 
-export async function AccountEntry({ entry, destination, linkId, appleLinkResult }: {
+export async function AccountEntry({ entry, destination, linkId, appleLinkResult, fromReadiness }: {
   entry: EntryContext;
   destination?: PrivateDestination;
   linkId?: string;
   appleLinkResult?: AppleLinkResult;
+  fromReadiness?: boolean;
 }) {
   if (!accountEntryEnabled()) notFound();
   if (!(await auth()).userId) redirect(signInPath(entry));
   const appleOrigin = destination === 'profile' ? await socialEntryOrigin('apple') : undefined;
   return <EntryIdentity redirectOrigin={appleOrigin}><EntryShell><AccountGate apiOrigin={accountApiOrigin()} entry={entry}
     destination={destination} linkId={linkId} identityManagementEnabled={profileIdentityEnabled()}
-    appleOrigin={appleOrigin} appleLinkResult={appleLinkResult}
+    appleOrigin={appleOrigin} appleLinkResult={appleLinkResult} fromReadiness={fromReadiness}
     monitoringFixture={process.env.RAFIQ_MONITORING_FIXTURE === '1'} /></EntryShell></EntryIdentity>;
 }

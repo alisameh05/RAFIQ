@@ -6,7 +6,7 @@ import { AccountEntry } from '../account-entry';
 
 type DestinationPage = {
   params: Promise<{ destination: string }>;
-  searchParams: Promise<{ appleLink?: string | string[] }>;
+  searchParams: Promise<{ appleLink?: string | string[]; from?: string | string[] }>;
 };
 
 export async function generateMetadata({ params }: DestinationPage) {
@@ -18,6 +18,8 @@ export default async function PrivatePage({ params, searchParams }: DestinationP
   await connection();
   const destination = privateDestination((await params).destination);
   if (!destination) notFound();
-  const result = destination === 'profile' ? appleLinkResult((await searchParams).appleLink) : undefined;
-  return <AccountEntry entry={destination} destination={destination} appleLinkResult={result} />;
+  const query = await searchParams;
+  const result = destination === 'profile' ? appleLinkResult(query.appleLink) : undefined;
+  return <AccountEntry entry={destination} destination={destination} appleLinkResult={result}
+    fromReadiness={destination === 'emergency-contacts' && query.from === 'readiness'} />;
 }

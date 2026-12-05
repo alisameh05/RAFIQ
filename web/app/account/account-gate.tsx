@@ -15,6 +15,7 @@ import { parseRecordingConsent, RecordingRevisionConflict, type RecordingChange 
 import { clearPrivateStores, clearPrivateStoreForOwner } from './private-store';
 import { clearLocalClips } from './clip-private-store';
 import { PrivacySettings } from './privacy-settings';
+import { EmergencyContactsSettings } from './emergency-contacts-settings';
 import { MonitoringSettings, ReadinessPreferences, parsePreferences, type Preferences } from './monitoring-preferences';
 import { SessionReadiness, type RequestAdmission } from './session-readiness';
 import { LiveSession } from './live-session';
@@ -46,11 +47,12 @@ type GateProps = {
   appleOrigin?: string;
   appleLinkResult?: AppleLinkResult;
   monitoringFixture?: boolean;
+  fromReadiness?: boolean;
 };
 
 function isSettingsEntry(view: View) {
   return view === 'profile' || view === 'monitoring' || view === 'privacy' || view === 'sessions'
-    || view === 'clips' || view === 'replay';
+    || view === 'clips' || view === 'replay' || view === 'emergency-contacts';
 }
 
 function profileAccount(result: Record<string, unknown>): ProfileAccount {
@@ -110,7 +112,8 @@ export function AccountGate(props: GateProps) {
     {...props} userId={userId} sessionId={sessionId} />;
 }
 
-function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId, identityManagementEnabled, appleOrigin, appleLinkResult, monitoringFixture = false }: GateProps & {
+function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId, identityManagementEnabled,
+  appleOrigin, appleLinkResult, monitoringFixture = false, fromReadiness }: GateProps & {
   userId: string;
   sessionId: string;
 }) {
@@ -273,8 +276,11 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     if (clerk.session?.id !== sessionId || hasPendingSignOut(sessionId)) throw new GateProblem('authentication_required');
     if (!response.ok) {
       const fallbackCode = response.status === 403 || response.status === 404 ? 'resource_unavailable' : 'request_failed';
+      const fields: string[] = Array.isArray(result?.errors)
+        ? result.errors.flatMap((field: { pointer?: unknown } | null) =>
+          typeof field?.pointer === 'string' ? [field.pointer] : []) : [];
       throw new GateProblem(result?.code ?? fallbackCode, result?.supportContact,
-        response.status, retryAfterTime(response.headers.get('Retry-After')));
+        response.status, retryAfterTime(response.headers.get('Retry-After')), fields);
     }
     return result;
   }
@@ -881,6 +887,18 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     </div>;
   }
 
+  if (destination === 'emergency-contacts' && (view === destination || view === 'checking' || view === 'unavailable')) {
+    return <div className="driver-private" ref={panel}>
+      <SettingsLayout current={destination} heading={heading}>
+        {fromReadiness && <p><Link href={privatePath('readiness')} prefetch={false}>Return to stationary readiness</Link></p>}
+        {view === destination && settingsAccountId
+          ? <EmergencyContactsSettings key={settingsAccountId} active={sessionReadsActive} request={requestSessionView} />
+          : view === 'unavailable' ? <p><button className="entry-action" onClick={retry}>Retry account check</button></p>
+            : <p role="status">Checking account status…</p>}
+      </SettingsLayout>
+    </div>;
+  }
+
   if (view === 'privacy' || view === 'sessions') {
     return <div ref={panel} className="driver-private">
       <SettingsLayout current={view} heading={heading}>
@@ -958,6 +976,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       </>}
       {view === 'readiness' && <>
         <p>Your account and controlled-use acceptance are current. Set up the camera while stationary.</p>
+        <p><Link href={privatePath('emergency-contacts') + '?from=readiness'} prefetch={false}
+          onClick={() => window.dispatchEvent(new Event('rafiq:camera-cleanup'))}>Emergency contacts</Link></p>
         <ReadinessPreferences request={requestPreferences} />
         {currentAccount.current && <SessionReadiness accountId={currentAccount.current} fixture={monitoringFixture}
           acceptedVersion={acceptedVersion} request={request as GateRequest}

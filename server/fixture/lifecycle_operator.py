@@ -11,11 +11,11 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from fixture.data_lifecycle import RECOVERY_LOCK, SESSION_RETENTION
-from fixture.database import DATA_LIFECYCLE_SCHEMA_REVISION, engine_for, schema_revision
+from fixture.database import DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_SCHEMA_REVISION, engine_for, schema_revision
 
 
 def lock_operator(connection):
-    if schema_revision(connection, "migrate") != DATA_LIFECYCLE_SCHEMA_REVISION:
+    if schema_revision(connection, "migrate") not in DATA_LIFECYCLE_SCHEMA_REVISIONS:
         raise RuntimeError("Lifecycle operations require the current migration principal and schema")
     connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": RECOVERY_LOCK})
     return connection.execute(text("""
@@ -71,6 +71,32 @@ def replay_event(connection, event):
             UPDATE rafiq_fixture.workspace_links SET deleted_at = least(deleted_at, :at)
             WHERE id = CAST(:reference AS uuid) AND driver_id = :owner_id
         """), params)
+    elif kind == "emergency_destination":
+        versions = {**params, **event["state"]}
+        position = connection.execute(text("""
+            SELECT position FROM rafiq_fixture.emergency_contacts
+            WHERE id = CAST(:reference AS uuid) AND driver_id = :owner_id
+                AND destination_version = CAST(:previousVersion AS uuid)
+        """), versions).scalar_one_or_none()
+        connection.execute(text("""
+            UPDATE rafiq_fixture.emergency_contacts
+            SET position = NULL, name = NULL, email = NULL, whatsapp_number = NULL,
+                destination_version = CAST(:invalidatingVersion AS uuid)
+            WHERE id = CAST(:reference AS uuid) AND driver_id = :owner_id
+                AND destination_version = CAST(:previousVersion AS uuid)
+        """), versions)
+        if position is not None:
+            connection.execute(text("""
+                UPDATE rafiq_fixture.emergency_contacts SET position = position - 1
+                WHERE driver_id = :owner_id AND position > :position
+            """), {**versions, "position": position})
+        if event["state"]["removed"]:
+            connection.execute(text("""
+                INSERT INTO rafiq_fixture.emergency_contacts (id, driver_id, destination_version)
+                SELECT CAST(:reference AS uuid), id, CAST(:invalidatingVersion AS uuid)
+                FROM rafiq_fixture.driver_accounts WHERE id = :owner_id AND clerk_subject = :actor
+                ON CONFLICT (id) DO NOTHING
+            """), versions)
     # Account events remain authoritative in the journal, even if no account row was restored.
     if event["active_purged_at"] is not None:
         connection.execute(text("""
@@ -107,6 +133,15 @@ def reopen_reads(engine):
         """), {"cursor": gate["replayed_through"]}).scalar_one()
         if not gate["closed"] or remaining:
             raise RuntimeError("Finish lifecycle replay before reopening reads")
+        if schema_revision(connection, "migrate") == EMERGENCY_SCHEMA_REVISION:
+            # Restored positive consent must be renewed before it can authorize sharing or sending.
+            connection.execute(text("""
+                UPDATE rafiq_fixture.driver_accounts
+                SET share_precise_location = false WHERE share_precise_location;
+                DELETE FROM rafiq_fixture.emergency_whatsapp_permissions WHERE opted_in;
+                UPDATE rafiq_fixture.emergency_channel_qualification
+                SET status = 'notQualified' WHERE status = 'eligible';
+            """))
         connection.execute(text("UPDATE rafiq_fixture.lifecycle_recovery SET closed = false WHERE singleton"))
 
 
