@@ -1,0 +1,125 @@
+"""Minimal independent Streamable HTTP reference client for the loopback fixture."""
+
+import argparse
+from base64 import urlsafe_b64encode
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+from secrets import token_urlsafe
+from time import monotonic
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import Request, urlopen
+import webbrowser
+
+
+VERSION = "1.0.0"
+REVISION = "2026-07-28"
+CLIENT_ID = "https://reference-client.example/metadata.json"
+REDIRECT = "http://127.0.0.1:8766/callback"
+SCOPES = ("driving:read", "reports:author")
+
+
+def read_json(url, *, data=None, headers=None):
+    with urlopen(Request(url, data=data, headers=headers or {}), timeout=5) as response:
+        return json.load(response)
+
+
+def call(resource, access_token, method):
+    payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {"_meta": {
+        "io.modelcontextprotocol/protocolVersion": REVISION,
+        "io.modelcontextprotocol/clientInfo": {"name": "RAFIQ Reference Client", "version": VERSION},
+    }}}
+    return read_json(resource, data=json.dumps(payload).encode(), headers={
+        "Accept": "application/json, text/event-stream", "Content-Type": "application/json",
+        "Authorization": "Bearer " + access_token, "MCP-Protocol-Version": REVISION, "Mcp-Method": method,
+    })["result"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--endpoint", default="http://127.0.0.1:8765/mcp")
+    parser.add_argument("--scope", action="append", choices=SCOPES)
+    parser.add_argument("--print-url", action="store_true", help="Open the browser manually")
+    args = parser.parse_args()
+    target = urlsplit(args.endpoint)
+    if target.hostname != "127.0.0.1" or not target.port or args.endpoint != f"http://127.0.0.1:{target.port}/mcp":
+        parser.error("Enter the configured loopback MCP endpoint")
+    origin = f"http://127.0.0.1:{target.port}"
+
+    try:
+        urlopen(Request(args.endpoint, data=b"{}"), timeout=5).close()
+    except HTTPError as error:
+        expected = origin + "/.well-known/oauth-protected-resource/mcp"
+        if error.code != 401 or f'resource_metadata="{expected}"' not in error.headers.get("WWW-Authenticate", ""):
+            raise SystemExit("Protected-resource challenge did not match the configured endpoint.") from None
+    else:
+        raise SystemExit("MCP did not require authorization.")
+    resource = read_json(expected)
+    provider = read_json(origin + "/.well-known/oauth-authorization-server")
+    if (resource["resource"] != args.endpoint or resource["authorization_servers"] != [origin]
+            or provider["issuer"] != origin or provider["authorization_endpoint"] != origin + "/oauth/authorize"
+            or provider["token_endpoint"] != origin + "/oauth/token"
+            or "S256" not in provider["code_challenge_methods_supported"]):
+        raise SystemExit("Discovery did not match the configured local resource and issuer.")
+
+    state, verifier = token_urlsafe(32), token_urlsafe(48)
+    challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
+    authorization = provider["authorization_endpoint"] + "?" + urlencode({
+        "response_type": "code", "client_id": CLIENT_ID, "redirect_uri": REDIRECT, "state": state,
+        "code_challenge": challenge, "code_challenge_method": "S256", "resource": args.endpoint,
+        "scope": " ".join(args.scope or SCOPES),
+    })
+    outcome = {}
+
+    class Callback(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            address = urlsplit(self.path)
+            values = parse_qs(address.query)
+            valid = (
+                address.path == "/callback" and self.headers.get("Host") == "127.0.0.1:8766"
+                and values.get("iss") == [origin] and values.get("state") == [state]
+            )
+            if valid:
+                outcome.update(values)
+            self.send_response(200 if valid else 400)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"Return to the reference client terminal." if valid else b"Invalid callback.")
+
+    with HTTPServer(("127.0.0.1", 8766), Callback) as listener:
+        listener.timeout = 1
+        if args.print_url or not webbrowser.open(authorization):
+            print("Open this one-time authorization URL in your browser:", authorization, flush=True)
+        else:
+            print("Finish the request in your browser.", flush=True)
+        deadline = monotonic() + 600
+        while not outcome and monotonic() < deadline:
+            listener.handle_request()
+    if outcome.get("error") == ["access_denied"]:
+        print(f"RAFIQ Reference Client {VERSION} | access declined")
+        return
+    if len(outcome.get("code", [])) != 1:
+        raise SystemExit("The authorization did not complete.")
+
+    def token(**fields):
+        return read_json(provider["token_endpoint"], headers={"Content-Type": "application/x-www-form-urlencoded"},
+                         data=urlencode({"client_id": CLIENT_ID, "resource": args.endpoint, **fields}).encode())
+
+    issued = token(grant_type="authorization_code", code=outcome["code"][0], code_verifier=verifier,
+                   redirect_uri=REDIRECT)
+    discovery = call(args.endpoint, issued["access_token"], "server/discover")
+    if REVISION not in discovery["supportedVersions"] or "tools" not in discovery["capabilities"]:
+        raise SystemExit("The fixture did not negotiate tool discovery.")
+    tools = call(args.endpoint, issued["access_token"], "tools/list")["tools"]
+    refreshed = token(grant_type="refresh_token", refresh_token=issued["refresh_token"])
+    print(f"RAFIQ Reference Client {VERSION} | Streamable HTTP {REVISION}")
+    print(f"Granted: {issued['scope']} | refreshed: {refreshed['scope']} | tools: {[tool['name'] for tool in tools]}")
+
+
+if __name__ == "__main__":
+    main()
