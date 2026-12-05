@@ -106,7 +106,6 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
   const region = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const cancelRemoval = useRef<HTMLButtonElement>(null);
-  const removalReturn = useRef<string>(null);
   const nextFocus = useRef<Focus>(null);
 
   const read = useEffectEvent(async (signal: AbortSignal) => {
@@ -300,13 +299,20 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
       return { ...saved, contacts: contacts.filter((entry) => entry.contactId !== contactId) };
     }, (next) => !next.contacts.some((entry) => entry.contactId === contactId), (next) => {
       const survivor = next.contacts[0];
-      removalReturn.current = null;
       nextFocus.current = survivor ? { control: 'edit', id: survivor.contactId } : { control: 'add' };
       if (draft) setDraftError('');
       setRemoval(undefined);
       dialog.current?.close();
       setAnnouncement(name + ' removed.');
     }, () => setRemoveError('Removal couldn’t be confirmed. You can retry.'));
+  }
+
+  function dismissRemoval() {
+    if (!removal || operation.current) return;
+    uncertainWrites.current.delete('remove');
+    nextFocus.current = { control: 'remove', id: removal.contactId };
+    setRemoval(undefined);
+    dialog.current?.close();
   }
 
   function saveLocation(sharePreciseLocation: boolean) {
@@ -392,7 +398,6 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
                 <button className={action} type="button" aria-label={'Remove ' + entry.name}
                   data-contact-focus={'remove-' + entry.contactId} aria-disabled={removeBlocked} onClick={() => {
                     if (removeBlocked) return;
-                    removalReturn.current = entry.contactId;
                     setRemoveError('');
                     setRemoval(entry);
                   }}>Remove</button>
@@ -439,13 +444,9 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
     </div>
     <dialog ref={dialog} className="profile-dialog" role="alertdialog" aria-labelledby="emergency-remove-title"
       aria-describedby="emergency-remove-description"
-      onCancel={(event) => { if (busy === 'remove') event.preventDefault(); }}
-      onClose={() => {
-        const opener = removalReturn.current;
-        removalReturn.current = null;
-        uncertainWrites.current.delete('remove');
-        if (opener) nextFocus.current = { control: 'remove', id: opener };
-        setRemoval(undefined);
+      onCancel={(event) => {
+        event.preventDefault();
+        dismissRemoval();
       }}>
       {removal && <>
         <h2 id="emergency-remove-title">Remove {removal.name}?</h2>
@@ -454,7 +455,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
         {busy === 'remove' && <p role="status">Removing contact…</p>}
         <div className="profile-actions">
           <button ref={cancelRemoval} className={action} type="button" aria-disabled={busy === 'remove'}
-            onClick={() => busy !== 'remove' && dialog.current?.close()}>Cancel</button>
+            onClick={dismissRemoval}>Cancel</button>
           <button className="entry-action deletion-action" type="button" aria-disabled={busy === 'remove'}
             onClick={() => busy !== 'remove' && remove()}>Remove contact</button>
         </div>

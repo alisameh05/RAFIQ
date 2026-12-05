@@ -42,6 +42,16 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
   const submit = page.getByRole('button', { name: 'Save contact', exact: true });
   const driverA = { 'x-rafiq-fixture-driver': 'emergency-a' };
   const driverB = { 'x-rafiq-fixture-driver': 'emergency-b' };
+  const initial = await request.get(durableReviewApi + emergency + '/settings', { headers: driverA });
+  expect(initial.ok()).toBe(true);
+  for (const { contactId } of (await initial.json()).contacts) {
+    const cleanup = await request.delete(durableReviewApi + emergency + '/contacts/' + contactId, { headers: driverA });
+    expect(cleanup.status()).toBe(204);
+  }
+  const resetConsent = await request.put(durableReviewApi + emergency + '/location-consent', {
+    headers: driverA, data: { sharePreciseLocation: false },
+  });
+  expect(resetConsent.ok()).toBe(true);
   const driverAToken = await signInFixture(page, 'eme01-driver-a');
   await page.addInitScript(() => {
     let hidden = false;
