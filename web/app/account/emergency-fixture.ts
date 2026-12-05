@@ -1,5 +1,5 @@
 const qualificationMs = 10_000;
-const cancellationMs = 15_000;
+export const cancellationMs = 15_000;
 const maxContinuousSampleGapMs = 250;
 
 type StopReason = 'cleared' | 'recovered' | 'observationLost' | 'paused' | 'ended';
@@ -51,6 +51,11 @@ export function createEmergencyFixture() {
 
   return {
     observe, snapshot, clear,
+    extendCancellationWindow(deadlineMs: number) {
+      if (current.state === 'countdown' && current.deadlineMs !== null && deadlineMs > current.deadlineMs) {
+        current = { state: 'countdown', deadlineMs };
+      }
+    },
     isAuthorized: () => hasSupervisorAuthorization(current.state),
     authorize() {
       if (current.state === 'revoked') current = { state: 'waiting', deadlineMs: null };

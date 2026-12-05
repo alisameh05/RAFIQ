@@ -4,8 +4,10 @@ import json
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from os import getenv, urandom
-from uuid import uuid4
+from threading import Lock
+from uuid import UUID, uuid4
 
+import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import text
 
@@ -18,7 +20,42 @@ from test_sessions import SESSIONS, VERSIONS, admitted_driver, start_body
 from test_sync import DEVICE_KEYS, registration, sync_item, token
 
 
-def test_serve_dat04_browser(accounts, published_conditions):
+class BrowserRecipient:
+    def __init__(self):
+        self.owner = None
+        self._calls = []
+        self._lock = Lock()
+
+    def now(self):
+        return datetime.now(timezone.utc)
+
+    def allows_driver(self, owner):
+        return owner == self.owner
+
+    def accepts(self, channel, destination):
+        return channel == "email" and destination == "eme03-browser@example.net"
+
+    def send(self, *, channel, destination, message):
+        if not self.accepts(channel, destination):
+            raise ValueError("Synthetic destination unavailable")
+        with self._lock:
+            self._calls.append({
+                "channel": channel,
+                "fixedMessage": (message.startswith("RAFIQ observed sustained signs of drowsiness")
+                                 and message.endswith("Location unavailable.")),
+            })
+
+    def evidence(self):
+        with self._lock:
+            return list(self._calls)
+
+
+@pytest.fixture
+def synthetic_recipient():
+    return BrowserRecipient()
+
+
+def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient):
     client, identity, engine = accounts
 
     def credentials():
@@ -149,10 +186,18 @@ def test_serve_dat04_browser(accounts, published_conditions):
     emergency_b, _ = admitted_driver(client, credentials)
     supervision_a, _ = admitted_driver(client, credentials)
     supervision_b, _ = admitted_driver(client, credentials)
+    dispatch_a, dispatch_owner = admitted_driver(client, credentials)
+    dispatch_b, _ = admitted_driver(client, credentials)
+    synthetic_recipient.owner = UUID(dispatch_owner)
+    contact = client.put(f"/api/v1/emergency/contacts/{uuid4()}", headers=dispatch_a, json={
+        "name": "Synthetic Contact", "email": "eme03-browser@example.net", "whatsappNumber": None,
+    })
+    assert contact.status_code == 201
     credentials_by_driver = {
         "a": headers_a, "b": headers_b, "lifecycle-a": lifecycle_a, "lifecycle-b": lifecycle_b,
         "emergency-a": emergency_a, "emergency-b": emergency_b,
         "supervision-a": supervision_a, "supervision-b": supervision_b,
+        "dispatch-a": dispatch_a, "dispatch-b": dispatch_b,
     }
 
     class FixtureHandler(BaseHTTPRequestHandler):
@@ -185,6 +230,9 @@ def test_serve_dat04_browser(accounts, published_conditions):
             if self.path == "/fixture":
                 self.send_content(200, json.dumps(fixture).encode())
                 return
+            if self.path == "/fixture/emergency-deliveries":
+                self.send_content(200, json.dumps(synthetic_recipient.evidence()).encode())
+                return
             self.relay()
 
         def do_POST(self):
@@ -194,8 +242,15 @@ def test_serve_dat04_browser(accounts, published_conditions):
             self.relay()
 
         def do_PUT(self):
+            if self.path == "/fixture/enable-synthetic-email":
+                with published_conditions.begin() as connection:
+                    connection.execute(text("""
+                        UPDATE rafiq_fixture.emergency_channel_qualification SET status = 'eligible' WHERE channel = 'email'
+                    """))
+                self.send_content(204, b"")
+                return
             if self.path.startswith("/api/v1/emergency/") or (
-                self.headers.get("X-RAFIQ-Fixture-Driver") == "supervision-a"
+                self.headers.get("X-RAFIQ-Fixture-Driver") in ("supervision-a", "dispatch-a")
                 and self.path.startswith((SESSIONS + "/", DEVICE_KEYS))
             ):
                 self.relay()

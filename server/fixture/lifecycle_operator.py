@@ -12,7 +12,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from fixture.data_lifecycle import RECOVERY_LOCK, SESSION_RETENTION
-from fixture.database import DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_SCHEMA_REVISION, engine_for, schema_revision
+from fixture.database import (
+    DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_DISPATCH_SCHEMA_REVISION, EMERGENCY_SCHEMA_REVISIONS,
+    engine_for, schema_revision,
+)
 from fixture.emergency_contacts import invalidate_destination
 
 
@@ -122,7 +125,8 @@ def reopen_reads(engine):
         """), {"cursor": gate["replayed_through"]}).scalar_one()
         if not gate["closed"] or remaining:
             raise RuntimeError("Finish lifecycle replay before reopening reads")
-        if schema_revision(connection, "migrate") == EMERGENCY_SCHEMA_REVISION:
+        revision = schema_revision(connection, "migrate")
+        if revision in EMERGENCY_SCHEMA_REVISIONS:
             # Restored positive consent must be renewed before it can authorize sharing or sending.
             connection.execute(text("""
                 UPDATE rafiq_fixture.driver_accounts
@@ -130,6 +134,14 @@ def reopen_reads(engine):
                 DELETE FROM rafiq_fixture.emergency_whatsapp_permissions WHERE opted_in;
                 UPDATE rafiq_fixture.emergency_channel_qualification
                 SET status = 'notQualified' WHERE status = 'eligible';
+            """))
+        if revision == EMERGENCY_DISPATCH_SCHEMA_REVISION:
+            # Even a snapshot taken before the claim cannot reauthorize its tab.
+            connection.execute(text("""
+                DELETE FROM rafiq_fixture.emergency_admissions;
+                DELETE FROM rafiq_fixture.emergency_confirmations;
+                UPDATE rafiq_fixture.emergency_sequences SET invalidated_at = clock_timestamp()
+                WHERE invalidated_at IS NULL;
             """))
         connection.execute(text("UPDATE rafiq_fixture.lifecycle_recovery SET closed = false WHERE singleton"))
 

@@ -138,6 +138,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const [acceptedVersion, setAcceptedVersion] = useState('');
   const [contextDeviceId, setContextDeviceId] = useState('');
   const [supervision, setSupervision] = useState<'stationary' | 'supervised' | 'interrupted'>('stationary');
+  const [syntheticDispatch, setSyntheticDispatch] = useState(false);
   const admittedSupervision = useRef<{ sessionId: string; signal: AbortSignal } | null>(null);
   const accepted = conditions !== null && selectedVersion === conditions.version;
   const [saving, setSaving] = useState(false);
@@ -440,6 +441,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         return;
       }
       if (target === 'dashboard') sessionStorage.removeItem(returnKey);
+      setSyntheticDispatch(monitoringFixture && context.syntheticDispatch === true);
       if (target === 'session') {
         const mode = context.operatingMode;
         if (mode !== undefined && mode !== 'stationary' && mode !== 'supervised') throw new Error();
@@ -827,6 +829,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         <Link href={sessionHref('summary', id)}>Open session recovery</Link>
       </> : view === 'session' && id ? <LiveSession sessionId={id} accountId={currentAccount.current ?? ''}
         boundDeviceId={contextDeviceId} fixture={monitoringFixture} supervised={supervision === 'supervised'}
+        syntheticDispatch={syntheticDispatch}
         request={request as GateRequest} headingRef={heading}
         onEnded={(sessionId) => window.location.assign(sessionHref('summary', sessionId))} />
         : <>
@@ -861,7 +864,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     return <div ref={panel} className="driver-private">
       <SettingsLayout current="sessions" heading={heading} title="Session Detail">
         {view === 'detail' && id ? <SessionDetail sessionId={id} accountId={currentAccount.current ?? ''} authorityId={sessionId}
-          request={requestSessionView} active={sessionReadsActive} headingRef={heading} />
+          request={requestSessionView} active={sessionReadsActive} headingRef={heading} syntheticDispatch={syntheticDispatch} />
           : view === 'checking' ? <p role="status">Checking account status…</p>
             : <><p role="alert">This session detail is unavailable.</p>
               <button className="entry-action" type="button" onClick={retry}>Retry</button></>}

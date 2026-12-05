@@ -125,7 +125,9 @@ The browser clears decrypted views and active keys across tabs on sign-out, acco
 | M05 | `POST /api/v1/sessions/{sessionId}/emergency/confirmation` | `prepareEmergencyAttempt` |
 | M05 | `POST /api/v1/sessions/{sessionId}/emergency/attempts` | `confirmEmergencyAttempt` |
 | M05 | `PUT /api/v1/sessions/{sessionId}/emergency/sequences/{sequenceId}/invalidation` | `invalidateEmergencySequence` |
+| M05 | `PUT /api/v1/sessions/{sessionId}/emergency/sequences/{sequenceId}` | `beginEmergencySequence` |
 | M05 | `GET /api/v1/sessions/{sessionId}/emergency/sequences/{sequenceId}` | `getEmergencySequence` |
+| M05 | `GET /api/v1/sessions/{sessionId}/emergency/attempts?incidentId=…` | `listEmergencyAttempts` |
 | M05 | `POST /webhooks/resend` | `receiveResendEvent` |
 | M05 | `GET /webhooks/whatsapp` | `verifyWhatsAppWebhook` |
 | M05 | `POST /webhooks/whatsapp` | `receiveWhatsAppEvent` |
@@ -1320,6 +1322,23 @@ paths:
         "500": {"$ref":"#/components/responses/Http500"}
         "503": {"$ref":"#/components/responses/Http503"}
   "/api/v1/sessions/{sessionId}/emergency/attempts":
+    get:
+      operationId: "listEmergencyAttempts"
+      tags: ["M05"]
+      description: "Read privacy-safe attempt evidence for an owned incident."
+      x-authority: "Verified eligible driver · current owner and action"
+      parameters:
+        - {"$ref":"#/components/parameters/PathSession"}
+        - {"name":"incidentId","in":"query","required":true,"schema":{"type":"string","format":"uuid"}}
+      responses:
+        "200":
+          description: "Current attempt evidence for the incident."
+          content:
+            "application/json":
+              schema: {"type":"object","required":["attempts"],"properties":{"attempts":{"type":"array","items":{"$ref":"#/components/schemas/EmergencyAttempt"}}}}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "404": {"$ref":"#/components/responses/Http404"}
     post:
       operationId: "confirmEmergencyAttempt"
       tags: ["M05"]
@@ -1341,8 +1360,10 @@ paths:
                 countdownStartedAt: "2026-11-10T09:10:10Z"
                 monitoringTabId: "8e3a6200-4d85-4abd-a790-000000000018"
               usableCamera: true
+              supervisorAuthorized: true
               qualifyingDrowsiness: true
               uncanceled: true
+              observedAt: "2026-11-10T09:10:26Z"
               location: null
       responses:
         "202":
@@ -1375,7 +1396,7 @@ paths:
         content:
           "application/json":
             schema: {"$ref":"#/components/schemas/EmergencyInvalidation"}
-            example: {"reason":"canceled"}
+            example: {"reason":"canceled","monitoringTabId":"8e3a6200-4d85-4abd-a790-000000000018"}
       responses:
         "204":
           description: "Successful response with no body."
@@ -1390,6 +1411,33 @@ paths:
         "422": {"$ref":"#/components/responses/Http422"}
         "500": {"$ref":"#/components/responses/Http500"}
   "/api/v1/sessions/{sessionId}/emergency/sequences/{sequenceId}":
+    put:
+      operationId: "beginEmergencySequence"
+      tags: ["M05"]
+      description: "Start the cancellation window for a supervised incident in the admitted tab. A repeated ID preserves the original start."
+      x-authority: "Verified eligible driver · current owner and action"
+      parameters: [{"$ref":"#/components/parameters/PathSession"},{"$ref":"#/components/parameters/PathSequence"}]
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              additionalProperties: false
+              required: ["monitoringTabId","incidentId"]
+              properties:
+                monitoringTabId: {"type":"string","format":"uuid"}
+                incidentId: {"type":"string","format":"uuid"}
+      responses:
+        "200":
+          description: "Durable sequence with its recorded start time and deadline."
+          content:
+            "application/json":
+              schema: {"$ref":"#/components/schemas/EmergencySequence"}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "404": {"$ref":"#/components/responses/Http404"}
+        "409": {"$ref":"#/components/responses/Http409"}
     get:
       operationId: "getEmergencySequence"
       tags: ["M05"]
@@ -4113,7 +4161,7 @@ components:
     EmergencyConfirmation:
       type: "object"
       additionalProperties: false
-      required: ["challenge","target","usableCamera","qualifyingDrowsiness","uncanceled","location"]
+      required: ["challenge","target","usableCamera","supervisorAuthorized","qualifyingDrowsiness","uncanceled","observedAt","location"]
       properties:
         challenge:
           type: "string"
@@ -4122,10 +4170,15 @@ components:
         target: {"$ref":"#/components/schemas/EmergencyTarget"}
         usableCamera:
           const: true
+        supervisorAuthorized:
+          const: true
         qualifyingDrowsiness:
           const: true
         uncanceled:
           const: true
+        observedAt:
+          type: "string"
+          format: "date-time"
         location:
           anyOf: [{"$ref":"#/components/schemas/Coordinates"},{"type":"null"}]
           description: "Supply only with current separate consent and a usable location. Otherwise use null."
@@ -4247,8 +4300,8 @@ components:
     EmergencyInvalidation:
       type: "object"
       additionalProperties: false
-      required: ["reason"]
-      properties: {"reason":{"type":"string","enum":["canceled","recovered","cameraPaused","sessionEnded","delegationRevoked"]}}
+      required: ["reason","monitoringTabId"]
+      properties: {"reason":{"type":"string","enum":["canceled","recovered","paused","observationLost","ended","revoked","disconnected"]},"monitoringTabId":{"type":"string","format":"uuid"}}
     Dashboard:
       type: "object"
       additionalProperties: false
@@ -5398,7 +5451,9 @@ The monitored tab enters Emergency Mode only for sustained qualifying drowsiness
 
 The local simulator reads the admitted `operatingMode` through the owner-scoped `GET /api/v1/account/session-context`. The server reads the mode from the saved readiness snapshot. A one-time handoff in the same document grants access to the supervised simulator until the private view is interrupted. The durable mode supports recovery after a reload and grants no supervision or dispatch authority.
 
-For each eligible channel of the current contact, prepare a challenge tied to the authenticated monitoring tab, owned session, sequence, channel and current contact destination version. Obtain fresh final confirmation only while the active tab can attest to current qualification, usable observation, absence of cancellation and current session state. Check the tab connection, live request, standing eligibility, remaining provider deadline, current supervision, consent, and destination again at the dispatch boundary. Serialize invalidation against the claim and consume the short-lived challenge and unique attempt in one durable transition. Call the provider at most once and in the live dispatch flow. A claimed attempt can remain uncertain after interruption and is never reclaimed by a background worker. Loss of proof withholds dispatch. Use the fixed message and include current usable precise location only with separate permission.
+The authenticated #90 fixture adds a `PUT` to the sequence resource with `monitoringTabId` and the session's `incidentId`. The server persists the start time and returns `EmergencySequence`. It holds the full cancellation window from that time before issuing a challenge. Invalidation includes the same `monitoringTabId` and can arrive before the start request. The owner reads per-incident attempts by passing `incidentId` to the attempts collection. The fixture's application opt-in returns `syntheticDispatch: true` in the session context for its authorized test driver.
+
+For each eligible channel of the current contact, prepare a challenge tied to the authenticated monitoring tab, owned session, sequence, channel and current contact destination version. Obtain fresh final confirmation only while the active tab can attest to current qualification, usable observation, absence of cancellation and current session state. The final confirmation includes `observedAt` and `supervisorAuthorized`. Check the tab connection, live request, standing eligibility, remaining provider deadline, current supervision, consent, and destination again at the dispatch boundary. Serialize invalidation against the claim and consume the short-lived challenge and unique attempt in one durable transition. Call the provider at most once and in the live dispatch flow. A claimed attempt can remain uncertain after interruption and is never reclaimed by a background worker. Loss of proof withholds dispatch. Use the fixed message and include current usable precise location only with separate permission. The #90 fixture accepts only `location: null` and qualifies one attempt per countdown. [Simulator race decision and owner handoff](PHASE_4_DISPATCH_QUALIFICATION.md)
 
 Skip contacts with no eligible channels. For the current contact, advance only after every eligible channel was attempted and reports terminal failure. Positive delivery on either closes progression. Provider acceptance records `accepted` and keeps the contact active. A pending or ambiguous outcome prevents fallback and becomes `unconfirmed` at expiry. A later bounce can update recorded channel evidence while the closed sequence remains closed. Each new attempt, including for the second contact, requires its own fresh confirmation. On ambiguous HTTP outcome, read sequence status. Reconnect and ordinary retry cannot send the same attempt again.
 
@@ -5747,7 +5802,7 @@ The entries below record **what the synthetic fixture branch implements** and wh
 | Finalization state | Session responses carry `finalizationKind` (`null` while active, `normal` or `interrupted` after finalization). Interrupted finalization records the recognized time and the last durable observation. Browser mocks may omit the new key during transition. | Confirm the no-durable-observation rule and whether an interrupted end may ever omit `endedAt`. |
 | Key custody | Fixture AES-KW wrapping and the synthetic wrap secret are retained for deterministic local tests; raw keys remain memory-only in the browser. | Production per-driver KEK/KMS custody, rotation and hosted recovery are Pending; no production key path is claimed. |
 | Encrypted item parents | `retryable` and `permanentlyIneligible` receipts are stored and surfaced for bounded retry and terminal ineligibility. Parents inside opaque `payload` bytes are not inspected by the server. | Decide whether an envelope-level parent reference is required and how it is represented without reading encrypted payloads. |
-| Supervised and emergency seams | The browser fixture reads a passive supervised approval seam, keeps driver controls hidden when approved, and restricts the D04 region to fixtures. Emergency countdown and delivery are explicitly not implemented. | Approve the supervised motion procedure, delegated controls and the Phase 4 emergency confirmation protocol. |
+| Supervised and emergency seams | The simulator implements the D04 countdown and one synthetic attempt. The attempt evidence is available in D08 to the owning driver. | Approve the supervised motion procedure, confirmation lifetime and final dispatch race behavior before independent live channel qualification. |
 
 The DAT-01 fixture binds registration to the owner and device-authorized session's durable incident, its saved recording revision and category snapshot. A known incident whose observation has not synchronized returns the retryable `incident_pending` code. The fixture uses request memory for in-flight bytes and commits complete media with its outcome under the driver's quota lock. The 250 MB initial and 500 MB public allowances are tracked separately from the device queue. [DAT-01 evidence and hosted qualification](implementation-artifacts/DAT-01-CLIP-EVIDENCE.md)
 

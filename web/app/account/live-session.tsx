@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { CameraPreview, type CameraReadiness } from './camera-readiness';
+import { EmergencyDispatch, attemptLabel, attemptTime, type DispatchStatus } from './emergency-dispatch';
 import { createEmergencyFixture, hasSupervisorAuthorization, type FixtureEmergency } from './emergency-fixture';
 import {
   makeDetection, makeIncident, makeObservationInterval, makeWarning, makeWarningAcknowledgment,
@@ -98,12 +99,14 @@ const emergencyStatus: Record<FixtureEmergency['state'], string> = {
   ended: 'Contact alert stopped. The session ended.',
 };
 
-export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = false, supervised = false, request, headingRef, onEnded }: {
+export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = false, supervised = false,
+  syntheticDispatch = false, request, headingRef, onEnded }: {
   sessionId: string;
   accountId: string;
   boundDeviceId?: string;
   fixture?: boolean;
   supervised?: boolean;
+  syntheticDispatch?: boolean;
   request: GateRequest;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onEnded: (sessionId: string) => void;
@@ -123,6 +126,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const [announcement, setAnnouncement] = useState('');
   const [emergency, setEmergency] = useState<FixtureEmergency>({ state: 'waiting', deadlineMs: null });
   const [countdownSeconds, setCountdownSeconds] = useState(0);
+  const [dispatchStatus, setDispatchStatus] = useState<DispatchStatus>({ attempts: [] });
   const [passive, setPassive] = useState(false);
   const [scenarioName, setScenarioName] = useState<SyntheticScenario>('quiet');
   const [keyState, setKeyState] = useState<'checking' | 'ready' | 'failed'>('checking');
@@ -149,6 +153,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const scheduler = useRef(new VisionFrameScheduler(async (frame) => deriveCues(frame.cues)));
   const generation = useRef(0);
   const emergencyFixture = useRef(createEmergencyFixture());
+  const dispatch = useRef<EmergencyDispatch | null>(null);
   const simulatedMotion = useRef(false);
   const frameId = useRef(0);
   const scenario = useRef<SyntheticScenario>('quiet');
@@ -334,6 +339,30 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     void audio.current?.close().catch(() => undefined);
   }, []);
 
+  const requestContact = useEffectEvent<GateRequest>((path, signal, method, body) => request(path, signal, method, body));
+
+  useEffect(() => {
+    if (!syntheticDispatch || !fixture || !supervised) return;
+    const live = new EmergencyDispatch(
+      sessionId, (path, signal, method, body) => requestContact(path, signal, method, body),
+      setDispatchStatus, (deadlineMs) => emergencyFixture.current.extendCancellationWindow(deadlineMs),
+    );
+    dispatch.current = live;
+    const offline = () => {
+      live.stop('disconnected');
+      emergencyFixture.current.clear();
+    };
+    const online = () => live.reconnect();
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', online);
+    return () => {
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', online);
+      dispatch.current = null;
+      live.close();
+    };
+  }, [fixture, sessionId, supervised, syntheticDispatch]);
+
   function stopTone() {
     if (!playingTone.current) return;
     const tone = playingTone.current;
@@ -343,6 +372,14 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
 
   function showEmergency(current: FixtureEmergency, now: number) {
     if (current.state !== lastEmergencyState.current) {
+      const reason = current.state;
+      if (reason === 'canceled' || reason === 'recovered' || reason === 'paused'
+        || reason === 'observationLost' || reason === 'ended' || reason === 'revoked') {
+        dispatch.current?.stop(reason);
+      } else if (reason === 'cleared' || (reason === 'waiting'
+        && (lastEmergencyState.current === 'countdown' || lastEmergencyState.current === 'completed'))) {
+        dispatch.current?.stop('observationLost');
+      }
       if (current.state === 'countdown' && dialog.current?.open) {
         focusAfterDialog.current = 'countdown';
         dialog.current.close();
@@ -569,7 +606,13 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
           const next = availability.drowsiness
             ? emergencyFixture.current.observe(latest.capturedAtMs, positive.drowsiness === true, now)
             : emergencyFixture.current.clear();
+          if (next.state === 'countdown' && lastEmergencyState.current !== 'countdown' && current.activeIncident) {
+            dispatch.current?.start(current.activeIncident.id);
+          }
           showEmergency(next, now);
+          if (availability.drowsiness && positive.drowsiness === true && current.viewUsable) {
+            dispatch.current?.observe(latest.capturedAtMs, next.state === 'completed');
+          }
         }
         enqueueInterval(current, performance.now());
       }).finally(() => {
@@ -922,7 +965,16 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       {supervised && <section className="session-emergency" aria-labelledby="session-emergency-heading">
         <h2 id="session-emergency-heading">Emergency Mode</h2>
         <p className="visually-hidden" role="alert">{countdownActive ? emergencyStatus.countdown : ''}</p>
-        <p ref={emergencyOutcome} role="status" tabIndex={-1}>{countdownActive ? '' : emergencyStatus[emergency.state]}</p>
+        <p ref={emergencyOutcome} role="status" tabIndex={-1}>{countdownActive ? ''
+          : syntheticDispatch && emergency.state === 'completed' ? 'Cancellation window elapsed.'
+            : emergencyStatus[emergency.state]}</p>
+        {syntheticDispatch && <div aria-live="polite">
+          {dispatchStatus.message && <p>{dispatchStatus.message}</p>}
+          {dispatchStatus.attempts.length > 0 && <ul>{dispatchStatus.attempts.map((entry) => (
+            <li key={entry.attemptId}><span>{attemptLabel(entry)}</span>{' · '}
+              <time dateTime={entry.updatedAt}>{attemptTime(entry.updatedAt)}</time></li>
+          ))}</ul>}
+        </div>}
         {countdownActive && <>
           <h3 ref={countdownHeading} tabIndex={-1}>Contact alert countdown</h3>
           <p role="timer" aria-live="off">{countdownSeconds} {countdownSeconds === 1 ? 'second' : 'seconds'} left to cancel</p>

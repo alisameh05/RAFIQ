@@ -166,13 +166,16 @@ function storedId(key: string, value: () => string) {
   }
 }
 
-/** Synthetic slice: the device and tab IDs are stable inside one browser tab only. */
+/** The synthetic device ID remains available to the tab's recovery route. */
 export function stableDeviceId(cameraDeviceId: string | null) {
   return storedId('rafiq-session-device-' + (cameraDeviceId ?? 'automatic'), () => crypto.randomUUID());
 }
 
+let documentMonitoringTabId: string | undefined;
+
 export function monitoringTabId() {
-  return storedId('rafiq-monitoring-tab', () => crypto.randomUUID());
+  // Reloads and same-origin tabs that inherit sessionStorage get a different identity.
+  return documentMonitoringTabId ??= crypto.randomUUID();
 }
 
 /** The admission payload stores the exact device binding for this session. */
