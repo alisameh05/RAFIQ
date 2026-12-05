@@ -1,8 +1,11 @@
 'use client';
 
 import { useEffect, useEffectEvent, useState } from 'react';
-import { attemptLabel, attemptTime, parseAttempts, type ContactAttempt } from './emergency-dispatch';
-import type { GateRequest } from './session-contract';
+import {
+  attemptLabel, attemptTime, deliveryPollDelay, initialDeliveryPollMs, outcomeLabel, parseAttempts,
+  type ContactAttempt,
+} from './emergency-dispatch';
+import { canRetryRead, type GateRequest } from './session-contract';
 
 export function IncidentContactAttempts({ sessionId, incidentId, request }: {
   sessionId: string; incidentId: string; request: GateRequest;
@@ -15,20 +18,72 @@ export function IncidentContactAttempts({ sessionId, incidentId, request }: {
 
   useEffect(() => {
     const scope = new AbortController();
-    void read(scope.signal).then((result) => {
-      const parsed = parseAttempts(result.attempts);
-      if (!scope.signal.aborted) setAttempts(parsed);
-    }).catch(() => {
-      if (!scope.signal.aborted) setFailed(true);
-    });
-    return () => scope.abort();
+    let inFlight = false;
+    let timer: number | undefined;
+    let previous: string | undefined;
+    let interval = initialDeliveryPollMs;
+    async function refresh() {
+      if (inFlight || scope.signal.aborted || !navigator.onLine || document.hidden) return;
+      window.clearTimeout(timer);
+      inFlight = true;
+      let next: number | undefined;
+      try {
+        const result = await read(AbortSignal.any([scope.signal, AbortSignal.timeout(5_000)]));
+        const parsed = parseAttempts(result.attempts);
+        const serialized = JSON.stringify(parsed);
+        if (!scope.signal.aborted) {
+          if (serialized !== previous) {
+            previous = serialized;
+            interval = initialDeliveryPollMs;
+            setAttempts(parsed);
+          }
+          setFailed(false);
+        }
+        // Recorded attempts may still receive provider evidence after the sequence closes.
+        if (parsed.length) next = deliveryPollDelay(interval);
+      } catch (error) {
+        if (!scope.signal.aborted) {
+          setAttempts(undefined);
+          setFailed(true);
+          previous = undefined;
+        }
+        if (canRetryRead(error)) next = deliveryPollDelay(interval, error);
+      } finally {
+        inFlight = false;
+        if (next !== undefined && !scope.signal.aborted && !document.hidden && navigator.onLine) {
+          interval = Math.min(15_000, interval * 2);
+          timer = window.setTimeout(() => { void refresh(); }, next);
+        }
+      }
+    }
+    function reconnect() {
+      window.clearTimeout(timer);
+      interval = initialDeliveryPollMs;
+      void refresh();
+    }
+    reconnect();
+    window.addEventListener('online', reconnect);
+    document.addEventListener('visibilitychange', reconnect);
+    return () => {
+      scope.abort();
+      window.clearTimeout(timer);
+      window.removeEventListener('online', reconnect);
+      document.removeEventListener('visibilitychange', reconnect);
+    };
   }, [sessionId, incidentId]);
 
   return <section aria-labelledby="incident-contact-heading">
     <h3 id="incident-contact-heading">Contact attempts</h3>
     {attempts?.length ? <ul>{attempts.map((attempt) => (
       <li key={attempt.attemptId}><span>{attemptLabel(attempt)}</span>{' · '}
-        <time dateTime={attempt.updatedAt}>{attemptTime(attempt.updatedAt)}</time></li>
+        <time dateTime={attempt.updatedAt}>{attemptTime(attempt.updatedAt)}</time>
+        {attempt.updates?.length ? <details><summary>Delivery updates</summary>
+          <ol>{attempt.updates.map((update, index) => (
+            <li key={index}>{outcomeLabel(update)}{' · '}
+              <time dateTime={update.updatedAt}>{attemptTime(update.updatedAt)}</time></li>
+          ))}</ol>
+        </details> : null}
+      </li>
     ))}</ul> : <p role="status">{failed ? 'Contact evidence is unavailable.'
       : attempts ? 'No contact attempt was recorded.' : 'Loading contact evidence…'}</p>}
   </section>;

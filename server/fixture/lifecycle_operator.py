@@ -13,7 +13,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from fixture.data_lifecycle import RECOVERY_LOCK, SESSION_RETENTION
 from fixture.database import (
-    DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_DISPATCH_SCHEMA_REVISION, EMERGENCY_SCHEMA_REVISIONS,
+    DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_DISPATCH_SCHEMA_REVISION, EMERGENCY_OUTCOMES_SCHEMA_REVISION,
+    EMERGENCY_SCHEMA_REVISIONS,
     engine_for, schema_revision,
 )
 from fixture.emergency_contacts import invalidate_destination
@@ -135,7 +136,7 @@ def reopen_reads(engine):
                 UPDATE rafiq_fixture.emergency_channel_qualification
                 SET status = 'notQualified' WHERE status = 'eligible';
             """))
-        if revision == EMERGENCY_DISPATCH_SCHEMA_REVISION:
+        if revision in (EMERGENCY_DISPATCH_SCHEMA_REVISION, EMERGENCY_OUTCOMES_SCHEMA_REVISION):
             # Even a snapshot taken before the claim cannot reauthorize its tab.
             connection.execute(text("""
                 DELETE FROM rafiq_fixture.emergency_admissions;

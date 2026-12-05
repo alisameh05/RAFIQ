@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import base64
 import json
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ from svix.webhooks import Webhook
 from fixture.account_lifecycle import ClerkCallback
 from fixture.accounts import AccountSettings, create_account_app
 from fixture.database import engine_for
+from fixture.emergency_receipts import SyntheticReceipts
 
 WEB = "https://entry.example"
 ISSUER = "https://identity.example"
@@ -27,6 +29,8 @@ LINKS = "rafiq_fixture.workspace_links"
 CALLBACK = "/webhooks/clerk"
 CLERK_INSTANCE = "ins_synthetic"
 SIGNING_SECRET = "whsec_" + base64.b64encode(b"synthetic-callback-secret").decode()
+EMERGENCY_SIGNING_SECRET = "whsec_" + base64.b64encode(b"synthetic-emergency-receipts-only").decode()
+EMERGENCY_PROVIDER_ACCOUNT = "rafiq-emergency-simulator"
 CONDITIONS = {
     "stationary": "Set up and operate driver controls while stationary.",
     "supervised": "Use the approved supervised procedure when the vehicle is moving.",
@@ -53,8 +57,6 @@ def accounts(request, synthetic_recipient):
     if mode is not None:
         environment["RAFIQ_MODE"] = mode
     settings = AccountSettings.from_environment(environment)
-    engine = engine_for("api")
-    callback_engine = engine_for("callback")
     subjects, users = {}, {}
 
     def session(*, verified=True, status="active", banned=False, claims=None, subject=None, created_at=None):
@@ -92,14 +94,26 @@ def accounts(request, synthetic_recipient):
             ],
         })
 
-    with httpx.Client(transport=httpx.MockTransport(clerk), base_url="https://api.clerk.com/v1/") as provider:
-        callback = ClerkCallback(callback_engine, CLERK_INSTANCE, SIGNING_SECRET)
-        with TestClient(create_account_app(settings, engine, provider, callback=callback,
-                                           synthetic_recipient=synthetic_recipient)) as client:
-            client.app.state.synthetic_users = users
-            yield client, session, engine
-    engine.dispose()
-    callback_engine.dispose()
+    @contextmanager
+    def running_app():
+        engine = engine_for("api")
+        callback_engine = engine_for("callback")
+        try:
+            with httpx.Client(transport=httpx.MockTransport(clerk), base_url="https://api.clerk.com/v1/") as provider:
+                callback = ClerkCallback(callback_engine, CLERK_INSTANCE, SIGNING_SECRET)
+                receipts = SyntheticReceipts(callback_engine, EMERGENCY_PROVIDER_ACCOUNT, EMERGENCY_SIGNING_SECRET)
+                with TestClient(create_account_app(settings, engine, provider, callback=callback,
+                                                   synthetic_recipient=synthetic_recipient,
+                                                   synthetic_receipts=receipts)) as client:
+                    client.app.state.synthetic_users = users
+                    client.app.state.fresh_account_app = running_app
+                    yield client, engine
+        finally:
+            engine.dispose()
+            callback_engine.dispose()
+
+    with running_app() as (client, engine):
+        yield client, session, engine
 
 
 def test_verified_session_resolves_one_durable_driver_across_concurrent_retries(accounts):

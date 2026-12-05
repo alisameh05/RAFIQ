@@ -214,7 +214,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: synthetic-eme-03-browser
-          path: web/test-results/**/eme-03-attempt.png
+          path: |
+            web/test-results/**/eme-03-attempt.png
+            web/test-results/**/eme-03-outcomes.png
           if-no-files-found: error
           retention-days: 14
       - name: Recreate containers and verify persisted result

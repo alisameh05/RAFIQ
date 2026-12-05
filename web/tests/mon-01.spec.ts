@@ -986,11 +986,14 @@ test('EME-03 reconciles a lost attempt response and shows owner-only incident ev
   await main.getByRole('button', { name: 'Resume monitoring' }).click();
   await expect(main.getByRole('timer')).toBeVisible({ timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => navigator.onLine), { timeout: 23_000 }).toBe(false);
+  expect((await request.post(durableReviewApi + '/fixture/emergency-receipt', {
+    data: { index: before, state: 'failed' },
+  })).status()).toBe(204);
   await page.context().setOffline(false);
-  await expect(main.getByText('Contact 1 · Email · Accepted')).toBeVisible();
+  await expect(main.getByText('Contact 1 · Email · Failed')).toBeVisible();
 
   const delivered = await request.get(evidence);
-  expect((await delivered.json()).slice(before)).toEqual([{ channel: 'email', fixedMessage: true }]);
+  expect((await delivered.json()).slice(before)).toEqual([{ channel: 'email', recipient: 'primary', fixedMessage: true }]);
   expect(attempts).toBe(1);
   expect(reconciliations).toContain(sequencePath);
   const other = { 'x-rafiq-fixture-driver': 'dispatch-b' };
@@ -1002,9 +1005,87 @@ test('EME-03 reconciles a lost attempt response and shows owner-only incident ev
   const sessionId = sequencePath.split('/')[4];
   await page.goto(origin + '/account/detail?' + new URLSearchParams({ session: sessionId, incident: incidentId }));
   const panel = main.getByRole('region', { name: 'Contact attempts' });
-  await expect(panel.getByText('Contact 1 · Email · Accepted')).toBeVisible();
+  await expect(panel.getByText('Contact 1 · Email · Failed')).toBeVisible();
   await panel.screenshot({ path: test.info().outputPath('eme-03-attempt.png') });
   expect(attempts).toBe(1);
+});
+
+test('EME-03 shows ordered fallback and signed channel evidence through incident review', async ({ page, request }) => {
+  test.skip(!durableReviewApi, 'Requires the authenticated PostgreSQL browser fixture.');
+  test.setTimeout(75_000);
+  expect((await request.put(durableReviewApi + '/fixture/enable-synthetic-outcomes')).status()).toBe(204);
+  const token = await signInFixture(page, 'eme03-outcomes');
+  await installCamera(page, 'granted');
+  const evidence = durableReviewApi + '/fixture/emergency-deliveries';
+  const baseline = (await (await request.get(evidence)).json()).length;
+  const driver = { 'x-rafiq-fixture-driver': 'outcomes-a', 'content-type': 'application/json' };
+  const challenges: string[] = [];
+  let sequencePath = '';
+  let incidentId = '';
+  const calls = async () => (await (await request.get(evidence)).json()).slice(baseline);
+  const record = async (offset: number, state: 'failed' | 'delivered') => {
+    const response = await request.post(durableReviewApi + '/fixture/emergency-receipt', {
+      data: { index: baseline + offset, state },
+    });
+    expect(response.status()).toBe(204);
+  };
+  await page.route(api + '/**', async (route) => {
+    const call = route.request();
+    if (call.method() === 'OPTIONS') return respondToPreflight(route);
+    if (call.headers().authorization !== 'Bearer ' + token) {
+      return route.fulfill({ status: 401, headers: corsHeaders, json: { code: 'authentication_required' } });
+    }
+    const { pathname, search } = new URL(call.url());
+    if (call.method() === 'PUT' && pathname.includes('/emergency/sequences/') && !pathname.endsWith('/invalidation')) {
+      sequencePath = pathname;
+      incidentId = call.postDataJSON().incidentId;
+    }
+    if (call.method() === 'POST' && pathname.endsWith('/emergency/attempts')) {
+      challenges.push(call.postDataJSON().challenge);
+    }
+    const response = await route.fetch({ url: durableReviewApi + pathname + search, headers: driver });
+    return route.fulfill({ response, headers: { ...response.headers(), ...corsHeaders } });
+  });
+
+  await page.goto(origin + '/account/readiness');
+  const main = page.getByRole('main');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await main.getByRole('radio', { name: 'Supervised simulator' }).check();
+  await main.getByRole('button', { name: 'Authorize supervisor' }).click();
+  await main.getByRole('button', { name: 'Start session' }).click();
+  await expect(main.getByText('Supervisor authorized for this session.')).toBeVisible();
+  await main.getByRole('button', { name: 'Synthetic drowsiness' }).click();
+  await expect(main.getByText('Contact 1 · Email · Pending')).toBeVisible({ timeout: 35_000 });
+  await expect(main.getByText('Contact 1 · WhatsApp · Accepted')).toBeVisible();
+  await record(0, 'failed');
+  await expect(main.getByText('Contact 1 · Email · Failed')).toBeVisible();
+  expect(await calls()).toHaveLength(2);
+  await record(1, 'failed');
+  await expect(main.getByText('Contact 2 · Email · Accepted')).toBeVisible();
+  await record(2, 'delivered');
+  await expect(main.getByText('Contact 2 · Email · Delivered')).toBeVisible();
+  expect(await calls()).toEqual([
+    { channel: 'email', recipient: 'primary', fixedMessage: true },
+    { channel: 'whatsapp', recipient: 'primary', fixedMessage: true },
+    { channel: 'email', recipient: 'fallback', fixedMessage: true },
+  ]);
+  expect(challenges).toHaveLength(3);
+  expect(new Set(challenges).size).toBe(3);
+
+  await main.getByRole('button', { name: 'End session' }).click();
+  await main.getByRole('dialog').getByRole('button', { name: 'End session' }).click();
+  await expect(main.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+  const sessionId = sequencePath.split('/')[4];
+  await page.goto(origin + '/account/detail?' + new URLSearchParams({ session: sessionId, incident: incidentId }));
+  const panel = main.getByRole('region', { name: 'Contact attempts' });
+  await expect(panel.getByText('Contact 2 · Email · Delivered')).toBeVisible();
+  await record(2, 'failed');
+  await expect(panel.getByText('Contact 2 · Email · Failed')).toBeVisible({ timeout: 6_000 });
+  const fallback = panel.getByRole('listitem').filter({ hasText: 'Contact 2 · Email · Failed' });
+  await fallback.getByText('Delivery updates').click();
+  await expect(fallback.getByText(/^Delivered ·/)).toBeVisible();
+  await panel.screenshot({ path: test.info().outputPath('eme-03-outcomes.png') });
+  expect(await calls()).toHaveLength(3);
 });
 
 test('MON-01 blocks a denied camera and retries failed admission without losing readiness', async ({ page }) => {

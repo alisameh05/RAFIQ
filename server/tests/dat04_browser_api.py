@@ -16,13 +16,14 @@ from test_accounts import accounts, published_conditions
 from test_clips import (
     CLIPS, admitted_session, clip_registration, enable_recording, padded_webm, register_incident,
 )
+from test_emergency_dispatch import signed_receipt
 from test_sessions import SESSIONS, VERSIONS, admitted_driver, start_body
 from test_sync import DEVICE_KEYS, registration, sync_item, token
 
 
 class BrowserRecipient:
     def __init__(self):
-        self.owner = None
+        self.owners = set()
         self._calls = []
         self._lock = Lock()
 
@@ -30,24 +31,37 @@ class BrowserRecipient:
         return datetime.now(timezone.utc)
 
     def allows_driver(self, owner):
-        return owner == self.owner
+        return owner in self.owners
 
     def accepts(self, channel, destination):
-        return channel == "email" and destination == "eme03-browser@example.net"
+        return (channel, destination) in {
+            ("email", "eme03-browser@example.net"), ("email", "eme03-fallback@example.net"),
+            ("email", "eme03-outcomes@example.net"), ("whatsapp", "+12025550101"),
+        }
 
-    def send(self, *, channel, destination, message):
+    def send(self, *, attempt_id, session_id, channel, destination, message):
         if not self.accepts(channel, destination):
             raise ValueError("Synthetic destination unavailable")
         with self._lock:
             self._calls.append({
-                "channel": channel,
+                "channel": channel, "attemptId": str(attempt_id), "sessionId": str(session_id),
+                "recipient": "fallback" if destination == "eme03-fallback@example.net" else "primary",
                 "fixedMessage": (message.startswith("RAFIQ observed sustained signs of drowsiness")
                                  and message.endswith("Location unavailable.")),
             })
+        if destination == "eme03-outcomes@example.net":
+            raise TimeoutError("Synthetic recipient reply lost")
 
     def evidence(self):
         with self._lock:
-            return list(self._calls)
+            return [{key: row[key] for key in ("channel", "recipient", "fixedMessage")} for row in self._calls]
+
+    def receipt(self, client, index, state):
+        with self._lock:
+            if not 0 <= index < len(self._calls):
+                return 404
+            row = self._calls[index]
+        return signed_receipt(client, session=row["sessionId"], attempt=row, occurred=self.now(), state=state).status_code
 
 
 @pytest.fixture
@@ -188,16 +202,27 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
     supervision_b, _ = admitted_driver(client, credentials)
     dispatch_a, dispatch_owner = admitted_driver(client, credentials)
     dispatch_b, _ = admitted_driver(client, credentials)
-    synthetic_recipient.owner = UUID(dispatch_owner)
+    outcomes_a, outcomes_owner = admitted_driver(client, credentials)
+    synthetic_recipient.owners.update((UUID(dispatch_owner), UUID(outcomes_owner)))
     contact = client.put(f"/api/v1/emergency/contacts/{uuid4()}", headers=dispatch_a, json={
         "name": "Synthetic Contact", "email": "eme03-browser@example.net", "whatsappNumber": None,
     })
     assert contact.status_code == 201
+    for headers, whatsapp in ((dispatch_a, None), (outcomes_a, "+12025550101")):
+        if whatsapp:
+            primary = client.put(f"/api/v1/emergency/contacts/{uuid4()}", headers=headers, json={
+                "name": "Synthetic Contact", "email": "eme03-outcomes@example.net", "whatsappNumber": whatsapp,
+            })
+            assert primary.status_code == 201
+        fallback = client.put(f"/api/v1/emergency/contacts/{uuid4()}", headers=headers, json={
+            "name": "Synthetic Fallback", "email": "eme03-fallback@example.net", "whatsappNumber": None,
+        })
+        assert fallback.status_code == 201
     credentials_by_driver = {
         "a": headers_a, "b": headers_b, "lifecycle-a": lifecycle_a, "lifecycle-b": lifecycle_b,
         "emergency-a": emergency_a, "emergency-b": emergency_b,
         "supervision-a": supervision_a, "supervision-b": supervision_b,
-        "dispatch-a": dispatch_a, "dispatch-b": dispatch_b,
+        "dispatch-a": dispatch_a, "dispatch-b": dispatch_b, "outcomes-a": outcomes_a,
     }
 
     class FixtureHandler(BaseHTTPRequestHandler):
@@ -236,6 +261,14 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             self.relay()
 
         def do_POST(self):
+            if self.path == "/fixture/emergency-receipt":
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 512:
+                    self.send_content(400, b"{}")
+                    return
+                data = json.loads(self.rfile.read(size))
+                self.send_content(synthetic_recipient.receipt(client, data["index"], data["state"]), b"")
+                return
             self.relay()
 
         def do_DELETE(self):
@@ -249,8 +282,19 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                     """))
                 self.send_content(204, b"")
                 return
+            if self.path == "/fixture/enable-synthetic-outcomes":
+                with published_conditions.begin() as connection:
+                    connection.execute(text("""
+                        UPDATE rafiq_fixture.emergency_channel_qualification SET status = 'eligible';
+                    """))
+                    connection.execute(text("""
+                        INSERT INTO rafiq_fixture.emergency_whatsapp_permissions VALUES (:owner, '+12025550101', true)
+                        ON CONFLICT (driver_id, whatsapp_number) DO UPDATE SET opted_in = true;
+                    """), {"owner": outcomes_owner})
+                self.send_content(204, b"")
+                return
             if self.path.startswith("/api/v1/emergency/") or (
-                self.headers.get("X-RAFIQ-Fixture-Driver") in ("supervision-a", "dispatch-a")
+                self.headers.get("X-RAFIQ-Fixture-Driver") in ("supervision-a", "dispatch-a", "outcomes-a")
                 and self.path.startswith((SESSIONS + "/", DEVICE_KEYS))
             ):
                 self.relay()
