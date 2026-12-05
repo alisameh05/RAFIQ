@@ -8,6 +8,7 @@ export type SyntheticCues = {
   feedUsable: boolean;
   eyeClosure?: boolean;
   longBlink?: boolean;
+  isolatedYawn?: boolean;
   offTaskGaze?: boolean;
   phoneContext?: boolean;
   phoneInteraction?: boolean;
@@ -47,7 +48,7 @@ function boundedConfidence(value: number | undefined) {
 }
 
 export type SyntheticScenario =
-  | 'quiet' | 'drowsiness' | 'ordinaryBlink' | 'distraction' | 'phoneUse'
+  | 'quiet' | 'drowsiness' | 'ordinaryBlink' | 'isolatedYawn' | 'distraction' | 'phoneUse'
   | 'unusedPhone' | 'eating' | 'drinking' | 'emptyHand' | 'obstruction'
   | 'occludedEyes' | 'lowConfidence' | 'loss';
 
@@ -55,6 +56,7 @@ const scenarios: Record<SyntheticScenario, SyntheticCues> = {
   quiet: { feedUsable: true, confidence: 0.8 },
   drowsiness: { feedUsable: true, eyeClosure: true, eyeCuesUsable: true, confidence: 0.8 },
   ordinaryBlink: { feedUsable: true, longBlink: false, eyeCuesUsable: true, confidence: 0.8 },
+  isolatedYawn: { feedUsable: true, isolatedYawn: true, eyeCuesUsable: true, confidence: 0.8 },
   distraction: { feedUsable: true, offTaskGaze: true, faceCuesUsable: true, confidence: 0.8 },
   phoneUse: {
     feedUsable: true, phoneContext: true, phoneInteraction: true,

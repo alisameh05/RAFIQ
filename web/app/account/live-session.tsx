@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { CameraPreview, type CameraReadiness } from './camera-readiness';
-import { createEmergencyFixture, type FixtureEmergency } from './emergency-fixture';
+import { createEmergencyFixture, hasSupervisorAuthorization, type FixtureEmergency } from './emergency-fixture';
 import {
   makeDetection, makeIncident, makeObservationInterval, makeWarning, makeWarningAcknowledgment,
   type IntervalStatus, type LocalItem,
@@ -39,6 +39,8 @@ const cueLabels = {
 const fixtureScenarios: Array<{ name: SyntheticScenario; label: string }> = [
   { name: 'quiet', label: 'Quiet view' },
   { name: 'drowsiness', label: 'Synthetic drowsiness' },
+  { name: 'ordinaryBlink', label: 'Synthetic ordinary blink' },
+  { name: 'isolatedYawn', label: 'Synthetic isolated yawn' },
   { name: 'distraction', label: 'Synthetic distraction' },
   { name: 'phoneUse', label: 'Synthetic phone use' },
   { name: 'eating', label: 'Synthetic eating' },
@@ -83,11 +85,25 @@ function storedClipCategories(sessionId: string): string[] {
   }
 }
 
-export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = false, request, headingRef, onEnded }: {
+const emergencyStatus: Record<FixtureEmergency['state'], string> = {
+  waiting: 'Waiting for sustained qualifying drowsiness.',
+  countdown: 'Contact alert countdown started. Cancel contact alert is available.',
+  canceled: 'Contact alert canceled.',
+  cleared: 'Contact alert stopped. Continuous observation is unavailable.',
+  recovered: 'Contact alert stopped. Drowsiness was no longer observed.',
+  observationLost: 'Contact alert stopped. Observation was lost.',
+  paused: 'Contact alert stopped. Monitoring was paused.',
+  completed: 'Cancellation window elapsed. No contact alert was sent.',
+  revoked: 'Contact alerts withheld. Supervisor access revoked.',
+  ended: 'Contact alert stopped. The session ended.',
+};
+
+export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = false, supervised = false, request, headingRef, onEnded }: {
   sessionId: string;
   accountId: string;
   boundDeviceId?: string;
   fixture?: boolean;
+  supervised?: boolean;
   request: GateRequest;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onEnded: (sessionId: string) => void;
@@ -107,6 +123,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const [announcement, setAnnouncement] = useState('');
   const [emergency, setEmergency] = useState<FixtureEmergency>({ state: 'waiting', deadlineMs: null });
   const [countdownSeconds, setCountdownSeconds] = useState(0);
+  const [passive, setPassive] = useState(false);
   const [scenarioName, setScenarioName] = useState<SyntheticScenario>('quiet');
   const [keyState, setKeyState] = useState<'checking' | 'ready' | 'failed'>('checking');
   const [keyId, setKeyId] = useState('');
@@ -119,6 +136,12 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const inFlight = useRef(false);
   const stopCamera = useRef<(() => void) | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const countdownHeading = useRef<HTMLHeadingElement>(null);
+  const emergencyOutcome = useRef<HTMLParagraphElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const dialogCancelButton = useRef<HTMLButtonElement>(null);
+  const focusAfterDialog = useRef<'countdown' | 'outcome' | null>(null);
+  const lastEmergencyState = useRef<FixtureEmergency['state']>('waiting');
   const endButton = useRef<HTMLButtonElement>(null);
   const stayButton = useRef<HTMLButtonElement>(null);
   const confirmEndButton = useRef<HTMLButtonElement>(null);
@@ -126,6 +149,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const scheduler = useRef(new VisionFrameScheduler(async (frame) => deriveCues(frame.cues)));
   const generation = useRef(0);
   const emergencyFixture = useRef(createEmergencyFixture());
+  const simulatedMotion = useRef(false);
   const frameId = useRef(0);
   const scenario = useRef<SyntheticScenario>('quiet');
   const processing = useRef(false);
@@ -143,7 +167,6 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const endRequest = useRef<AbortController | null>(null);
   const endConfirmed = useRef(false);
   const localWriteFailed = useRef(false);
-  const passive = fixture && stored('rafiq-session-supervised-' + sessionId) === 'approved';
   const pendingWrites = useRef<Set<Promise<boolean>>>(new Set());
   const clipBuffer = useRef<IncidentClipCapture | null>(null);
   const clipCapture = useRef<IncidentClipCapture | null>(null);
@@ -319,6 +342,20 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }
 
   function showEmergency(current: FixtureEmergency, now: number) {
+    if (current.state !== lastEmergencyState.current) {
+      if (current.state === 'countdown' && dialog.current?.open) {
+        focusAfterDialog.current = 'countdown';
+        dialog.current.close();
+      } else if (lastEmergencyState.current === 'countdown') {
+        if (dialogCancelButton.current && document.activeElement === dialogCancelButton.current) {
+          focusAfterDialog.current = 'outcome';
+          dialog.current?.close();
+        } else if (document.activeElement === cancelButton.current) {
+          emergencyOutcome.current?.focus();
+        }
+      }
+    }
+    lastEmergencyState.current = current.state;
     setEmergency(current);
     setCountdownSeconds(current.deadlineMs === null ? 0 : Math.max(0, Math.ceil((current.deadlineMs - now) / 1000)));
   }
@@ -455,7 +492,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     }
     for (const event of events) {
       if (event.type === 'loss') {
-        if (fixture) showEmergency(emergencyFixture.current.clear(), event.atMs);
+        if (supervised) showEmergency(emergencyFixture.current.clear('observationLost'), event.atMs);
         stopTone();
         generation.current += 1;
         scheduler.current.discardGeneration(generation.current);
@@ -490,7 +527,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
           capture?.beginPostContext();
         }
       } else if (event.type === 'pause' && event.reason !== 'observationLoss') {
-        if (fixture) showEmergency(emergencyFixture.current.clear(), event.atMs);
+        if (supervised) showEmergency(emergencyFixture.current.clear('paused'), event.atMs);
         stopTone();
         setAnnouncement('Monitoring paused.');
       } else if (event.type === 'resume') {
@@ -520,15 +557,19 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       scheduler.current.submit(frame);
       void scheduler.current.settle().then(() => {
         if (!active || endIntent.current) return;
-        const events = scheduler.current.takeResults().flatMap((result) => policy.current.ingest(result));
+        const results = scheduler.current.takeResults();
+        const events = results.flatMap((result) => policy.current.ingest(result));
         applyEvents(events);
         const current = policy.current.snapshot();
         if (events.length === 0) setSnapshot(current);
-        if (passive) {
+        const latest = results.at(-1);
+        if (supervised && latest && !current.paused) {
           const now = performance.now();
-          const qualifying = !current.paused && current.classes.some((entry) =>
-            entry.behavior === 'drowsiness' && entry.available && entry.positive);
-          showEmergency(emergencyFixture.current.observe(now, qualifying), now);
+          const { availability, positive } = latest.cues;
+          const next = availability.drowsiness
+            ? emergencyFixture.current.observe(latest.capturedAtMs, positive.drowsiness === true, now)
+            : emergencyFixture.current.clear();
+          showEmergency(next, now);
         }
         enqueueInterval(current, performance.now());
       }).finally(() => {
@@ -541,7 +582,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     };
     // The fixture loop reads refs and local functions; it is fenced by load and end state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fixture, load, cameraClosedForEnd, passive]);
+  }, [fixture, load, cameraClosedForEnd, supervised]);
 
   function clock() {
     const now = performance.now();
@@ -619,12 +660,41 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     return () => window.removeEventListener('rafiq-fixture-cue', listener);
   }, [fixture]);
 
+  const revokeOnInterruption = useEffectEvent(() => {
+    showEmergency(emergencyFixture.current.revoke(), performance.now());
+  });
+
+  useEffect(() => {
+    if (!supervised) return;
+    const motion = (event: Event) => {
+      const moving = (event as CustomEvent<unknown>).detail;
+      if (typeof moving !== 'boolean') return;
+      simulatedMotion.current = moving;
+      if (moving) {
+        dialog.current?.close();
+        headingRef.current?.focus();
+      }
+      setPassive(moving);
+    };
+    const onHidden = () => { if (document.hidden) revokeOnInterruption(); };
+    const onPageHide = () => revokeOnInterruption();
+    window.addEventListener('rafiq-fixture-motion', motion);
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('rafiq-fixture-motion', motion);
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [supervised, headingRef]);
+
   function changeScenario(name: SyntheticScenario) {
     scenario.current = name;
     setScenarioName(name);
   }
 
   function retry() {
+    if (simulatedMotion.current) return;
     setLoad('loading');
     setAttempt((value) => value + 1);
   }
@@ -680,6 +750,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }
 
   function openEndDialog() {
+    if (simulatedMotion.current) return;
     dialog.current?.showModal();
     stayButton.current?.focus();
   }
@@ -709,24 +780,27 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }, [accountId]);
 
   function pauseMonitoring() {
+    if (endIntent.current || (simulatedMotion.current && !emergencyFixture.current.isAuthorized())) return;
     generation.current += 1;
     scheduler.current.discardGeneration(generation.current);
     applyEvents(policy.current.pause('deliberate', clock()));
   }
 
   function resumeMonitoring() {
+    if (simulatedMotion.current || endIntent.current) return;
     generation.current += 1;
     scheduler.current.discardGeneration(generation.current);
     applyEvents(policy.current.resume(clock()));
   }
 
   function acknowledge() {
+    if (endIntent.current || (simulatedMotion.current && !emergencyFixture.current.isAuthorized())) return;
     const incident = snapshot.activeIncident;
     if (incident) applyEvents(policy.current.acknowledge(incident.id, clock()));
   }
 
   async function end() {
-    if (!fixture || endingBlocked || inFlight.current || endingRef.current) return;
+    if (!fixture || simulatedMotion.current || endingBlocked || inFlight.current || endingRef.current) return;
     inFlight.current = true;
     endingRef.current = true;
     dialog.current?.close();
@@ -737,6 +811,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       if (!endIntent.current) {
         const endedAtMs = clock();
         endIntent.current = { endedAt: new Date().toISOString(), elapsedMs: Math.max(0, Date.now() - start.current) };
+        if (supervised) showEmergency(emergencyFixture.current.clear('ended'), endedAtMs);
         generation.current += 1;
         scheduler.current.discardGeneration(generation.current);
         // Preserve the first segment if End closes an incident before its post window.
@@ -750,7 +825,6 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         stopTone();
         enqueueInterval(policy.current.snapshot(), endedAtMs, true);
         applyEvents(policy.current.finalize(endedAtMs), true);
-        showEmergency(emergencyFixture.current.revoke(), endedAtMs);
       }
       const intent = endIntent.current;
       if (!intent.payload) {
@@ -810,23 +884,56 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         : 'Quiet. No qualifying behavior in observable classes.';
   const warningLevel = warningClasses.some((entry) => entry.level === 2) ? 2 : warningClasses.length ? 1 : 0;
   const warningCue = warningLevel === 2 ? 'STRONG WARNING' : warningLevel === 1 ? 'WARNING' : '';
+  const delegated = hasSupervisorAuthorization(emergency.state);
+  const canInteract = !passive || delegated;
+  const countdownActive = emergency.state === 'countdown';
 
-  return <div className="session-workspace">
+  function cancelContactAlert() {
+    if (endIntent.current || !emergencyFixture.current.isAuthorized()) return;
+    const now = performance.now();
+    showEmergency(emergencyFixture.current.cancel(now), now);
+    if (dialog.current?.open) {
+      focusAfterDialog.current = 'outcome';
+      dialog.current.close();
+    } else {
+      emergencyOutcome.current?.focus();
+    }
+  }
+
+  function changeDelegation() {
+    if (simulatedMotion.current || endIntent.current) return;
+    const control = emergencyFixture.current;
+    showEmergency(control.isAuthorized() ? control.revoke() : control.authorize(), performance.now());
+  }
+
+  return <div className="session-workspace" data-passive={passive || undefined}>
     <h1 ref={headingRef} tabIndex={-1}>Monitoring session</h1>
     {load === 'loading' && <p role="status">Loading session…</p>}
     {load === 'failed' && <div className="profile-actions">
       <p role="alert">This session is unavailable.</p>
-      <button className="entry-action entry-secondary" type="button" onClick={retry}>Retry</button>
+      {!passive && <button className="entry-action entry-secondary" type="button" onClick={retry}>Retry</button>}
     </div>}
     {load === 'ready' && record && <>
-      <p className="session-timer" role="status">Session time {elapsedLabel(elapsed)}</p>
-      {fixture && <p className="entry-notice">Synthetic cue fixture only. Camera frames are not analyzed by a model in this build.</p>}
-      {cameraClosedForEnd ? <p role="status">{ending ? 'Camera is off. Ending session…' : 'Camera is off.'}</p>
-        : passive ? <p>The camera preview and driver controls are hidden during passive presentation.</p>
-          : fixture || handoff ? <CameraPreview preferredDeviceId={preferred || null} onChange={setCamera}
-          fixture={fixture} initialStream={handoff?.stream} registerVideo={setVideo}
-          registerStop={(stop) => { stopCamera.current = stop; }} />
-          : <p>Camera is off. <Link href={sessionHref('summary', sessionId)}>Open session recovery</Link></p>}
+      {!passive && <p className="session-timer" role="status">Session time {elapsedLabel(elapsed)}</p>}
+      {fixture && !passive && <p className="entry-notice">Synthetic cue fixture only. Camera frames are not analyzed by a model in this build.</p>}
+      {passive && <p className="entry-notice">Passive supervised presentation. {delegated
+        ? 'Only the designated supervisor may use the available controls.'
+        : 'Interactive controls are withheld until stationary.'}</p>}
+      {supervised && <section className="session-emergency" aria-labelledby="session-emergency-heading">
+        <h2 id="session-emergency-heading">Emergency Mode</h2>
+        <p className="visually-hidden" role="alert">{countdownActive ? emergencyStatus.countdown : ''}</p>
+        <p ref={emergencyOutcome} role="status" tabIndex={-1}>{countdownActive ? '' : emergencyStatus[emergency.state]}</p>
+        {countdownActive && <>
+          <h3 ref={countdownHeading} tabIndex={-1}>Contact alert countdown</h3>
+          <p role="timer" aria-live="off">{countdownSeconds} {countdownSeconds === 1 ? 'second' : 'seconds'} left to cancel</p>
+          <button ref={cancelButton} className="entry-action" type="button" onClick={cancelContactAlert}>Cancel contact alert</button>
+        </>}
+        {!passive && emergency.state !== 'ended' && <>
+          <p role="status">{delegated ? 'Supervisor authorized for this session.' : 'Supervisor access revoked.'}</p>
+          <button className="entry-action entry-secondary" type="button" disabled={Boolean(endIntent.current)}
+            onClick={changeDelegation}>{delegated ? 'Revoke supervisor access' : 'Authorize supervisor'}</button>
+        </>}
+      </section>}
       <section className="live-status" data-warning-level={warningLevel} data-visibility={visibility}>
         {warningCue && <p className="warning-cue"><span aria-hidden="true">⚠ </span>{warningCue}</p>}
         <p>{statusText}</p>
@@ -838,7 +945,13 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         </ul>}
         <p className="visually-hidden" role="status">{announcement}</p>
       </section>
-      <section className="session-state" aria-labelledby="session-state-heading">
+      <div hidden={passive}>{cameraClosedForEnd
+        ? <p role="status">{ending ? 'Camera is off. Ending session…' : 'Camera is off.'}</p>
+        : fixture || handoff ? <CameraPreview preferredDeviceId={preferred || null} onChange={setCamera}
+          fixture={fixture} initialStream={handoff?.stream} registerVideo={setVideo}
+          registerStop={(stop) => { stopCamera.current = stop; }} />
+          : <p>Camera is off. <Link href={sessionHref('summary', sessionId)}>Open session recovery</Link></p>}</div>
+      {!passive && <section className="session-state" aria-labelledby="session-state-heading">
         <h2 id="session-state-heading">Live state</h2>
         <dl>
           <dt>Observation</dt><dd>{snapshot.paused
@@ -866,41 +979,17 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
           <dt>Records</dt><dd>{counts.committed + counts.duplicate} committed, {counts.pending} pending,
             {counts.retryable} retryable, {counts.blocked} blocked</dd>
         </dl>
-      </section>
-      {fixture && <section className="session-emergency" aria-labelledby="session-emergency-heading">
+      </section>}
+      {fixture && !supervised && <section className="session-emergency" aria-labelledby="session-emergency-heading">
         <h2 id="session-emergency-heading">Emergency mode</h2>
         <p data-state={snapshot.emergencyQualified ? 'pending' : 'unavailable'}>
           Fixture drowsiness qualification: {snapshot.emergencyQualified
             ? 'armed with no delivery. Observation loss, pause or end clears it immediately.'
             : 'cleared or not met.'}
         </p>
-        {passive && <>
-          <p role="status">{emergency.state === 'countdown' ? 'Fixture countdown started. Cancel contact alert is available.'
-            : emergency.state === 'revoked' ? 'Fixture authority revoked.'
-              : emergency.state === 'canceled' ? 'Fixture countdown canceled.'
-                : emergency.state === 'completed' ? 'Fixture cancellation window elapsed.'
-                  : emergency.state === 'cleared' ? 'Fixture countdown cleared.' : 'Waiting for sustained qualifying drowsiness.'}</p>
-          {emergency.state === 'countdown' && <>
-            <p role="timer" aria-live="off">{countdownSeconds} seconds left to cancel</p>
-            <button className="entry-action" type="button"
-              onClick={() => { const now = performance.now(); showEmergency(emergencyFixture.current.cancel(now), now); }}>Cancel contact alert</button>
-          </>}
-          <div className="session-actions">
-            <button className="entry-action entry-secondary" type="button" disabled={emergency.state === 'revoked'}
-              onClick={() => showEmergency(emergencyFixture.current.revoke(), performance.now())}>Revoke fixture authority</button>
-            <button className="entry-action entry-secondary" type="button"
-              disabled={!snapshot.activeIncident || emergency.state === 'revoked'} onClick={acknowledge}>Acknowledge warning</button>
-            <button className="entry-action entry-secondary" type="button"
-              disabled={snapshot.paused || emergency.state === 'revoked'} onClick={pauseMonitoring}>Pause monitoring</button>
-          </div>
-        </>}
         <p>This fixture simulates local controls only. It never sends a contact alert.</p>
       </section>}
-      {passive && <p className="entry-notice" role="status">
-        Passive supervised presentation. Driver controls are removed; only the designated supervisor may pause,
-        acknowledge or cancel within the approved procedure.
-      </p>}
-      <section className="session-records" aria-labelledby="session-records-heading">
+      {!passive && <section className="session-records" aria-labelledby="session-records-heading">
         <h2 id="session-records-heading">Session records</h2>
         <p role="status" data-state={keyState}>{syncMessage}</p>
         {fixture && <p>Encrypted local fixture records are for engineering tests.</p>}
@@ -908,8 +997,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
           <button className="entry-action entry-secondary" type="button"
             disabled={keyState !== 'ready' || ending} onClick={() => void syncNow(false)}>Sync records now</button>
         </div>
-      </section>
-      {fixture && <section className="synthetic-cues" aria-labelledby="synthetic-cues-heading">
+      </section>}
+      {fixture && !passive && <section className="synthetic-cues" aria-labelledby="synthetic-cues-heading">
         <h2 id="synthetic-cues-heading">Synthetic cue injection</h2>
         <p>Current fixture: {scenarioName}. These buttons inject labelled cues; they are not model results.</p>
         <div className="session-actions">
@@ -917,23 +1006,30 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             aria-pressed={scenarioName === item.name} onClick={() => changeScenario(item.name)}>{item.label}</button>)}
         </div>
       </section>}
-      {!passive && <div className="session-actions">
+      {canInteract && <div className="session-actions">
         <button className="entry-action entry-secondary" type="button" onClick={pauseMonitoring}
           disabled={cameraClosedForEnd || snapshot.paused}>Pause monitoring</button>
-        <button className="entry-action entry-secondary" type="button" onClick={resumeMonitoring}
-          disabled={cameraClosedForEnd || !snapshot.paused || !snapshot.viewUsable}>Resume monitoring</button>
+        {!passive && <button className="entry-action entry-secondary" type="button" onClick={resumeMonitoring}
+          disabled={cameraClosedForEnd || !snapshot.paused || !snapshot.viewUsable}>Resume monitoring</button>}
         <button className="entry-action entry-secondary" type="button" onClick={acknowledge}
           disabled={cameraClosedForEnd || !snapshot.activeIncident}>Acknowledge warning</button>
-        <button ref={endButton} className="entry-action" type="button" disabled={!fixture || endingBlocked} onClick={openEndDialog}>End session</button>
+        {!passive && <button ref={endButton} className="entry-action" type="button" disabled={!fixture || endingBlocked} onClick={openEndDialog}>End session</button>}
       </div>}
       {error && <p role="alert">{error}</p>}
       <dialog ref={dialog} className="profile-dialog" onKeyDown={trapDialogFocus}
-        onClose={() => endButton.current?.focus()}>
+        onClose={() => {
+          if (focusAfterDialog.current === 'countdown') (countdownHeading.current ?? emergencyOutcome.current)?.focus();
+          else if (focusAfterDialog.current === 'outcome') emergencyOutcome.current?.focus();
+          else if (!simulatedMotion.current) endButton.current?.focus();
+          focusAfterDialog.current = null;
+        }}>
         <h2>End this session?</h2>
         <p>The session is parked. Ending stops the camera and closes the record window.</p>
         <div className="session-actions">
           <button ref={stayButton} className="entry-action" type="button"
             onClick={() => dialog.current?.close()}>Stay in session</button>
+          {countdownActive && <button ref={dialogCancelButton} className="entry-action entry-secondary" type="button"
+            onClick={cancelContactAlert}>Cancel contact alert</button>}
           <button ref={confirmEndButton} className="entry-action entry-secondary" type="button"
             onClick={() => void end()}>End session</button>
         </div>

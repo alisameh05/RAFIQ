@@ -27,6 +27,7 @@ import { boundedClipBlob, clearClipOrigin, clipUuid } from './clip-playback-cont
 import { clearHistoryReturn, historyBackHref, RecentSessions, SessionHistory } from './session-history';
 import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type GateRequest } from './session-contract';
 import { offerVisionHandoff } from './vision-handoff';
+import { offerSupervisorHandoff, takeSupervisorHandoff } from './supervisor-handoff';
 
 const sections = [
   ['stationary', 'Stationary setup'],
@@ -136,6 +137,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
   const [acceptedVersion, setAcceptedVersion] = useState('');
   const [contextDeviceId, setContextDeviceId] = useState('');
+  const [supervision, setSupervision] = useState<'stationary' | 'supervised' | 'interrupted'>('stationary');
+  const admittedSupervision = useRef<{ sessionId: string; signal: AbortSignal } | null>(null);
   const accepted = conditions !== null && selectedVersion === conditions.version;
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
@@ -437,6 +440,17 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         return;
       }
       if (target === 'dashboard') sessionStorage.removeItem(returnKey);
+      if (target === 'session') {
+        const mode = context.operatingMode;
+        if (mode !== undefined && mode !== 'stationary' && mode !== 'supervised') throw new Error();
+        const admitted = admittedSupervision.current;
+        const active = monitoringFixture && routeSession && mode === 'supervised'
+          && context.sessionId === routeSession && context.state === 'active' && !signal.aborted
+          && ((admitted?.sessionId === routeSession && admitted.signal === signal)
+            || takeSupervisorHandoff(accountId, routeSession, sessionId));
+        admittedSupervision.current = active ? { sessionId: routeSession, signal } : null;
+        setSupervision(active ? 'supervised' : mode === 'supervised' || admitted ? 'interrupted' : 'stationary');
+      }
       setView(target);
     } catch (error) {
       if (error instanceof GateProblem && error.code === 'controlled_use_required') {
@@ -807,8 +821,12 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   if (destination === 'session' && (view === 'session' || view === 'checking' || view === 'unavailable')) {
     const id = sessionIdFromLocation();
     return <div ref={panel} className="driver-private">
-      {view === 'session' && id ? <LiveSession sessionId={id} accountId={currentAccount.current ?? ''}
-        boundDeviceId={contextDeviceId} fixture={monitoringFixture}
+      {view === 'session' && id && supervision === 'interrupted' ? <>
+        <h1 ref={heading} tabIndex={-1}>Supervised session interrupted</h1>
+        <p>Supervisor authorization ended with the monitoring tab. Open session recovery while stationary.</p>
+        <Link href={sessionHref('summary', id)}>Open session recovery</Link>
+      </> : view === 'session' && id ? <LiveSession sessionId={id} accountId={currentAccount.current ?? ''}
+        boundDeviceId={contextDeviceId} fixture={monitoringFixture} supervised={supervision === 'supervised'}
         request={request as GateRequest} headingRef={heading}
         onEnded={(sessionId) => window.location.assign(sessionHref('summary', sessionId))} />
         : <>
@@ -983,9 +1001,15 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           acceptedVersion={acceptedVersion} request={request as GateRequest}
           requestPreferences={requestPreferences} requestRecordingConsent={requestRecordingConsent}
           requestAcceptedVersion={requestAcceptedVersion} requestAdmission={requestAdmission} onCancel={leaveReadiness}
-          onAdmitted={(id, client, stream) => {
+          onAdmitted={(id, operatingMode, client, stream) => {
             if (monitoringFixture) {
-              window.location.assign(sessionHref('session', id));
+              const accountId = currentAccount.current;
+              if (operatingMode === 'supervised' && accountId) {
+                offerSupervisorHandoff(accountId, id, sessionId);
+                router.replace(sessionHref('session', id));
+              } else {
+                window.location.assign(sessionHref('session', id));
+              }
               return;
             }
             const accountId = currentAccount.current;

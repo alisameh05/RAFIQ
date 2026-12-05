@@ -11,7 +11,7 @@ import {
 } from './recording-consent';
 import { PrivateKeyPanel } from './private-key-panel';
 import {
-  GateRequest, monitoringTabId, parseSession, stableDeviceId, StartSessionPayload,
+  GateRequest, monitoringTabId, parseSession, stableDeviceId, StartSessionPayload, type OperatingMode,
 } from './session-contract';
 import { verifyVisionAssets, type AssetCheck } from './vision-assets';
 import { createVisionClient, type VisionClient } from './vision-client';
@@ -38,13 +38,15 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
   requestAdmission: RequestAdmission;
   onCancel: () => void;
   /** Return true when the next screen assumes ownership of the client and stream. */
-  onAdmitted: (sessionId: string, client?: VisionClient, stream?: MediaStream) => boolean | void;
+  onAdmitted: (sessionId: string, operatingMode: OperatingMode, client?: VisionClient, stream?: MediaStream) => boolean | void;
 }) {
   const [camera, setCamera] = useState<CameraReadiness>({ state: 'unchecked', message: 'Camera is off.' });
   const [load, setLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [preferences, setPreferences] = useState<Preferences | null>(null);
   const [consent, setConsent] = useState<RecordingConsent | null>(null);
   const [choice, setChoice] = useState<Choice>('unresolved');
+  const [operatingMode, setOperatingMode] = useState<OperatingMode>('stationary');
+  const [supervisor, setSupervisor] = useState<'pending' | 'authorized' | 'revoked'>('pending');
   const [assets, setAssets] = useState<AssetCheck | null>(null);
   const [initialization, setInitialization] = useState<Initialization>({ state: 'waiting' });
   const [attempt, setAttempt] = useState(0);
@@ -207,8 +209,9 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
   const snapshot = recordingSnapshotForSession(accountId, consent ?? undefined);
   const cameraReady = camera.state === 'ready';
   const recordingReady = Boolean(consent && (choice === 'decline' || (choice === 'saved' && snapshot)));
+  const supervised = fixture && operatingMode === 'supervised';
   const canStart = !starting && cameraReady && recordingReady && Boolean(preferences) && Boolean(acceptedVersion)
-    && visionReady && load === 'ready' && online && keyReady;
+    && visionReady && load === 'ready' && online && keyReady && (!supervised || supervisor === 'authorized');
 
   async function start() {
     if (departing.current || startRequest.current || !canStart || !cameraUsable.current || !deviceId
@@ -270,8 +273,8 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
             assetsReady: true,
             stationary: true,
             recordingDecision: choice === 'saved' ? 'granted' : 'declined',
-            operatingMode: 'stationary',
-            supervisorDelegated: false,
+            operatingMode: supervised ? 'supervised' : 'stationary',
+            supervisorDelegated: supervised && supervisor === 'authorized',
           },
           consentRevision: freshConsent.revision,
           monitoringTabId: monitoringTabId(),
@@ -325,7 +328,7 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
       }
       let transferred = false;
       try {
-        transferred = onAdmitted(sessionId, visionClient, stream) === true;
+        transferred = onAdmitted(sessionId, payload.readiness.operatingMode, visionClient, stream) === true;
         if (transferred && visionClient) transferredVision.current = visionClient;
       } finally {
         if (!transferred) for (const track of stream?.getTracks() ?? []) track.stop();
@@ -405,7 +408,32 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
     </section>
     {fixture && load === 'ready' && deviceId && <PrivateKeyPanel accountId={accountId}
       deviceId={deviceId} request={request} onReady={() => setReadyDevice(deviceId)} />}
-    {!fixture && <p>Session type: Stationary. Approved supervised setup is unavailable.</p>}
+    {fixture ? <fieldset className="recording-choice" disabled={load !== 'ready' || starting || admissionUncertain}>
+      <legend>Session type</legend>
+      <label className="monitoring-choice">
+        <input type="radio" name="operating-mode" checked={operatingMode === 'stationary'}
+          onChange={() => { setOperatingMode('stationary'); setSupervisor('pending'); }} />
+        <span>Stationary</span>
+      </label>
+      <label className="monitoring-choice">
+        <input type="radio" name="operating-mode" checked={supervised}
+          onChange={() => setOperatingMode('supervised')} />
+        <span>Supervised simulator</span>
+      </label>
+      {supervised && <>
+        <p>While stationary, authorize the designated supervisor on this device for this session.</p>
+        <p>They may acknowledge warnings, cancel contact alerts, and pause monitoring.</p>
+        <p role="status">{{
+          pending: 'Supervisor authorization required.', authorized: 'Supervisor authorized for this session.',
+          revoked: 'Supervisor access revoked.',
+        }[supervisor]}</p>
+        <button className="entry-action entry-secondary" type="button"
+          onClick={() => setSupervisor(supervisor === 'authorized' ? 'revoked' : 'authorized')}>
+          {supervisor === 'authorized' ? 'Revoke supervisor access' : 'Authorize supervisor'}
+        </button>
+        <p>Emergency Mode simulates the countdown. Live contact delivery is unavailable.</p>
+      </>}
+    </fieldset> : <p>Session type: Stationary. Approved supervised setup is unavailable.</p>}
     <fieldset className="recording-choice" disabled={load !== 'ready' || starting || admissionUncertain}>
       <legend>Recording for this session</legend>
       {fixture && snapshot
