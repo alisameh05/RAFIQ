@@ -3,20 +3,23 @@ import type { ReactNode, Ref } from 'react';
 import { privatePath, privateTitles } from '../account-entry/return';
 import './settings.css';
 
-type Section = 'profile' | 'monitoring' | 'privacy' | 'sessions';
+type WorkspaceSection = 'sessions' | 'clips';
+type Section = 'profile' | 'monitoring' | 'privacy' | WorkspaceSection;
 
-export function DriverNavigation({ current }: { current: 'dashboard' | 'sessions' | 'settings' }) {
+export function DriverNavigation({ current }: { current: 'dashboard' | WorkspaceSection | 'settings' }) {
   return <nav className="driver-navigation" aria-label="Driver workspace">
     <Link href={privatePath('dashboard')} prefetch={false}
       aria-current={current === 'dashboard' ? 'page' : undefined}>Dashboard</Link>
     <Link href={privatePath('sessions')} prefetch={false}
       aria-current={current === 'sessions' ? 'page' : undefined}>Sessions</Link>
+    <Link href={privatePath('clips')} prefetch={false}
+      aria-current={current === 'clips' ? 'page' : undefined}>Clips</Link>
     <Link href={privatePath('profile')} prefetch={false}
       aria-current={current === 'settings' ? 'true' : undefined}>Settings</Link>
   </nav>;
 }
 
-function SettingsLinks({ current }: { current: Exclude<Section, 'sessions'> }) {
+function SettingsLinks({ current }: { current: Exclude<Section, WorkspaceSection> }) {
   return <nav aria-label="Settings">
     <Link href={privatePath('profile')} prefetch={false}
       aria-current={current === 'profile' ? 'page' : undefined}>Profile</Link>
@@ -35,9 +38,9 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
 }) {
   return <>
     <a className="driver-skip" href="#driver-content">Skip to content</a>
-    <DriverNavigation current={current === 'sessions' ? 'sessions' : 'settings'} />
+    <DriverNavigation current={current === 'sessions' || current === 'clips' ? current : 'settings'} />
     <div className="driver-layout">
-      {current !== 'sessions' && <>
+      {current !== 'sessions' && current !== 'clips' && <>
         <div className="settings-navigation"><SettingsLinks current={current} /></div>
         <details className="settings-selector">
           <summary>Settings · {privateTitles[current]}</summary>

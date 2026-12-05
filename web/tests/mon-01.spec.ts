@@ -1,5 +1,6 @@
 import { createHash, randomUUID, sign } from 'node:crypto';
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { webmFrame, webmHeader } from '../app/account/clip-webm';
 
 const origin = process.env.RAFIQ_LANDING_PENDING_ORIGIN;
 const accountApi = 'https://accounts.example.test/api/v1/account';
@@ -252,6 +253,9 @@ async function routeApi(page: Page, options: {
       const behaviors = new URL(request.url()).searchParams.get('behaviors')?.split(',').filter(Boolean) ?? [];
       incidents.push({ sessionId, incidentId, behaviors });
       return route.fulfill({ json: { sessionId, incidentId, state: 'registered' } });
+    }
+    if (request.method() === 'GET' && suffix.endsWith('/clip')) {
+      return route.fulfill({ status: 404, json: { code: 'resource_unavailable' } });
     }
     const match = /^\/([0-9a-f-]+)(\/(?:finalization|sync|analytics))?$/i.exec(suffix);
     if (!match) throw new Error('Unexpected session API request: ' + suffix);
@@ -1017,7 +1021,7 @@ test('D07 decrypts local timeline evidence and keeps full-session metrics invari
   await expect(main.getByRole('heading', { name: 'Incident details' })).toBeVisible();
   await expect(main.getByText('Overlap: 1.000 s')).toBeVisible();
   await expect(main.locator('.incident-evidence').getByText(/Drowsiness and Phone use/i).first()).toBeVisible();
-  await expect(main.getByText('Clip status was not provided with local incident evidence.')).toBeVisible();
+  await expect(main.getByText('No playable clip is available for this incident.')).toBeVisible();
   await expect(main.getByText('Emergency delivery outcomes are not included in this session’s local review data.')).toBeVisible();
   const drowsinessMeasurements = main.locator('.incident-evidence details')
     .filter({ hasText: 'Supporting measurements · Drowsiness' });
@@ -1630,6 +1634,279 @@ test('D06 and P08 keep driver A’s stored evidence hidden after driver B signs 
   await page.getByRole('link', { name: 'Back to Sessions' }).click();
   await expect(page.locator('[data-history-row="' + driverBSessionId + '"]')).toBeVisible();
   expect(await page.evaluate(() => sessionStorage.getItem('rafiq-fixture-private-flash'))).toBeNull();
+});
+
+test.describe('clip library in a local time zone', () => {
+  test.use({ timezoneId: 'America/New_York' });
+
+  test('DAT-02 filters private clips and replays the same clip from D10 and D08', async ({ page, request }) => {
+    test.setTimeout(60_000);
+    const driverAToken = await signInFixture(page, 'dat02-driver-a');
+    const driverB = fixtureIdentity('dat02-driver-b');
+    async function switchIdentity(token: string) {
+      const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+      await page.context().addCookies([
+        { url: origin!, name: '__session', value: token },
+        { url: origin!, name: '__client_uat', value: String(claims.iat) },
+      ]);
+      await page.evaluate((driver) => window.dispatchEvent(new CustomEvent('rafiq-fixture-switch', { detail: driver })),
+        { userId: claims.sub, sessionId: claims.sid, token });
+    }
+    await page.addInitScript(() => {
+      const revoke = URL.revokeObjectURL.bind(URL);
+      const revoked: string[] = [];
+      Object.assign(window, { revokedClipUrls: revoked });
+      URL.revokeObjectURL = (value) => { revoked.push(value); revoke(value); };
+    });
+    const durable = durableReviewApi
+      ? await (await request.get(durableReviewApi + '/fixture')).json()
+      : undefined;
+    const session = durable?.privateRecord ?? endedRecord();
+    const clipId = durable?.clipId ?? randomUUID();
+    const incidentId = durable?.incidentId ?? randomUUID();
+    const apiClip = '/api/v1/clips/' + clipId;
+    const reviewPath = sessionsPath + '/' + session.sessionId;
+    await page.goto(origin + '/healthz');
+    if (durable) await seedLocalEvidence(page, session.sessionId, durable.evidence, durable.storage);
+    else {
+      await summaryFixture(page, session);
+      await seedLocalEvidence(page, session.sessionId, [{
+        itemId: incidentId, sessionId: session.sessionId, schemaVersion: 'local-item-1',
+        versions: session.versions, captureTime: session.startedAt, kind: 'incident',
+        startMs: 3000, endMs: 8000, detectionIds: [],
+      }]);
+    }
+
+    const frames = await page.evaluate(async () => {
+      const output: number[][] = [];
+      const encoder = new VideoEncoder({
+        error(error) { throw error; },
+        output(chunk) {
+          const bytes = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(bytes);
+          output.push([...bytes]);
+        },
+      });
+      encoder.configure({ codec: 'vp8', width: 32, height: 32, framerate: 8 });
+      const canvas = new OffscreenCanvas(32, 32);
+      const context = canvas.getContext('2d')!;
+      for (let index = 0; index < 96; index++) {
+        context.fillStyle = index % 2 ? '#d5cba0' : '#5325a1';
+        context.fillRect(0, 0, 32, 32);
+        const frame = new VideoFrame(canvas, { timestamp: index * 125_000, duration: 125_000 });
+        encoder.encode(frame, { keyFrame: true });
+        frame.close();
+      }
+      await encoder.flush();
+      encoder.close();
+      return output;
+    });
+    const clipBytes = Buffer.concat([...webmHeader(32, 32, 12_000),
+      ...frames.map((frame, index) => webmFrame(index * 125, Uint8Array.from(frame)))]);
+    if (durableReviewApi) {
+      const seeded = await request.put(durableReviewApi + '/fixture/clip',
+        { data: clipBytes, headers: { 'content-type': 'video/webm' } });
+      expect(seeded.status()).toBe(200);
+    }
+
+    const sample = {
+      clipId, sessionId: session.sessionId, incidentId, capturedAt: '2026-03-08T06:00:00Z',
+      incidentStartedAt: '2026-03-08T06:00:03Z', incidentEndedAt: null, sessionStartedAt: session.startedAt,
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(), durationMs: 12_000,
+      byteLength: clipBytes.length, truncated: true, state: 'available', unavailableReason: null,
+      behaviors: ['drowsiness', 'phoneUse'],
+    };
+    const pending = { ...sample, clipId: randomUUID(), state: 'pending' };
+    const gone = { ...sample, clipId: randomUUID(), state: 'unavailable', unavailableReason: 'storageLimit' };
+    let mediaFetches = 0;
+    let simulateFailure = true;
+    let denyClip = false;
+    let finishPaging: (() => void) | undefined;
+    let pagingServed = false;
+    const filterRequests: URL[] = [];
+    let mockResponse = 'rows';
+    await page.route(api + '/**', async (route) => {
+      if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+      const url = new URL(route.request().url());
+      const auth = route.request().headers().authorization;
+      const isDriverB = auth === 'Bearer ' + driverB.token;
+      if (!isDriverB && auth !== 'Bearer ' + driverAToken) {
+        return route.fulfill({ status: 401, json: { code: 'authentication_required' } });
+      }
+      if (url.pathname === apiClip + '/content') {
+        mediaFetches++;
+        if (simulateFailure) {
+          simulateFailure = false;
+          return route.fulfill({ status: 503, json: { code: 'playback_temporarily_unavailable' }, headers: corsHeaders });
+        }
+      }
+      if (denyClip && url.pathname === apiClip + '/playback') {
+        return route.fulfill({ status: 404, json: { code: 'resource_unavailable' }, headers: corsHeaders });
+      }
+      if (durableReviewApi) {
+        const response = await route.fetch({ url: durableReviewApi + url.pathname + url.search, headers: {
+          'x-rafiq-fixture-driver': isDriverB ? 'b' : 'a',
+          'content-type': 'application/json',
+        } });
+        return route.fulfill({ response, headers: { ...response.headers(), ...corsHeaders } });
+      }
+      if (url.pathname === '/api/v1/clips') {
+        filterRequests.push(url);
+        if (isDriverB || mockResponse === 'first-use') {
+          return route.fulfill({ json: { items: [], nextCursor: null, hasClipHistory: false }, headers: corsHeaders });
+        }
+        const next = url.searchParams.has('cursor');
+        if (next && !pagingServed) {
+          pagingServed = true;
+          await new Promise<void>((resolve) => { finishPaging = resolve; });
+        }
+        const filtered = url.searchParams.has('behavior');
+        return route.fulfill({ json: {
+          items: mockResponse === 'empty' ? [] : filtered || next ? [sample] : [pending, gone],
+          nextCursor: next || filtered ? null : 'old-page', hasClipHistory: true,
+        }, headers: corsHeaders });
+      }
+      if (url.pathname === sessionsPath) {
+        return route.fulfill({ json: { items: [session], nextCursor: null }, headers: corsHeaders });
+      }
+      if (isDriverB) {
+        return url.pathname === accountPath
+          ? route.fulfill({ json: { accountId: 'synthetic-driver-b', verified: true, status: 'active' }, headers: corsHeaders })
+          : route.fulfill({ status: 404, json: { code: 'resource_unavailable' }, headers: corsHeaders });
+      }
+      if (url.pathname === apiClip + '/playback' || url.pathname === reviewPath + '/incidents/' + incidentId + '/clip') {
+        return route.fulfill({ json: sample, headers: corsHeaders });
+      }
+      if (url.pathname === apiClip + '/content') {
+        return route.fulfill({ body: clipBytes, contentType: 'video/webm',
+          headers: { ...corsHeaders, 'Content-Length': String(clipBytes.length), 'Cache-Control': 'private, no-store' } });
+      }
+      return route.fallback();
+    });
+
+    if (!durable) {
+      mockResponse = 'first-use';
+      await page.goto(origin + '/account/clips');
+      await expect(page.getByRole('region', { name: 'Clip results' }).getByText('No clips yet.', { exact: false })).toBeVisible();
+      await expect(page.getByRole('status')).toHaveText('No clips yet.');
+      mockResponse = 'empty';
+      await page.getByLabel('Behavior').selectOption('phoneUse');
+      await page.getByRole('button', { name: 'Apply' }).click();
+      await expect(page.getByRole('region', { name: 'Clip results' }).getByText('No clips match these filters.')).toBeVisible();
+      mockResponse = 'rows';
+      await page.getByRole('button', { name: 'Clear filters' }).click();
+      await expect(page.getByText('Queue expires', { exact: false })).toBeVisible();
+      await expect(page.getByText('Storage limit reached', { exact: false })).toBeVisible();
+      await page.getByRole('button', { name: 'Next page' }).click();
+      await expect.poll(() => Boolean(finishPaging)).toBe(true);
+      await expect(page.getByText('Queue expires', { exact: false })).toBeVisible();
+      finishPaging!();
+      await expect(page.getByText('Page 2', { exact: true })).toBeVisible();
+      await page.getByLabel('Behavior').selectOption('phoneUse');
+      await page.getByRole('combobox', { name: 'Session', exact: true }).selectOption(session.sessionId);
+      await page.getByLabel('From', { exact: true }).fill('2026-03-08');
+      await page.getByLabel('Through', { exact: true }).fill('2026-03-08');
+      await page.getByRole('button', { name: 'Apply' }).click();
+      await expect(page.getByText('Page 1', { exact: true })).toBeVisible();
+      const query = filterRequests.at(-1)!.searchParams;
+      expect(Object.fromEntries(query)).toEqual({
+        behavior: 'phoneUse', sessionId: session.sessionId,
+        from: '2026-03-08T05:00:00.000Z', before: '2026-03-09T04:00:00.000Z',
+      });
+      await expect(page.getByText('Newest captures first · America/New_York')).toBeVisible();
+    } else {
+      await page.goto(origin + '/account/clips');
+      await page.getByRole('button', { name: 'More sessions' }).click();
+      await page.getByRole('combobox', { name: 'Session', exact: true }).selectOption(session.sessionId);
+      await page.getByLabel('Behavior').selectOption('phoneUse');
+      const day = new Intl.DateTimeFormat('sv-SE', {
+        year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'America/New_York',
+      }).format(new Date(durable.capturedAt));
+      await page.getByLabel('From', { exact: true }).fill(day);
+      await page.getByLabel('Through', { exact: true }).fill(day);
+      await page.getByRole('button', { name: 'Apply' }).click();
+    }
+    const open = page.getByRole('link', { name: 'Open clip' }).first();
+    await expect(open).toBeVisible();
+    expect(mediaFetches).toBe(0);
+    await open.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('Available first segment')).toBeVisible();
+    expect(mediaFetches).toBe(0);
+    const play = page.getByRole('button', { name: 'Play', exact: true });
+    await play.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('status').filter({ hasText: 'Playback could not load' })).toBeVisible();
+    await page.getByRole('button', { name: 'Retry playback' }).click();
+    await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+    const player = page.locator('video');
+    await expect(player).toHaveAttribute('src', /^blob:/);
+    await player.evaluate((video) => video.dispatchEvent(new Event('waiting')));
+    await expect(page.getByRole('status').filter({ hasText: 'Buffering' })).toBeVisible();
+    await page.getByRole('button', { name: 'Pause', exact: true }).click();
+    await page.getByRole('button', { name: 'Back 5 seconds' }).click();
+    expect(await player.evaluate((video: HTMLVideoElement) => video.currentTime)).toBe(0);
+    await page.getByRole('slider', { name: 'Playback position' }).focus();
+    await page.keyboard.press('ArrowRight');
+    expect(await player.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeCloseTo(1, 1);
+    await page.getByRole('button', { name: 'Forward 5 seconds' }).click();
+    await page.getByRole('button', { name: 'Forward 5 seconds' }).click();
+    await page.getByRole('button', { name: 'Forward 5 seconds' }).click();
+    expect(await player.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeCloseTo(12, 0);
+    await page.getByRole('button', { name: 'Replay', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+
+    await page.setViewportSize({ width: 320, height: 768 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await page.setViewportSize({ width: 640, height: 768 });
+    await page.locator('html').evaluate((html) => { html.style.zoom = '2'; });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(640);
+    await page.locator('html').evaluate((html) => { html.style.zoom = ''; });
+    await page.setViewportSize({ width: 1280, height: 768 });
+    await page.getByRole('link', { name: 'Back to Clips' }).click();
+    await expect(open).toBeFocused();
+    await expect(page.getByText('Applied filters · Phone use', { exact: false })).toBeVisible();
+
+    await page.getByRole('link', { name: 'View incident' }).first().click();
+    const incidentClip = page.getByRole('link', { name: 'Open clip' });
+    await expect(incidentClip).toHaveAttribute('href', '/account/replay?clip=' + clipId);
+    await page.getByRole('button', { name: 'Zoom in' }).click();
+    const visibleRange = page.locator('p').filter({ hasText: /Visible range.*—/ });
+    const savedRange = await visibleRange.innerText();
+    await incidentClip.click();
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+    await page.getByRole('link', { name: 'Back to incident' }).click();
+    await expect(incidentClip).toBeFocused();
+    await expect(visibleRange).toHaveText(savedRange);
+    await incidentClip.click();
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+    const objectUrl = await player.getAttribute('src');
+    await switchIdentity(driverB.token);
+    await expect(page.getByRole('heading', { name: 'This item is unavailable.' })).toBeVisible();
+    await expect(player).toHaveCount(0);
+    expect(await page.evaluate(() => (window as Window & { revokedClipUrls?: string[] }).revokedClipUrls)).toContain(objectUrl);
+    await page.goBack();
+    await expect(page.getByText('This item is unavailable.', { exact: true })).toBeVisible();
+    await page.goto(origin + '/account/clips');
+    await expect(page.getByRole('region', { name: 'Clip results' }).getByText('No clips yet.', { exact: false })).toBeVisible();
+    await expect(page.locator('[data-clip-row]')).toHaveCount(0);
+    await switchIdentity(driverAToken);
+    await page.goto(origin + '/account/replay?clip=' + clipId);
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+    if (durableReviewApi) {
+      const removed = await request.delete(durableReviewApi + apiClip, { headers: { 'x-rafiq-fixture-driver': 'a' } });
+      expect(removed.status()).toBe(204);
+    } else {
+      denyClip = true;
+    }
+    await expect(page.getByRole('heading', { name: 'This item is unavailable.' })).toBeFocused({ timeout: 15_000 });
+    await expect(page.locator('video')).toHaveCount(0);
+    await expect(page.getByText('Drowsiness and Phone use', { exact: true })).toHaveCount(0);
+
+  });
 });
 
 test('D06 discards a saved return from another owner before requesting any older page', async ({ page }) => {

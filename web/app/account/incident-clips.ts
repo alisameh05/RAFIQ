@@ -11,6 +11,7 @@ export type ClipPreferences = { preSeconds: number; postSeconds: number };
 export type ClipDescriptor = {
   clipId: string;
   incidentId: string;
+  incidentStartMs?: number;
   consentRevision: string;
   capturedAt: string;
   durationMs: number;

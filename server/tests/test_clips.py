@@ -140,6 +140,154 @@ def test_register_and_upload_idempotent_clip(accounts, published_conditions):
     assert uploaded.json()["state"] == "available"
 
 
+def test_playback_rechecks_ownership_before_returning_range_headers(accounts, published_conditions):
+    client, session, _ = accounts
+    subject, headers = session()
+    _, other = session()
+    for driver in (headers, other):
+        assert client.put(ACCOUNT + "/controlled-use", headers=driver,
+                          json={"version": "controlled-use-1", "accepted": True}).status_code == 200
+    consent = enable_recording(client, headers)
+    session_id = admitted_session(client, headers, consent=consent["revision"])
+    incident_id, clip_id = str(uuid4()), str(uuid4())
+    register_incident(client, headers, session_id, incident_id, ("drowsiness", "phoneUse"))
+    clip = f"{CLIPS}/{clip_id}"
+    path = clip + "/content"
+    payload = padded_webm()
+    assert client.put(clip, headers=headers, json=clip_registration(incident_id, consent["revision"])).status_code == 201
+    assert client.get(path, headers={**headers, "Range": "bytes=999999-"}).status_code == 409
+    assert client.put(path, headers={**headers, "Content-Type": "video/webm"}, content=payload).status_code == 200
+
+    for header, status, expected, content_range in (
+        (None, 200, payload, None),
+        ("bytes=3-21", 206, payload[3:22], "bytes 3-21/128000"),
+        ("bytes=-9", 206, payload[-9:], "bytes 127991-127999/128000"),
+        ("bytes=127999-999999", 206, payload[-1:], "bytes 127999-127999/128000"),
+        ("bytes=127999-", 206, payload[-1:], "bytes 127999-127999/128000"),
+    ):
+        response = client.get(path, headers={**headers, **({"Range": header} if header else {})})
+        assert (response.status_code, response.content) == (status, expected)
+        assert response.headers.get("Content-Range") == content_range
+        assert response.headers["Cache-Control"] == "private, no-store"
+        assert response.headers["Content-Type"] == "video/webm"
+        assert response.headers["Accept-Ranges"] == "bytes"
+        assert int(response.headers["Content-Length"]) == len(expected)
+
+    for header in ("bytes=128000-", "bytes=-0", "bytes=20-10", "bytes=0-1,3-4", "things=0-1", "broken"):
+        response = client.get(path, headers={**headers, "Range": header})
+        assert response.status_code == 416
+        assert response.headers["Content-Range"] == "bytes */128000"
+        assert response.headers["Cache-Control"] == "private, no-store"
+    for driver, status in ((other, 404), ({}, 401)):
+        response = client.get(path, headers={**driver, "Range": "bytes=999999-"})
+        assert response.status_code == status
+        assert "Content-Range" not in response.headers and "Accept-Ranges" not in response.headers
+        assert b"128000" not in response.content
+
+    client.app.state.synthetic_users[subject]["banned"] = True
+    response = client.get(path, headers={**headers, "Range": "bytes=999999-"})
+    assert response.status_code == 403
+    assert "Content-Range" not in response.headers
+    client.app.state.synthetic_users[subject]["banned"] = False
+    assert client.delete(clip, headers=headers).status_code == 204
+    response = client.get(path, headers={**headers, "Range": "bytes=999999-"})
+    assert response.status_code == 404
+    assert "Content-Range" not in response.headers
+
+
+def test_library_intersects_scope_and_keeps_exact_capture_cursor(accounts, published_conditions):
+    client, identity, engine = accounts
+    subject, headers = identity()
+    _, other = identity()
+    for driver in (headers, other):
+        assert client.put(ACCOUNT + "/controlled-use", headers=driver,
+                          json={"version": "controlled-use-1", "accepted": True}).status_code == 200
+    initial = client.get(CLIPS, headers=headers)
+    assert initial.json() == {"items": [], "nextCursor": None, "hasClipHistory": False}
+    consent = enable_recording(client, headers)
+    first_session = admitted_session(client, headers, consent=consent["revision"])
+    second_session = admitted_session(client, headers, consent=consent["revision"])
+    begin = (datetime.now(timezone.utc) - timedelta(minutes=1)).replace(microsecond=123400)
+    end = begin + timedelta(microseconds=1000)
+    # Register against current time, then seed precise capture dates in the durable private store.
+    incidents = {}
+
+    def seed(source, when, behaviors, *, uploaded=False):
+        incident_id, clip_id = str(uuid4()), str(uuid4())
+        register_incident(client, headers, source, incident_id, behaviors)
+        route = f"/api/v1/sessions/{source}/incidents/{incident_id}"
+        assert client.put(route, params={"startMs": 500}, headers=headers).status_code == 200
+        path = f"{CLIPS}/{clip_id}"
+        body = clip_registration(incident_id, consent["revision"], truncated=uploaded)
+        assert client.put(path, headers=headers, json=body).status_code == 201
+        if uploaded:
+            assert client.put(path + "/content", headers={**headers, "Content-Type": "video/webm"},
+                              content=padded_webm()).status_code == 200
+        with engine.begin() as connection:
+            connection.execute(text("SELECT set_config('rafiq.driver_subject', :subject, true)"),
+                               {"subject": subject})
+            connection.execute(text("UPDATE rafiq_fixture.clips SET captured_at = :when WHERE id = :id"),
+                               {"when": when, "id": clip_id})
+        incidents[clip_id] = incident_id
+        return clip_id
+
+    pair = ("drowsiness", "phoneUse")
+    seed(first_session, begin - timedelta(microseconds=1), pair)
+    oldest = seed(first_session, begin, pair)
+    tied = [seed(first_session, end - timedelta(microseconds=1), pair, uploaded=True) for _ in range(2)]
+    seed(first_session, end, pair)
+    seed(first_session, begin, ("drowsiness",))
+    seed(second_session, begin, pair)
+    scope = {"from": begin.isoformat(), "before": end.isoformat(), "sessionId": first_session,
+             "behavior": "phoneUse", "limit": 1}
+    cursor = None
+    order = sorted(tied, reverse=True) + [oldest]
+    for expected in order:
+        params = {**scope, **({"cursor": cursor} if cursor else {})}
+        page = client.get(CLIPS, headers=headers, params=params)
+        assert page.status_code == 200, page.content
+        assert page.headers["Cache-Control"] == "private, no-store"
+        body = page.json()
+        assert body["hasClipHistory"] is True
+        assert len(body["items"]) == 1
+        item = body["items"][0]
+        assert item["clipId"] == expected and item["behaviors"] == list(pair)
+        assert item["incidentStartedAt"] < item["incidentEndedAt"]
+        assert item["truncated"] is (expected in tied)
+        assert item["state"] == ("available" if expected in tied else "pending")
+        cursor = body["nextCursor"]
+        if cursor:
+            assert client.get(CLIPS, headers=other, params={**scope, "cursor": cursor}).status_code == 422
+            assert client.get(CLIPS, headers=headers,
+                              params={**scope, "behavior": "drowsiness", "cursor": cursor}).status_code == 422
+    assert cursor is None
+    assert client.get(CLIPS, headers=other, params=scope).json()["items"] == []
+    incident_path = f"/api/v1/sessions/{first_session}/incidents/{incidents[tied[0]]}/clip"
+    assert client.get(incident_path, headers=headers).json()["clipId"] == tied[0]
+    assert client.get(incident_path, headers=other).status_code == 404
+    assert client.get(incident_path.replace(first_session, second_session), headers=headers).status_code == 404
+
+    with engine.begin() as connection:
+        connection.execute(text("SELECT set_config('rafiq.driver_subject', :subject, true)"),
+                           {"subject": subject})
+        connection.execute(text("UPDATE rafiq_fixture.clips SET expires_at = now() WHERE id = :id"),
+                           {"id": tied[0]})
+    expired = client.get(f"{CLIPS}/{tied[0]}/content", headers={**headers, "Range": "bytes=999999-"})
+    assert expired.status_code == 404 and "Content-Range" not in expired.headers
+    assert client.get(incident_path, headers=headers).status_code == 404
+
+    with engine.begin() as connection:
+        connection.execute(text("SELECT set_config('rafiq.driver_subject', :subject, true)"),
+                           {"subject": subject})
+        connection.execute(text("""
+            UPDATE rafiq_fixture.sessions SET started_at = now() - interval '92 days',
+                ended_at = now() - interval '91 days', state = 'ended' WHERE id = :id
+        """), {"id": first_session})
+    parent_expired = client.get(f"{CLIPS}/{tied[1]}/content", headers={**headers, "Range": "bytes=999999-"})
+    assert parent_expired.status_code == 404 and "Content-Range" not in parent_expired.headers
+    assert client.get(CLIPS, headers=headers, params=scope).json()["items"] == []
+
+
 def test_media_parser_rejects_fake_container_audio_and_duration_mismatch():
     from fixture.clips import validate_webm
     assert validate_webm(valid_webm(10), 10000)

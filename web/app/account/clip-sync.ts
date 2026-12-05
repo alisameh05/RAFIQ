@@ -32,6 +32,7 @@ export async function syncQueuedClips({ accountId, sessionId, deviceId, request,
       }
       if (clip.behaviors?.length) {
         const query = new URLSearchParams({ behaviors: clip.behaviors.join(',') });
+        if (clip.incidentStartMs !== undefined) query.set('startMs', String(clip.incidentStartMs));
         await request('/sessions/' + sessionId + '/incidents/' + clip.incidentId + '?' + query, signal, 'PUT');
       }
       const registered = await request(path, signal, 'PUT', {

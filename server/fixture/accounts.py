@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 import os
 import re
 from typing import Annotated, Literal
@@ -25,12 +26,13 @@ from fixture.account_lifecycle import (
 from fixture.analytics import analytics_status
 from fixture.disposition import reaching_disposition
 from fixture.callback import InvalidCallback
+from fixture.clip_playback import get_playback_metadata, list_clips, read_clip_content
 from fixture.clips import (
     MAX_CLIP_BYTES, ClipProblem, ClipRegister, delete_clip, get_clip, register_clip, register_incident,
     upload_clip,
 )
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
+    ACCOUNT_SCHEMA_REVISIONS, CLIP_PLAYBACK_SCHEMA_REVISION, PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
     RECORDING_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
     engine_for, schema_ready, schema_revision,
 )
@@ -298,7 +300,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(CORSMiddleware, allow_origins=[settings.web_origin], allow_methods=["GET", "PATCH", "PUT", "POST", "DELETE"],
-                       allow_headers=["Authorization", "Content-Type"], expose_headers=["X-Request-Id", "Retry-After"])
+                       allow_headers=["Authorization", "Content-Type", "Range"],
+                       expose_headers=["X-Request-Id", "Retry-After", "Accept-Ranges", "Content-Range"])
 
     @app.middleware("http")
     async def prevent_caching(request: Request, call_next):
@@ -330,7 +333,10 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
 
     @app.exception_handler(ClipProblem)
     async def clip_problem(request: Request, error: ClipProblem):
-        return await account_problem(request, AccountProblem(error.status, error.code, error.title))
+        response = await account_problem(request, AccountProblem(error.status, error.code, error.title))
+        if error.headers:
+            response.headers.update(error.headers)
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, error: RequestValidationError):
@@ -598,7 +604,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
 
     @app.put("/api/v1/sessions/{session_id}/incidents/{incident_id}", operation_id="registerIncident")
     def put_incident(session_id: str, incident_id: str,
-                     request: Request, authorization: Annotated[str | None, Header()] = None):
+                     request: Request, authorization: Annotated[str | None, Header()] = None,
+                     startMs: int | None = Query(None, ge=0, le=9_007_199_254_740_991)):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
         try:
             session_reference = UUID(session_id)
@@ -609,8 +616,49 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             behaviors = [entry for entry in request.query_params.get("behaviors", "").split(",") if entry]
-            register_incident(connection, row["id"], session_reference, incident_reference, behaviors)
+            if startMs is not None and schema_revision(connection, "api") != CLIP_PLAYBACK_SCHEMA_REVISION:
+                startMs = None
+            register_incident(connection, row["id"], session_reference, incident_reference, behaviors, startMs)
         return {"sessionId": session_id, "incidentId": incident_id, "state": "registered"}
+
+    @contextmanager
+    def playback_access(request: Request, authorization: str | None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=(CLIP_PLAYBACK_SCHEMA_REVISION,)) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            yield connection, row["id"]
+
+    @app.get("/api/v1/clips", operation_id="listClips")
+    def list_owned_clips(request: Request, authorization: Annotated[str | None, Header()] = None,
+                         limit: int = Query(25, ge=1, le=50), cursor: str | None = None,
+                         behavior: str | None = None, sessionId: UUID | None = None,
+                         from_utc: datetime | None = Query(None, alias="from"),
+                         before: datetime | None = None):
+        with playback_access(request, authorization) as (connection, owner):
+            return list_clips(connection, owner, limit, cursor, behavior=behavior, session_id=sessionId,
+                              start=from_utc, before=before)
+
+    @app.get("/api/v1/sessions/{session_id}/incidents/{incident_id}/clip", operation_id="getIncidentClip")
+    def get_incident_clip(session_id: str, incident_id: str, request: Request,
+                          authorization: Annotated[str | None, Header()] = None):
+        with playback_access(request, authorization) as (connection, owner):
+            return get_playback_metadata(connection, owner, session_id=session_reference(session_id),
+                                         incident_id=session_reference(incident_id))
+
+    @app.get("/api/v1/clips/{clip_id}/playback", operation_id="getClipPlayback")
+    def get_clip_playback(clip_id: str, request: Request,
+                          authorization: Annotated[str | None, Header()] = None):
+        with playback_access(request, authorization) as (connection, owner):
+            return get_playback_metadata(connection, owner, clip_id=session_reference(clip_id))
+
+    @app.get("/api/v1/clips/{clip_id}/content", operation_id="playClip")
+    def play_clip(clip_id: str, request: Request, authorization: Annotated[str | None, Header()] = None):
+        with playback_access(request, authorization) as (connection, owner):
+            ranges = request.headers.getlist("range")
+            content, headers, status = read_clip_content(connection, owner, session_reference(clip_id),
+                                                         ",".join(ranges) if ranges else None)
+        return Response(content, headers=headers, status_code=status, media_type="video/webm")
 
     @app.put("/api/v1/clips/{clip_id}", operation_id="registerClip")
     def put_clip(clip_id: str, registration: ClipRegister, request: Request,

@@ -57,6 +57,83 @@
 .settings-selector { display: none; }
 
 .settings-content { min-width: 0; }
+.driver-layout:has(.clips-library, .clip-replay) {
+  grid-template-columns: minmax(0, 68rem);
+}
+
+.clip-filters,
+.clip-controls {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-block: 1rem;
+}
+
+.clip-filters fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  padding: 0 0.5rem 0.5rem;
+}
+
+.clip-filters label,
+.clip-controls label,
+.clip-results li > div,
+.incident-clip > div {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.clip-filters :is(select, input),
+.clip-controls input {
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+  color-scheme: dark;
+}
+
+.clip-results {
+  list-style: none;
+  margin: 1rem 0;
+  padding: 0;
+}
+
+.clip-results li {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 1rem;
+  padding: 1rem 0.5rem;
+  border-block-start: 1px solid var(--stroke, #51534d);
+  overflow-wrap: anywhere;
+}
+
+.clip-replay video {
+  display: block;
+  width: min(100%, 48rem);
+  aspect-ratio: 16 / 9;
+  background: #080908;
+  object-fit: contain;
+}
+
+.clip-replay :is(button, a),
+.clips-library :is(button, a),
+.incident-clip :is(button, a) {
+  min-block-size: 2rem;
+}
+
+.clip-replay :focus-visible,
+.clips-library :focus-visible,
+.incident-clip :focus-visible,
+.clip-results li:focus {
+  outline: 2px solid #fffce1;
+  outline-offset: 3px;
+}
+
 .settings-content > h1 { font-size: clamp(2rem, 4vw, 3rem); }
 
 .driver-layout:has(.settings-content:only-child) { grid-template-columns: minmax(0, 42rem); }

@@ -976,6 +976,44 @@ paths:
         "404": {"$ref":"#/components/responses/Http404"}
         "429": {"$ref":"#/components/responses/Http429"}
         "500": {"$ref":"#/components/responses/Http500"}
+  "/api/v1/clips/{clipId}/playback":
+    get:
+      operationId: "getClipPlayback"
+      tags: ["M04"]
+      description: "Read authorized clip and source context without resolving media bytes."
+      x-authority: "Verified eligible driver · current owner and source"
+      parameters: [{"$ref":"#/components/parameters/PathClip"}]
+      responses:
+        "200":
+          description: "Authorized clip evidence."
+          headers:
+            Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
+          content:
+            "application/json":
+              schema: {"$ref":"#/components/schemas/ClipEvidence"}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "404": {"$ref":"#/components/responses/Http404"}
+        "503": {"$ref":"#/components/responses/Http503"}
+  "/api/v1/sessions/{sessionId}/incidents/{incidentId}/clip":
+    get:
+      operationId: "getIncidentClip"
+      tags: ["M04"]
+      description: "Read clip evidence bound to the driver's authorized session and durable incident."
+      x-authority: "Verified eligible driver · current owner and source"
+      parameters: [{"$ref":"#/components/parameters/PathSession"},{"$ref":"#/components/parameters/PathIncident"}]
+      responses:
+        "200":
+          description: "Authorized clip evidence."
+          headers:
+            Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
+          content:
+            "application/json":
+              schema: {"$ref":"#/components/schemas/ClipEvidence"}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "404": {"$ref":"#/components/responses/Http404"}
+        "503": {"$ref":"#/components/responses/Http503"}
   "/api/v1/clips/{clipId}/content":
     put:
       operationId: "uploadClip"
@@ -1077,8 +1115,9 @@ paths:
             "application/json":
               schema: {"$ref":"#/components/schemas/ClipPage"}
               example:
-                items: [{"clipId":"8e3a6200-4d85-4abd-a790-000000000007","sessionId":"8e3a6200-4d85-4abd-a790-000000000003","incidentId":"8e3a6200-4d85-4abd-a790-000000000004","capturedAt":"2026-11-10T09:04:58Z","expiresAt":"2026-11-17T09:04:58Z","durationMs":10000,"byteLength":128000,"truncated":false,"state":"available","unavailableReason":null}]
+                items: [{"clipId":"8e3a6200-4d85-4abd-a790-000000000007","sessionId":"8e3a6200-4d85-4abd-a790-000000000003","incidentId":"8e3a6200-4d85-4abd-a790-000000000004","capturedAt":"2026-11-10T09:04:58Z","expiresAt":"2026-11-17T09:04:58Z","durationMs":10000,"byteLength":128000,"truncated":false,"state":"available","unavailableReason":null,"behaviors":["drowsiness","phoneUse"],"sessionStartedAt":"2026-11-10T09:00:00Z","incidentStartedAt":"2026-11-10T09:05:01Z","incidentEndedAt":"2026-11-10T09:05:04Z"}]
                 nextCursor: null
+                hasClipHistory: true
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
         "404": {"$ref":"#/components/responses/Http404"}
@@ -3936,11 +3975,26 @@ components:
           enum: ["pending","available","unavailable"]
         unavailableReason:
           anyOf: [{"type":"string","enum":["expired","deleted","revoked","ineligible","storageLimit","transferInterrupted","sourceUnavailable","insufficientData","incompatibleVersions","lowCoverage","suppressed","incomplete","dependencyUnavailable","notQualified"]},{"type":"null"}]
+        behaviors:
+          type: "array"
+          maxItems: 30
+          items: {"$ref":"#/components/schemas/Behavior"}
+        sessionStartedAt:
+          type: "string"
+          format: "date-time"
+        incidentStartedAt:
+          anyOf: [{"type":"string","format":"date-time"},{"type":"null"}]
+        incidentEndedAt:
+          anyOf: [{"type":"string","format":"date-time"},{"type":"null"}]
+    ClipEvidence:
+      allOf:
+        - {"$ref":"#/components/schemas/Clip"}
+        - {"required":["behaviors","sessionStartedAt","incidentStartedAt","incidentEndedAt"]}
     ClipPage:
       type: "object"
       additionalProperties: false
-      required: ["items","nextCursor"]
-      properties: {"items":{"type":"array","items":{"$ref":"#/components/schemas/Clip"}},"nextCursor":{"anyOf":[{"type":"string","minLength":1,"maxLength":512},{"type":"null"}]}}
+      required: ["items","nextCursor","hasClipHistory"]
+      properties: {"items":{"type":"array","items":{"$ref":"#/components/schemas/ClipEvidence"}},"nextCursor":{"anyOf":[{"type":"string","minLength":1,"maxLength":512},{"type":"null"}]},"hasClipHistory":{"type":"boolean"}}
     ContactInput:
       type: "object"
       additionalProperties: false
@@ -5648,6 +5702,18 @@ Current requirements reflect the later client-neutral MCP, independently qualifi
 | Admin publication and freshness | Approve fixed publication units, cross-range and cross-revision disclosure rules and freshness thresholds. Withhold results where anonymity or the necessary input cannot be established. |
 | Provider and hosting qualification | Record independent evidence for Google, Apple, email, WhatsApp and each optional subscription chat adapter, including the provider-specific linking wire shape. Confirm public host, private media capacity, zero charge, independent backup destination and restore evidence. |
 | Runtime and design handoff | Freeze the qualified vision bundle ID, supported behavior catalog, recording format and approved evidence catalogs. Qualify browser binary playback and the dashboard payload on the reference laptop. Resolve RAFIQ-specific warning, chart and focus presentation through the existing experience and visual design handoff. |
+
+### DAT-02 fixture read contract for #78
+
+**Review status.** Driver Records and Media and Product UI approval is pending. This contract describes the authenticated fixture candidate. Production object storage, reference-device playback, and hosted release evidence remain pending.
+
+- `GET /api/v1/clips` combines one behavior, one owned session, inclusive `from`, and exclusive `before`. D10 converts local date selections at local midnight, including across daylight-saving changes. Results sort by exact database `(captured_at, id)`, newest first. The opaque cursor binds to the owner and filters. Limits are 1–50, with 25 by default. An out-of-scope session returns an empty page. `hasClipHistory` distinguishes an empty unfiltered first use from previously held clips without identifying excluded rows.
+- `GET /api/v1/clips/{clipId}/playback` and `GET /api/v1/sessions/{sessionId}/incidents/{incidentId}/clip` both return clip metadata, source session start, recorded behaviors, and nullable incident start and end. Protected resources that are gone, expired, or outside the caller’s scope return the generic unavailable problem. The incident lookup also requires the durable incident to belong to the supplied session and owner. D10 and D11 show the recorded incident start when known, the confirmed end when older captures have only an end, and an unavailable label otherwise.
+- The fixture incident registration accepts an optional `startMs` from the captured incident. It records the first value only after finding the same owned, durable incident with a strictly later end. Older queued captures can omit the field.
+- `GET /api/v1/clips/{clipId}/content` returns full WebM with `200` and a single closed, open-ended, or suffix byte range with `206`. Closed ends past the representation clamp to the final byte. Malformed, multipart, and unsatisfiable requests return `416` with `Content-Range: bytes */length` only after authorizing an eligible representation. An eligible pending clip returns `409 clip_pending`. Absent or terminal content returns the generic unavailable problem, with no representation metadata. The fixture reads the full object or the selected slice from private PostgreSQL byte storage.
+- D11 fetches bytes with the active driver’s bearer token after explicit Play. The browser caps the in-memory object at 20 MB, rechecks clip metadata every ten seconds while visible, and clears bytes and the object URL on teardown, loss of access, hide, or disconnection. An expiry timer clears playback at the known deadline. A retry reauthorizes before fetching. Return state binds to the tab, driver account and Clerk session. D10 reopens the authorized page and focuses the opener or a surviving result. D08 reauthorizes the originating incident before restoring focus.
+
+[Issue #78](https://github.com/alisameh05/RAFIQ/issues/78) · [D10 brief](design/screens/D10-SHAPE.md) · [D11 brief](design/screens/D11-SHAPE.md) · [HTTP range semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.1.2)
 
 ### Engineering implementation recorded for Issue #62 Phase 2 (1 Dec 2026)
 

@@ -31,8 +31,10 @@ class IncidentAdmission(BaseModel):
 
 
 class ClipProblem(Exception):
-    def __init__(self, status: int, code: str, title: str, *, committed_outcome: bool = False):
+    def __init__(self, status: int, code: str, title: str, *, committed_outcome: bool = False,
+                 headers: dict[str, str] | None = None):
         self.committed_outcome = committed_outcome
+        self.headers = headers
         self.status = status
         self.code = code
         self.title = title
@@ -88,7 +90,7 @@ def current_owned_session(connection: Connection, owner: UUID):
 
 
 def register_incident(connection: Connection, owner: UUID, session_id: UUID, incident_id: UUID,
-                      behaviors: list[str] | None = None) -> None:
+                      behaviors: list[str] | None = None, start_ms: int | None = None) -> None:
     session = connection.execute(text("""
         SELECT id FROM rafiq_fixture.sessions WHERE id = :session_id AND driver_id = :owner
     """), {"session_id": session_id, "owner": owner}).mappings().one_or_none()
@@ -105,6 +107,15 @@ def register_incident(connection: Connection, owner: UUID, session_id: UUID, inc
           AND session_incidents.session_id = :session_id
     """), {"incident_id": incident_id, "owner": owner, "session_id": session_id,
           "behaviors": json.dumps(behaviors or [])})
+    if start_ms is not None:
+        connection.execute(text("""
+            UPDATE rafiq_fixture.session_incidents AS i
+            SET started_ms = :start_ms
+            FROM rafiq_fixture.session_items AS item
+            WHERE (i.id, i.driver_id, i.session_id) = (:incident_id, :owner, :session_id)
+              AND (item.item_id, item.driver_id, item.session_id) = (i.id, i.driver_id, i.session_id)
+              AND i.started_ms IS NULL AND item.kind = 'incident' AND :start_ms < item.end_ms
+        """), {"incident_id": incident_id, "owner": owner, "session_id": session_id, "start_ms": start_ms})
 
 
 def terminalize_expiry(connection: Connection, row):
@@ -444,8 +455,17 @@ def upload_clip(connection: Connection, owner: UUID, clip_id: UUID, content_type
 
 
 def get_clip(connection: Connection, owner: UUID, clip_id: UUID) -> dict:
-    row = connection.execute(text("SELECT * FROM rafiq_fixture.clips WHERE id = :id"), {"id": clip_id}).mappings().one_or_none()
-    if row is None or row["driver_id"] != owner or row["deleted_at"] is not None:
+    row = connection.execute(text("""
+        SELECT c.id, c.session_id, c.incident_id, c.captured_at, c.expires_at, c.duration_ms,
+               c.byte_length, c.truncated, c.state, c.unavailable_reason, c.deleted_at
+        FROM rafiq_fixture.clips AS c
+        JOIN rafiq_fixture.sessions AS s ON (s.id, s.driver_id) = (c.session_id, c.driver_id)
+        JOIN rafiq_fixture.session_incidents AS i
+          ON (i.id, i.session_id, i.driver_id) = (c.incident_id, c.session_id, c.driver_id)
+        WHERE c.id = :id AND c.driver_id = :owner AND c.deleted_at IS NULL
+          AND (s.ended_at IS NULL OR s.ended_at + interval '90 days' > statement_timestamp())
+    """), {"id": clip_id, "owner": owner}).mappings().one_or_none()
+    if row is None:
         raise ClipProblem(404, "resource_unavailable", "Clip unavailable")
     row = terminalize_expiry(connection, row)
     if row["deleted_at"] is not None:

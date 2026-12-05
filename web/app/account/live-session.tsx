@@ -149,7 +149,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const clipCapture = useRef<IncidentClipCapture | null>(null);
   const clipUploadScope = useRef<AbortController | null>(null);
   const clipUploadInFlight = useRef(false);
-  const clipBehaviors = useRef(new Map<string, Set<string>>());
+  const clipIncidents = useRef(new Map<string, { behaviors: Set<string>; startMs?: number }>());
   const [recordingWithdrawn, setRecordingWithdrawn] = useState(() => pendingRecordingWithdrawal(accountId));
   const consentRevision = useRef('');
   const audio = useRef<AudioContext | null>(null);
@@ -230,10 +230,11 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }, [accountId, boundDeviceId, fixture, load, record, sessionId]);
 
   const clipCompleted = useEffectEvent(async (descriptor: ClipDescriptor, blob: Blob, signal: AbortSignal) => {
-    const behaviors = [...(clipBehaviors.current.get(descriptor.incidentId) ?? [])];
-    clipBehaviors.current.delete(descriptor.incidentId);
+    const incident = clipIncidents.current.get(descriptor.incidentId);
+    clipIncidents.current.delete(descriptor.incidentId);
     if (!key.current) return;
-    await enqueueEncryptedClip(key.current, accountId, sessionId, descriptor, behaviors, blob, signal)
+    await enqueueEncryptedClip(key.current, accountId, sessionId,
+      { ...descriptor, incidentStartMs: incident?.startMs }, [...(incident?.behaviors ?? [])], blob, signal)
       .then(() => uploadQueuedClips())
       .catch(() => { /* Required records and local warnings remain independent. */ });
   });
@@ -248,14 +249,14 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       return;
     }
     const captureScope = new AbortController();
-    const behaviors = clipBehaviors.current;
+    const incidents = clipIncidents.current;
     const buffer = new IncidentClipCapture(video, (descriptor, blob) => clipCompleted(descriptor, blob, captureScope.signal));
     if (!buffer.startBuffering(storedClipContext(sessionId))) return;
     clipBuffer.current = buffer;
     return () => {
       captureScope.abort();
       buffer.discard();
-      behaviors.clear();
+      incidents.clear();
       if (clipBuffer.current === buffer) clipBuffer.current = null;
       if (clipCapture.current === buffer) clipCapture.current = null;
     };
@@ -408,16 +409,19 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     cursor.status = status;
   }
 
-  function prepareClipCapture(incidentId: string, behaviors: string[]) {
+  function prepareClipCapture(incidentId: string, behaviors: string[], incidentStartMs?: number) {
     if (clipChoice !== 'saved' || recordingWithdrawn || !key.current) return;
-    const prior = clipBehaviors.current.get(incidentId);
+    const prior = clipIncidents.current.get(incidentId);
     if (prior) {
-      for (const behavior of behaviors) prior.add(behavior);
+      for (const behavior of behaviors) prior.behaviors.add(behavior);
       return;
     }
     const categories = storedClipCategories(sessionId);
     if (!behaviors.some((behavior) => categories.includes(behavior))) return;
-    clipBehaviors.current.set(incidentId, new Set(behaviors));
+    clipIncidents.current.set(incidentId, {
+      behaviors: new Set(behaviors),
+      startMs: incidentStartMs === undefined ? undefined : Math.round(incidentStartMs),
+    });
     const buffer = clipBuffer.current;
     if (!clipCapture.current && buffer?.capture(incidentId, consentRevision.current)) {
       clipCapture.current = buffer;
@@ -460,7 +464,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         setAnnouncement('View restored. Monitoring remains paused until you resume.');
       } else if (event.type === 'warning') {
         setAnnouncement('Warning: ' + event.behaviors.map((code) => behaviorLabels[code]).join(' and ') + '.');
-        if (event.incidentId) prepareClipCapture(event.incidentId, event.behaviors);
+        if (event.incidentId) prepareClipCapture(event.incidentId, event.behaviors, event.incidentStartMs);
       } else if (event.type === 'escalation') {
         setAnnouncement('Stronger warning: ' + event.behaviors.map((code) => behaviorLabels[code]).join(' and ') + '.');
         if (event.incidentId) {
@@ -469,13 +473,16 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             void request('/sessions/' + sessionId + '/incidents/' + event.incidentId + '?' + query,
               new AbortController().signal, 'PUT').catch(() => { /* Clip sync carries its own registration. */ });
           }
-          prepareClipCapture(event.incidentId, event.behaviors);
+          prepareClipCapture(event.incidentId, event.behaviors, event.incidentStartMs);
         }
       } else if (event.type === 'repeat') {
         setAnnouncement('Warning repeated after cooldown.');
       } else if (event.type === 'incidentClosed' && event.incidentId) {
-        const captured = clipBehaviors.current.get(event.incidentId);
-        if (captured) for (const behavior of event.behaviors) captured.add(behavior);
+        const captured = clipIncidents.current.get(event.incidentId);
+        if (captured) {
+          for (const behavior of event.behaviors) captured.behaviors.add(behavior);
+          if (event.incidentStartMs !== undefined) captured.startMs = Math.round(event.incidentStartMs);
+        }
         if (!force) {
           setAnnouncement('Incident closed after sustained recovery.');
           const capture = clipCapture.current;
