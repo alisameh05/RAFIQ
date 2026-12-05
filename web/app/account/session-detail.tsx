@@ -1,7 +1,7 @@
 'use client';
 
 import { IncidentClip } from './incident-clip';
-import { clipUuid } from './clip-playback-contract';
+import { clipUuid, readClipOrigin } from './clip-playback-contract';
 
 import Link from 'next/link';
 import {
@@ -266,8 +266,12 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
         const end = Math.max(1, sessionEnd(session, localEvidence.items));
         setEvidence(localEvidence);
         setDomain(end);
-        setRange({ start: 0, end });
         const requested = new URL(window.location.href).searchParams.get('incident');
+        const saved = readClipOrigin(accountId, authorityId);
+        const previousRange = saved?.kind === 'incident' && saved.sessionId === sessionId
+          && saved.incidentId === requested ? saved.range : null;
+        setRange(previousRange ? clampRange(previousRange.start, previousRange.end - previousRange.start, end)
+          : { start: 0, end });
         const incident = localEvidence.items.find((item): item is Incident =>
           item.kind === 'incident' && item.itemId === requested);
         setRouteIncident(clipUuid(requested) ? requested : null);
@@ -288,7 +292,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
       controller.abort();
       analyticsRetry.current?.abort();
     };
-  }, [accountId, active, retryCount, sessionId]);
+  }, [accountId, authorityId, active, retryCount, sessionId]);
 
   useLayoutEffect(() => {
     if (!loading) headingRef.current?.focus();
@@ -647,7 +651,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
       {warnings.filter((warning) => warning.incidentId === selectedIncident.itemId).map((warning) =>
         <p key={warning.itemId}>{eventLabel({ kind: 'warning', item: warning }, items)} · severity {warning.level}</p>)}
       <IncidentClip key={selectedIncident.itemId} accountId={accountId} authorityId={authorityId}
-        sessionId={sessionId} incidentId={selectedIncident.itemId} request={request} active={active} />
+        sessionId={sessionId} incidentId={selectedIncident.itemId} request={request} active={active} range={range} />
       <p>Emergency delivery outcomes are not included in this session’s local review data.</p>
       <div className="profile-actions">
         {selectedOutOfRange && <button type="button" onClick={returnToSelected}>Back to selected time</button>}
@@ -656,7 +660,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     </section>}
 
     {routeIncident && !selectedIncident && <IncidentClip key={routeIncident} accountId={accountId} authorityId={authorityId}
-      sessionId={sessionId} incidentId={routeIncident} request={request} active={active} />}
+      sessionId={sessionId} incidentId={routeIncident} request={request} active={active} range={range} />}
 
     {selectedWarning && <section aria-labelledby="warning-evidence-heading" className="incident-evidence">
       <h2 id="warning-evidence-heading" ref={panelHeading} tabIndex={-1}>Warning details · {elapsedExact(selectedWarning.atMs)}</h2>

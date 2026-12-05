@@ -110,11 +110,11 @@ def register_incident(connection: Connection, owner: UUID, session_id: UUID, inc
     if start_ms is not None:
         connection.execute(text("""
             UPDATE rafiq_fixture.session_incidents AS i
-            SET started_ms = LEAST(started_ms, :start_ms)
+            SET started_ms = :start_ms
             FROM rafiq_fixture.session_items AS item
             WHERE (i.id, i.driver_id, i.session_id) = (:incident_id, :owner, :session_id)
               AND (item.item_id, item.driver_id, item.session_id) = (i.id, i.driver_id, i.session_id)
-              AND item.kind = 'incident' AND :start_ms <= item.end_ms
+              AND i.started_ms IS NULL AND item.kind = 'incident' AND :start_ms < item.end_ms
         """), {"incident_id": incident_id, "owner": owner, "session_id": session_id, "start_ms": start_ms})
 
 

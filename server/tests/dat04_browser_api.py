@@ -3,7 +3,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from os import urandom
+from os import getenv, urandom
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -127,6 +127,7 @@ def test_serve_dat04_browser(accounts, published_conditions):
         "evidence": evidence,
         "clipId": clip_id,
         "incidentId": incident_id,
+        "capturedAt": (started + timedelta(seconds=2)).isoformat(),
     }
 
     class FixtureHandler(BaseHTTPRequestHandler):
@@ -186,5 +187,5 @@ def test_serve_dat04_browser(accounts, published_conditions):
                                    content=data)
             self.send_content(published.status_code, published.content, published.headers)
 
-    with ThreadingHTTPServer(("0.0.0.0", 3188), FixtureHandler) as bridge:
+    with ThreadingHTTPServer((getenv("RAFIQ_BROWSER_FIXTURE_BIND", "0.0.0.0"), 3188), FixtureHandler) as bridge:
         bridge.serve_forever()

@@ -8,13 +8,14 @@ import {
 } from './clip-playback-contract';
 import { canRetryRead, type GateRequest } from './session-contract';
 
-export function IncidentClip({ accountId, authorityId, sessionId, incidentId, active, request }: {
+export function IncidentClip({ accountId, authorityId, sessionId, incidentId, active, request, range }: {
   accountId: string;
   authorityId: string;
   sessionId: string;
   incidentId: string;
   active: boolean;
   request: GateRequest;
+  range: { start: number; end: number } | null;
 }) {
   const [status, setStatus] = useState<'loading' | 'settled' | 'retry'>('loading');
   const [clip, setClip] = useState<ClipEvidence | null>(null);
@@ -60,7 +61,9 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
     const saved = readClipOrigin(accountId, authorityId);
     if (saved?.kind === 'incident' && saved.sessionId === sessionId && saved.incidentId === incidentId) {
       clearClipOrigin();
-      (open.current ?? heading.current)?.focus();
+      const focus = open.current ?? heading.current;
+      focus?.focus({ preventScroll: true });
+      if (focus) window.scrollBy(0, focus.getBoundingClientRect().top - saved.offset);
     }
   }, [active, accountId, authorityId, sessionId, incidentId, status]);
 
@@ -70,10 +73,11 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
       : status === 'retry' ? <p>Clip status could not load. <button type="button" onClick={() => setAttempt(attempt + 1)}>Retry clip status</button></p>
         : clip ? <div><ClipStatus clip={clip} />
           {clip.state === 'available' && <Link href={clipHref(clip.clipId)} ref={open} prefetch={false}
-            onClick={() => {
+            onClick={(event) => {
               window.history.replaceState(window.history.state, '', incidentHref(sessionId, incidentId));
               rememberClipOrigin({
                 kind: 'incident', owner: accountId, authority: authorityId, clipId: clip.clipId, sessionId, incidentId,
+                range, offset: event.currentTarget.getBoundingClientRect().top,
               });
             }}>Open clip</Link>}
         </div> : <p>No playable clip is available for this incident.</p>}

@@ -22,10 +22,11 @@ export function ClipStatus({ clip }: { clip: ClipEvidence }) {
 type PageTarget = { filters: ClipFilters; cursors: (string | null)[] };
 const firstPage: PageTarget = { filters: noClipFilters, cursors: [null] };
 
-export function ClipLibrary({ accountId, authorityId, active, request }: {
+export function ClipLibrary({ accountId, authorityId, active, generation, request }: {
   accountId: string;
   authorityId: string;
   active: boolean;
+  generation: number;
   request: GateRequest;
 }) {
   const [draft, setDraft] = useState(noClipFilters);
@@ -66,15 +67,17 @@ export function ClipLibrary({ accountId, authorityId, active, request }: {
       const cursor = next.cursors.at(-1) ?? null;
       const data = parseClipPage(await request(clipListPath(next.filters, cursor), signal));
       if (signal.aborted) return;
+      data.items = data.items.filter((clip) => Date.parse(clip.expiresAt) > Date.now());
       if (cursor && !data.items.length && restore.current) {
         await load({ filters: next.filters, cursors: [null] }, true);
         return;
       }
       setPage(data);
       setCursors(next.cursors);
+      const filtered = Object.values(next.filters).some(Boolean);
       setAnnouncement(data.items.length === 0
-        ? 'No clips found for the current view.'
-        : 'Page ' + next.cursors.length + ' loaded. ' + data.items.length + ' clips.');
+        ? filtered ? 'No clips match these filters.' : data.hasClipHistory ? 'No clips available.' : 'No clips yet.'
+        : 'Page ' + next.cursors.length + ' loaded. ' + data.items.length + (data.items.length === 1 ? ' clip.' : ' clips.'));
     } catch (error) {
       if (!signal.aborted) {
         const staleCursor = error instanceof GateProblem && error.code === 'invalid_clip_cursor';
@@ -140,7 +143,7 @@ export function ClipLibrary({ accountId, authorityId, active, request }: {
     };
     // Account authorization must complete again before any prior page is read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId, authorityId, active]);
+  }, [accountId, authorityId, active, generation]);
 
   useEffect(() => {
     if (!page?.items.length || !active) return;
@@ -159,7 +162,8 @@ export function ClipLibrary({ accountId, authorityId, active, request }: {
     clearClipOrigin();
     const rows = [...(results.current?.querySelectorAll<HTMLElement>('[data-clip-row]') ?? [])];
     const row = rows.find((element) => element.dataset.clipRow === saved.clipId);
-    const focus = row?.querySelector<HTMLElement>('[data-open-clip]') ?? row ?? rows[0] ?? resultsHeading.current;
+    const nearest = rows[Math.min(saved.index, rows.length - 1)];
+    const focus = row?.querySelector<HTMLElement>('[data-open-clip]') ?? row ?? nearest ?? resultsHeading.current;
     focus?.focus({ preventScroll: true });
     if (row) window.scrollBy(0, row.getBoundingClientRect().top - saved.offset);
     else focus?.scrollIntoView({ block: 'nearest' });
@@ -218,7 +222,7 @@ export function ClipLibrary({ accountId, authorityId, active, request }: {
     <p>Applied filters · {scopeLabel}</p>
     {filtered && <button type="button" onClick={() => apply(noClipFilters)}>Clear filters</button>}
     <p>Newest captures first · {zone}</p>
-    <p role="status" className="clip-announcement">{announcement}</p>
+    <p role="status" className="sr-only">{announcement}</p>
     <section ref={results} aria-labelledby="clip-results" aria-busy={busy}>
       <h2 id="clip-results" tabIndex={-1} ref={resultsHeading}>Clip results</h2>
       {!page && busy && <p aria-hidden="true">Loading clips…</p>}
@@ -228,7 +232,7 @@ export function ClipLibrary({ accountId, authorityId, active, request }: {
           ? <p>No clips available. <Link href={privatePath('sessions')} prefetch={false}>Sessions</Link></p>
           : <p>No clips yet. <Link href={privatePath('monitoring')} prefetch={false}>Monitoring settings</Link></p>)}
       {rows.length > 0 && <ul className="clip-results">
-        {rows.map((clip) => <li key={clip.clipId} data-clip-row={clip.clipId} tabIndex={-1}>
+        {rows.map((clip, index) => <li key={clip.clipId} data-clip-row={clip.clipId} tabIndex={-1}>
           <div><strong>{clip.behaviors.map((behavior) => clipBehaviors[behavior]).join(' and ') || 'Recorded clip'}</strong>
             <span>{clip.incidentStartedAt ? 'Incident at ' + clipDate(clip.incidentStartedAt)
               : clip.incidentEndedAt ? 'Incident ended at ' + clipDate(clip.incidentEndedAt) : 'Incident time unavailable'}</span>
@@ -241,7 +245,7 @@ export function ClipLibrary({ accountId, authorityId, active, request }: {
             {clip.state === 'available' && <Link href={clipHref(clip.clipId)} prefetch={false}
               data-open-clip onClick={(event) => rememberClipOrigin({
                 kind: 'library', owner: accountId, authority: authorityId, clipId: clip.clipId,
-                filters: applied, cursors, offset: event.currentTarget.closest('li')?.getBoundingClientRect().top ?? 0,
+                filters: applied, cursors, index, offset: event.currentTarget.closest('li')?.getBoundingClientRect().top ?? 0,
               })}>Open clip</Link>}
             <Link href={incidentHref(clip.sessionId, clip.incidentId)} prefetch={false}>View incident</Link>
           </div>

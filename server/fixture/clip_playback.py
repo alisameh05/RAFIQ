@@ -1,7 +1,7 @@
 """DAT-02 owner-scoped clip metadata and private PostgreSQL media reads."""
 
 from base64 import urlsafe_b64decode, urlsafe_b64encode
-from datetime import datetime
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
@@ -55,6 +55,7 @@ def get_playback_metadata(connection: Connection, owner: UUID, *, clip_id: UUID 
     row = connection.execute(text(f"""
         SELECT {METADATA} {CLIP_SOURCE}
           AND {reference} AND c.expires_at > statement_timestamp()
+        ORDER BY (c.state = 'available') DESC, c.captured_at DESC, c.id DESC LIMIT 1
     """), {"owner": owner, "clip_id": clip_id, "session_id": session_id, "incident_id": incident_id}).mappings().one_or_none()
     if row is None:
         raise unavailable()
@@ -68,6 +69,8 @@ def list_clips(connection: Connection, owner: UUID, limit: int, cursor: str | No
             or any(value is not None and value.utcoffset() is None for value in (start, before))
             or (start is not None and before is not None and start >= before)):
         raise ClipProblem(422, "invalid_clip_filters", "Check the clip filters")
+    start = start.astimezone(timezone.utc) if start is not None else None
+    before = before.astimezone(timezone.utc) if before is not None else None
     scope = sha256(repr((str(owner), behavior, str(session_id), start, before)).encode()).hexdigest()
     params = {"owner": owner, "behavior": json.dumps([behavior]), "session_id": session_id,
               "from": start, "before": before, "limit": limit + 1}
@@ -89,7 +92,7 @@ def list_clips(connection: Connection, owner: UUID, limit: int, cursor: str | No
             if key["scope"] != scope or timestamp.utcoffset() is None:
                 raise ValueError()
             params.update({"cursor_at": timestamp, "cursor_id": UUID(key["id"])})
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, OverflowError):
             raise ClipProblem(422, "invalid_clip_cursor", "Restart the clip search") from None
         filters.append("(c.captured_at, c.id) < (:cursor_at, :cursor_id)")
     criteria = "".join(" AND " + clause for clause in filters)
@@ -128,9 +131,10 @@ def byte_bounds(header: str, length: int):
 def read_clip_content(connection: Connection, owner: UUID, clip_id: UUID, header: str | None):
     params = {"owner": owner, "clip_id": clip_id}
     row = connection.execute(text(f"""
-        SELECT c.state, octet_length(c.content) AS length {CLIP_SOURCE}
+        SELECT c.state, octet_length(c.content) AS length,
+               LEAST(c.expires_at, s.ended_at + interval '90 days') AS expires_at {CLIP_SOURCE}
           AND c.id = :clip_id AND c.expires_at > statement_timestamp()
-        FOR SHARE OF c, s, i, item
+        FOR SHARE OF c, s, i
     """), params).mappings().one_or_none()
     if row is None:
         raise unavailable()
@@ -143,6 +147,9 @@ def read_clip_content(connection: Connection, owner: UUID, clip_id: UUID, header
     bounds = byte_bounds(header, length) if header is not None else (0, length - 1)
     headers = {"Accept-Ranges": "bytes"}
     if bounds is None:
+        if not connection.execute(text("SELECT :expiry > clock_timestamp()"),
+                                  {"expiry": row["expires_at"]}).scalar_one():
+            raise unavailable()
         raise ClipProblem(416, "range_not_satisfiable", "Range not satisfiable",
                           headers={**headers, "Content-Range": f"bytes */{length}"})
     start, end = bounds

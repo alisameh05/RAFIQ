@@ -108,8 +108,8 @@ export function clipHref(clipId: string) {
 
 const originKey = 'rafiq-private-clip-origin';
 type ClipOrigin = { owner: string; authority: string; clipId: string } & (
-  { kind: 'library'; filters: ClipFilters; cursors: (string | null)[]; offset: number }
-  | { kind: 'incident'; sessionId: string; incidentId: string }
+  { kind: 'library'; filters: ClipFilters; cursors: (string | null)[]; index: number; offset: number }
+  | { kind: 'incident'; sessionId: string; incidentId: string; offset: number; range: { start: number; end: number } | null }
 );
 
 export function rememberClipOrigin(value: ClipOrigin) {
@@ -123,9 +123,12 @@ export function clearClipOrigin() {
 export function readClipOrigin(owner: string, authority: string): ClipOrigin | null {
   try {
     const data = JSON.parse(sessionStorage.getItem(originKey) ?? 'null') as ClipOrigin | null;
-    if (!data || data.owner !== owner || data.authority !== authority || !clipUuid(data.clipId)) return null;
-    if (data.kind === 'incident' && clipUuid(data.sessionId) && clipUuid(data.incidentId)) return data;
-    if (data.kind === 'library' && Number.isFinite(data.offset) && Array.isArray(data.cursors)
+    if (!data || data.owner !== owner || data.authority !== authority || !clipUuid(data.clipId)
+      || !Number.isFinite(data.offset)) return null;
+    if (data.kind === 'incident' && clipUuid(data.sessionId) && clipUuid(data.incidentId)
+      && (data.range === null || (data.range && Number.isFinite(data.range.start) && Number.isFinite(data.range.end)
+        && data.range.start >= 0 && data.range.end > data.range.start))) return data;
+    if (data.kind === 'library' && Number.isInteger(data.index) && data.index >= 0 && Array.isArray(data.cursors)
       && data.cursors.length && data.cursors[0] === null && data.cursors.every(validCursor)
       && data.filters && !(data.filters.behavior && !Object.hasOwn(clipBehaviors, data.filters.behavior))
       && (data.filters.sessionId === '' || clipUuid(data.filters.sessionId))) {

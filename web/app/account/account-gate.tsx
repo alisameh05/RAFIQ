@@ -123,6 +123,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const [preferencesResume, setPreferencesResume] = useState(0);
   const [settingsAccountId, setSettingsAccountId] = useState<string>();
   const [sessionReadsActive, setSessionReadsActive] = useState(true);
+  const [privateReadGeneration, setPrivateReadGeneration] = useState(0);
   const [conditions, setConditions] = useState<Conditions | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
   const [acceptedVersion, setAcceptedVersion] = useState('');
@@ -607,6 +608,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         }
         if (signal.aborted) return;
         if (view === 'monitoring' || view === 'privacy') setPreferencesResume((count) => count + 1);
+        setPrivateReadGeneration((generation) => generation + 1);
         setSessionReadsActive(true);
         if (panel.current) panel.current.hidden = false;
       } catch (error) {
@@ -804,9 +806,10 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     return <div ref={panel} className="driver-private">
       <SettingsLayout current="clips" heading={heading} title={privateTitles[destination]}>
         {view === 'replay' && settingsAccountId ? <ClipPlayer key={clipId} clipId={clipId} accountId={settingsAccountId}
-          authorityId={sessionId} active={sessionReadsActive} request={requestSessionView} media={requestClipMedia} />
+          authorityId={sessionId} active={sessionReadsActive} generation={privateReadGeneration}
+          request={requestSessionView} media={requestClipMedia} />
           : view === 'clips' && settingsAccountId ? <ClipLibrary accountId={settingsAccountId} authorityId={sessionId}
-            active={sessionReadsActive} request={requestSessionView} />
+            active={sessionReadsActive} generation={privateReadGeneration} request={requestSessionView} />
             : view === 'checking' ? <p role="status">Checking account status…</p>
               : <><p role="alert">Couldn’t check account access.</p>
                 <button type="button" onClick={retry}>Retry</button></>}

@@ -134,7 +134,6 @@
   outline-offset: 3px;
 }
 
-.clip-announcement { min-block-size: 1.4em; }
 .settings-content > h1 { font-size: clamp(2rem, 4vw, 3rem); }
 
 .driver-layout:has(.settings-content:only-child) { grid-template-columns: minmax(0, 42rem); }

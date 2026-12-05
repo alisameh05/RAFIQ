@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { privatePath } from '../account-entry/return';
 import { clipBehaviors, clipDate, incidentHref, parseClip, readClipOrigin, type ClipEvidence } from './clip-playback-contract';
-import { canRetryRead, GateProblem, type GateRequest } from './session-contract';
+import { canRetryRead, GateProblem, sessionHref, type GateRequest } from './session-contract';
 
 type Playback = 'checking' | 'ready' | 'fetching' | 'retry' | 'terminal' | 'gone';
 
@@ -13,11 +13,12 @@ function secondsLabel(seconds: number) {
   return Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0');
 }
 
-export function ClipPlayer({ clipId, accountId, authorityId, active, request, media }: {
+export function ClipPlayer({ clipId, accountId, authorityId, active, generation, request, media }: {
   clipId: string | null;
   accountId: string;
   authorityId: string;
   active: boolean;
+  generation: number;
   request: GateRequest;
   media: (path: string, signal: AbortSignal) => Promise<Blob>;
 }) {
@@ -27,12 +28,16 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, request, me
   const [buffering, setBuffering] = useState(false);
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [seekRange, setSeekRange] = useState<{ start: number; end: number } | null>(null);
   const [retryAt, setRetryAt] = useState(0);
   const [online, setOnline] = useState(true);
   const [origin, setOrigin] = useState<ReturnType<typeof readClipOrigin>>(null);
   const video = useRef<HTMLVideoElement>(null);
   const unavailableHeading = useRef<HTMLHeadingElement>(null);
   const objectUrl = useRef<string | null>(null);
+  const transport = useRef<HTMLButtonElement>(null);
+  const restorePlayFocus = useRef(false);
+  const scrubbing = useRef(false);
   const scope = useRef<AbortController | null>(null);
   const transfer = useRef<AbortController | null>(null);
   const current = useRef<ClipEvidence | null>(null);
@@ -56,10 +61,13 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, request, me
 
   function stopPlayback(next: Playback) {
     clearMedia();
+    if (next === 'terminal') terminal.current = true;
+    scrubbing.current = false;
     setPlaying(false);
     setBuffering(false);
     setPosition(0);
     setDuration(0);
+    setSeekRange(null);
     setPhase(next);
   }
 
@@ -75,7 +83,7 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, request, me
     const status = error instanceof GateProblem ? error.status : undefined;
     if (status === 401 || status === 403 || status === 404 || status === 410) {
       loseAccess();
-    } else if (canRetryRead(error)) {
+    } else if (!terminal.current && canRetryRead(error)) {
       setRetryAt(error instanceof GateProblem ? error.retryAt : 0);
       stopPlayback('retry');
     } else {
@@ -112,6 +120,7 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, request, me
     setBuffering(false);
     setPosition(0);
     setDuration(0);
+    setSeekRange(null);
     setRetryAt(0);
     setPhase('checking');
     setOnline(navigator.onLine);
@@ -183,10 +192,14 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, request, me
     };
     // Each effect owns the read, timer and object URL for this visit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clipPath, clipId, active, accountId, authorityId]);
+  }, [clipPath, clipId, active, accountId, authorityId, generation]);
 
   useEffect(() => {
     if (phase === 'gone') unavailableHeading.current?.focus();
+    if (phase === 'ready' && restorePlayFocus.current) {
+      restorePlayFocus.current = false;
+      transport.current?.focus();
+    }
   }, [phase]);
 
   useEffect(() => {
@@ -250,9 +263,21 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, request, me
 
   function seek(time: number) {
     const player = video.current;
-    if (!player || !objectUrl.current || !duration) return;
-    player.currentTime = Math.min(duration, Math.max(0, time));
+    if (!player || !objectUrl.current || !seekRange) return;
+    player.currentTime = Math.min(seekRange.end, Math.max(seekRange.start, time));
     setPosition(player.currentTime);
+  }
+
+  function updateMediaRange(player: HTMLVideoElement) {
+    const measured = player.duration;
+    const total = Number.isFinite(measured) ? Math.min(30, measured) : (current.current?.durationMs ?? 0) / 1000;
+    setDuration(total);
+    const ranges = player.seekable;
+    if (total > 0 && ranges.length) {
+      const start = ranges.start(0);
+      const end = Math.min(total, ranges.end(ranges.length - 1));
+      if (start < end) setSeekRange({ start, end });
+    }
   }
 
   const from = origin?.clipId === clipId ? origin : null;
@@ -267,6 +292,7 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, request, me
   </section>;
 
   const playable = clip?.state === 'available' && phase !== 'terminal';
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const status = phase === 'retry' ? 'Playback could not load. Try again when connected.'
     : phase === 'terminal' || clip?.state === 'unavailable' ? 'Playback unavailable.'
       : clip?.state === 'pending' ? 'Clip pending.'
@@ -277,18 +303,21 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, request, me
       <h2>{clip.behaviors.map((behavior) => clipBehaviors[behavior]).join(' and ') || 'Recorded clip'}</h2>
       {clip.incidentStartedAt ? <p>Incident at {clipDate(clip.incidentStartedAt)}</p>
         : clip.incidentEndedAt ? <p>Incident ended at {clipDate(clip.incidentEndedAt)}</p> : <p>Incident time unavailable</p>}
-      <p>Captured {clipDate(clip.capturedAt)} · {secondsLabel(clip.durationMs / 1000)} · {clip.state === 'pending' ? 'Queue expires' : 'Expires'} {clipDate(clip.expiresAt)}</p>
+      <p>Captured {clipDate(clip.capturedAt)} · {secondsLabel(clip.durationMs / 1000)} · {clip.state === 'pending' ? 'Queue expires' : 'Expires'} {clipDate(clip.expiresAt)} · {zone}</p>
       {clip.truncated && <p>Available first segment</p>}
+      <p>Source session {clipDate(clip.sessionStartedAt)} · <Link href={sessionHref('detail', clip.sessionId)}
+        prefetch={false}>View source session</Link></p>
       <Link href={incidentHref(clip.sessionId, clip.incidentId)} prefetch={false}>View incident evidence</Link>
     </div>}
     <p className="clip-playback-status" role="status">{status}</p>
     {(playable || (phase === 'fetching' && !clip)) && <video ref={video} playsInline preload="none" muted
-      aria-label="Silent incident recording"
-      onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
-      onLoadedMetadata={(event) => {
-        const measured = event.currentTarget.duration;
-        setDuration(Number.isFinite(measured) ? Math.min(30, measured) : (current.current?.durationMs ?? 0) / 1000);
+      aria-label="Incident recording, video only"
+      onTimeUpdate={(event) => {
+        if (!scrubbing.current) setPosition(event.currentTarget.currentTime);
       }}
+      onLoadedMetadata={(event) => updateMediaRange(event.currentTarget)}
+      onLoadedData={(event) => updateMediaRange(event.currentTarget)}
+      onProgress={(event) => updateMediaRange(event.currentTarget)}
       onWaiting={() => { if (objectUrl.current) setBuffering(true); }}
       onPlaying={() => { setBuffering(false); setPlaying(true); }}
       onPause={() => { setPlaying(false); setBuffering(false); }}
@@ -296,20 +325,44 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, request, me
       onSeeked={() => setBuffering(false)}
       onError={() => { if (objectUrl.current) stopPlayback('terminal'); }} />}
     {playable && phase !== 'retry' && <div className="clip-controls" aria-label="Playback controls" role="group">
-      <button type="button" aria-disabled={phase === 'fetching'} onClick={() => {
+      <button type="button" ref={transport} aria-disabled={phase === 'fetching'} onClick={() => {
         if (playing) video.current?.pause();
         else void play(false);
       }}>{playing ? 'Pause' : 'Play'}</button>
-      <button type="button" aria-disabled={!duration} onClick={() => {
-        if (duration) { seek(0); void play(false); }
+      <button type="button" aria-disabled={!seekRange} onClick={() => {
+        if (seekRange) { seek(seekRange.start); void play(false); }
       }}>Replay</button>
-      <button type="button" disabled={!duration} onClick={() => seek(position - 5)}>Back 5 seconds</button>
-      <button type="button" disabled={!duration} onClick={() => seek(position + 5)}>Forward 5 seconds</button>
-      <label>Playback position <input type="range" min={0} max={duration || 1} step="any" value={position}
-        disabled={!duration} aria-valuetext={secondsLabel(position) + ' of ' + secondsLabel(duration)}
-        onChange={(event) => seek(event.currentTarget.valueAsNumber)} /></label>
+      <button type="button" disabled={!seekRange} onClick={() => seek(position - 5)}>Back 5 seconds</button>
+      <button type="button" disabled={!seekRange} onClick={() => seek(position + 5)}>Forward 5 seconds</button>
+      <label>Playback position <input type="range" min={seekRange?.start ?? 0} max={seekRange?.end ?? 1} step="any"
+        value={position} disabled={!seekRange} aria-valuetext={secondsLabel(position) + ' of ' + secondsLabel(duration)}
+        onPointerDown={() => { scrubbing.current = true; }}
+        onPointerUp={(event) => {
+          scrubbing.current = false;
+          seek(event.currentTarget.valueAsNumber);
+        }}
+        onPointerCancel={() => {
+          scrubbing.current = false;
+          setPosition(video.current?.currentTime ?? 0);
+        }}
+        onKeyDown={(event) => {
+          const move = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 };
+          if (Object.hasOwn(move, event.key)) {
+            event.preventDefault();
+            seek(position + move[event.key as keyof typeof move]);
+          }
+        }}
+        onChange={(event) => {
+          const value = event.currentTarget.valueAsNumber;
+          if (scrubbing.current) setPosition(value);
+          else seek(value);
+        }} /></label>
       <span>{secondsLabel(position)} / {secondsLabel(duration || (clip?.durationMs ?? 0) / 1000)}</span>
     </div>}
+    {phase === 'fetching' && <button type="button" onClick={() => {
+      restorePlayFocus.current = Boolean(current.current);
+      stopPlayback(current.current ? 'ready' : 'retry');
+    }}>Cancel</button>}
     {phase === 'retry' && <button type="button" disabled={!online || Boolean(retryAt)} onClick={() => void play(true)}>
       Retry playback
     </button>}

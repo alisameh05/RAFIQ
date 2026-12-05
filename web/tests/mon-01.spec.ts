@@ -254,6 +254,9 @@ async function routeApi(page: Page, options: {
       incidents.push({ sessionId, incidentId, behaviors });
       return route.fulfill({ json: { sessionId, incidentId, state: 'registered' } });
     }
+    if (request.method() === 'GET' && suffix.endsWith('/clip')) {
+      return route.fulfill({ status: 404, json: { code: 'resource_unavailable' } });
+    }
     const match = /^\/([0-9a-f-]+)(\/(?:finalization|sync|analytics))?$/i.exec(suffix);
     if (!match) throw new Error('Unexpected session API request: ' + suffix);
     const sessionId = match[1];
@@ -1640,6 +1643,21 @@ test.describe('clip library in a local time zone', () => {
     test.setTimeout(60_000);
     const driverAToken = await signInFixture(page, 'dat02-driver-a');
     const driverB = fixtureIdentity('dat02-driver-b');
+    async function switchIdentity(token: string) {
+      const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+      await page.context().addCookies([
+        { url: origin!, name: '__session', value: token },
+        { url: origin!, name: '__client_uat', value: String(claims.iat) },
+      ]);
+      await page.evaluate((driver) => window.dispatchEvent(new CustomEvent('rafiq-fixture-switch', { detail: driver })),
+        { userId: claims.sub, sessionId: claims.sid, token });
+    }
+    await page.addInitScript(() => {
+      const revoke = URL.revokeObjectURL.bind(URL);
+      const revoked: string[] = [];
+      Object.assign(window, { revokedClipUrls: revoked });
+      URL.revokeObjectURL = (value) => { revoked.push(value); revoke(value); };
+    });
     const durable = durableReviewApi
       ? await (await request.get(durableReviewApi + '/fixture')).json()
       : undefined;
@@ -1769,11 +1787,12 @@ test.describe('clip library in a local time zone', () => {
     if (!durable) {
       mockResponse = 'first-use';
       await page.goto(origin + '/account/clips');
-      await expect(page.getByText('No clips yet.', { exact: false })).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Clip results' }).getByText('No clips yet.', { exact: false })).toBeVisible();
+      await expect(page.getByRole('status')).toHaveText('No clips yet.');
       mockResponse = 'empty';
       await page.getByLabel('Behavior').selectOption('phoneUse');
       await page.getByRole('button', { name: 'Apply' }).click();
-      await expect(page.getByText('No clips match these filters.')).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Clip results' }).getByText('No clips match these filters.')).toBeVisible();
       mockResponse = 'rows';
       await page.getByRole('button', { name: 'Clear filters' }).click();
       await expect(page.getByText('Queue expires', { exact: false })).toBeVisible();
@@ -1797,6 +1816,15 @@ test.describe('clip library in a local time zone', () => {
       await expect(page.getByText('Newest captures first · America/New_York')).toBeVisible();
     } else {
       await page.goto(origin + '/account/clips');
+      await page.getByRole('button', { name: 'More sessions' }).click();
+      await page.getByRole('combobox', { name: 'Session', exact: true }).selectOption(session.sessionId);
+      await page.getByLabel('Behavior').selectOption('phoneUse');
+      const day = new Intl.DateTimeFormat('sv-SE', {
+        year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'America/New_York',
+      }).format(new Date(durable.capturedAt));
+      await page.getByLabel('From', { exact: true }).fill(day);
+      await page.getByLabel('Through', { exact: true }).fill(day);
+      await page.getByRole('button', { name: 'Apply' }).click();
     }
     const open = page.getByRole('link', { name: 'Open clip' }).first();
     await expect(open).toBeVisible();
@@ -1818,6 +1846,9 @@ test.describe('clip library in a local time zone', () => {
     await page.getByRole('button', { name: 'Pause', exact: true }).click();
     await page.getByRole('button', { name: 'Back 5 seconds' }).click();
     expect(await player.evaluate((video: HTMLVideoElement) => video.currentTime)).toBe(0);
+    await page.getByRole('slider', { name: 'Playback position' }).focus();
+    await page.keyboard.press('ArrowRight');
+    expect(await player.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeCloseTo(1, 1);
     await page.getByRole('button', { name: 'Forward 5 seconds' }).click();
     await page.getByRole('button', { name: 'Forward 5 seconds' }).click();
     await page.getByRole('button', { name: 'Forward 5 seconds' }).click();
@@ -1834,17 +1865,35 @@ test.describe('clip library in a local time zone', () => {
     await page.setViewportSize({ width: 1280, height: 768 });
     await page.getByRole('link', { name: 'Back to Clips' }).click();
     await expect(open).toBeFocused();
-    if (!durable) await expect(page.getByText('Applied filters · Phone use', { exact: false })).toBeVisible();
+    await expect(page.getByText('Applied filters · Phone use', { exact: false })).toBeVisible();
 
     await page.getByRole('link', { name: 'View incident' }).first().click();
     const incidentClip = page.getByRole('link', { name: 'Open clip' });
     await expect(incidentClip).toHaveAttribute('href', '/account/replay?clip=' + clipId);
+    await page.getByRole('button', { name: 'Zoom in' }).click();
+    const visibleRange = page.locator('p').filter({ hasText: /Visible range.*—/ });
+    const savedRange = await visibleRange.innerText();
     await incidentClip.click();
     await page.getByRole('button', { name: 'Play', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
     await page.getByRole('link', { name: 'Back to incident' }).click();
     await expect(incidentClip).toBeFocused();
+    await expect(visibleRange).toHaveText(savedRange);
     await incidentClip.click();
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+    const objectUrl = await player.getAttribute('src');
+    await switchIdentity(driverB.token);
+    await expect(page.getByRole('heading', { name: 'This item is unavailable.' })).toBeVisible();
+    await expect(player).toHaveCount(0);
+    expect(await page.evaluate(() => (window as Window & { revokedClipUrls?: string[] }).revokedClipUrls)).toContain(objectUrl);
+    await page.goBack();
+    await expect(page.getByText('This item is unavailable.', { exact: true })).toBeVisible();
+    await page.goto(origin + '/account/clips');
+    await expect(page.getByRole('region', { name: 'Clip results' }).getByText('No clips yet.', { exact: false })).toBeVisible();
+    await expect(page.locator('[data-clip-row]')).toHaveCount(0);
+    await switchIdentity(driverAToken);
+    await page.goto(origin + '/account/replay?clip=' + clipId);
     await page.getByRole('button', { name: 'Play', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
     if (durableReviewApi) {
@@ -1857,17 +1906,6 @@ test.describe('clip library in a local time zone', () => {
     await expect(page.locator('video')).toHaveCount(0);
     await expect(page.getByText('Drowsiness and Phone use', { exact: true })).toHaveCount(0);
 
-    denyClip = false;
-    await page.context().addCookies([
-      { url: origin!, name: '__session', value: driverB.token },
-      { url: origin!, name: '__client_uat', value: String(driverB.now) },
-    ]);
-    await page.evaluate((driver) => window.dispatchEvent(new CustomEvent('rafiq-fixture-switch', { detail: driver })), driverB);
-    await page.goto(origin + '/account/replay?clip=' + clipId);
-    await expect(page.getByRole('heading', { name: 'This item is unavailable.' })).toBeVisible();
-    await page.getByRole('link', { name: 'Back to Clips' }).click();
-    await expect(page.getByText('No clips yet.', { exact: false })).toBeVisible();
-    await expect(page.locator('[data-clip-row]')).toHaveCount(0);
   });
 });
 
