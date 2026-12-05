@@ -203,6 +203,13 @@ jobs:
           cd web
           RAFIQ_DAT04_BROWSER_API=http://127.0.0.1:3188 RAFIQ_LANDING_LOCAL=1 \
             npm run test:e2e -- mon-01.spec.ts --grep 'driver B signs in before Back|DAT-02 filters|DAT-03 deletes|EME-01'
+      - name: Upload synthetic emergency settings evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: synthetic-eme-01-browser
+          path: web/test-results/**/eme-01-settings.png
+          if-no-files-found: error
+          retention-days: 14
       - name: Recreate containers and verify persisted result
         run: |
           docker compose down

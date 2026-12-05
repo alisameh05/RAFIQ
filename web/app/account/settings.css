@@ -113,8 +113,6 @@
 }
 .emergency-preview blockquote p { margin: 0; }
 .emergency-preview blockquote p + p { margin-block-start: 0.75rem; }
-.emergency-map-example { text-decoration: underline; }
-
 @keyframes emergency-editor-in {
   from { opacity: 0; }
   to { opacity: 1; }

@@ -22,7 +22,13 @@ type Snapshot = { contacts: Contact[]; availableChannels: Eligibility[]; message
 type Draft = Record<keyof ContactFields, string> & { id: string; existing: boolean };
 type Fields = Partial<Record<keyof ContactFields | 'destinations', string>>;
 type Operation = 'contact' | 'order' | 'remove' | 'location';
-type Focus = { control: 'add' | 'contacts' | 'name' } | { control: 'edit' | 'remove' | 'move'; id: string };
+type Focus = { control: 'add' | 'contacts' | 'name' } | { control: 'edit' | 'remove' | 'move'; id: string; fromTop?: number };
+type UncertainWrite = {
+  confirm: (value: Snapshot) => boolean;
+  succeed: (value: Snapshot) => void;
+  fail: (error: unknown, refreshed: boolean) => void;
+  error: unknown;
+};
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid emergency settings response');
@@ -96,6 +102,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
   const [announcement, setAnnouncement] = useState('');
   const [locationStatus, setLocationStatus] = useState('');
   const operation = useRef<AbortController>(null);
+  const uncertainWrites = useRef(new Map<Operation, UncertainWrite>());
   const region = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const cancelRemoval = useRef<HTMLButtonElement>(null);
@@ -105,9 +112,15 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
   const read = useEffectEvent(async (signal: AbortSignal) => {
     try {
       const next = settings(await request(base + '/settings', signal));
-      if (!signal.aborted) {
+      if (!signal.aborted && !operation.current) {
         setSnapshot(next);
         setLoadFailed(false);
+        const pendingWrites = [...uncertainWrites.current.values()];
+        uncertainWrites.current.clear();
+        for (const pending of pendingWrites) {
+          if (pending.confirm(next)) pending.succeed(next);
+          else pending.fail(pending.error, true);
+        }
       }
     } catch {
       if (!signal.aborted) setLoadFailed(true);
@@ -133,6 +146,14 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
       `[data-contact-focus="${focus.control}${id ? '-' + id : ''}"]`,
     );
     (target ?? region.current?.querySelector<HTMLElement>('[data-contact-focus="contacts"]'))?.focus();
+    if ('fromTop' in focus && focus.fromTop !== undefined && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const row = target?.closest('li');
+      if (row) {
+        const distance = focus.fromTop - row.getBoundingClientRect().top;
+        if (distance) row.animate([{ transform: `translateY(${distance}px)` }, { transform: 'none' }],
+          { duration: 140, easing: 'ease-out' });
+      }
+    }
   });
   useLayoutEffect(() => {
     if (active && removal && !dialog.current?.open) {
@@ -159,6 +180,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
     const controller = new AbortController();
     const { signal } = controller;
     operation.current = controller;
+    uncertainWrites.current.delete(kind);
     setBusy(kind);
     setAnnouncement('');
     try {
@@ -179,6 +201,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
           return;
         } catch {
           if (signal.aborted) return;
+          uncertainWrites.current.set(kind, { confirm: isSaved, succeed: succeeded, fail: failed, error });
         }
       }
       failed(error, false);
@@ -202,6 +225,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
   }
 
   function closeEditor(edit: Draft, committed = false) {
+    uncertainWrites.current.delete('contact');
     nextFocus.current = edit.existing || committed ? { control: 'edit', id: edit.id } : { control: 'add' };
     setDraft(undefined);
   }
@@ -252,10 +276,12 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
     const desired = [contacts[1].contactId, contacts[0].contactId];
     const moved = contacts.find((entry) => entry.contactId === id);
     if (!moved) return;
+    const row = region.current?.querySelector(`[data-contact-focus="move-${CSS.escape(id)}"]`)?.closest('li');
+    const fromTop = row?.getBoundingClientRect().top;
     void mutate('order', async (signal) => settings(await request(base + '/contact-order', signal, 'PUT', { contactIds: desired })),
       (next) => next.contacts.length === 2 && next.contacts.every((entry, index) => entry.contactId === desired[index]),
       () => {
-        nextFocus.current = { control: 'move', id };
+        nextFocus.current = { control: 'move', id, fromTop };
         setAnnouncement(moved.name + ' is now ' + positions[desired.indexOf(id)].toLowerCase() + '.');
       }, (error, refreshed) => {
         nextFocus.current = { control: 'move', id };
@@ -276,6 +302,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
       const survivor = next.contacts[0];
       removalReturn.current = null;
       nextFocus.current = survivor ? { control: 'edit', id: survivor.contactId } : { control: 'add' };
+      if (draft) setDraftError('');
       setRemoval(undefined);
       dialog.current?.close();
       setAnnouncement(name + ' removed.');
@@ -346,6 +373,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
           {contacts.map((entry, index) => {
             const move = index === 0 ? 'Move down' : 'Move up';
             const blocked = Boolean(busy || draft || removal);
+            const removeBlocked = Boolean(busy || removal || draft?.id === entry.contactId);
             return <li key={entry.contactId}>
               <h3><span aria-hidden="true">{index + 1}. </span><span className="sr-only">{positions[index]} · </span>{entry.name}</h3>
               <ul className="emergency-destinations">
@@ -362,8 +390,8 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
                   data-contact-focus={'move-' + entry.contactId} aria-disabled={blocked}
                   onClick={() => !blocked && moveContact(entry.contactId)}>{move}</button>}
                 <button className={action} type="button" aria-label={'Remove ' + entry.name}
-                  data-contact-focus={'remove-' + entry.contactId} aria-disabled={blocked} onClick={() => {
-                    if (blocked) return;
+                  data-contact-focus={'remove-' + entry.contactId} aria-disabled={removeBlocked} onClick={() => {
+                    if (removeBlocked) return;
                     removalReturn.current = entry.contactId;
                     setRemoveError('');
                     setRemoval(entry);
@@ -406,7 +434,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
         <h3>Example without location</h3>
         <blockquote><p>{preview}</p><p>Location unavailable.</p></blockquote>
         <h3>Example with location</h3>
-        <blockquote><p>{preview}</p><p className="emergency-map-example">Open location in maps</p></blockquote>
+        <blockquote><p>{preview}</p><p>Example map location · 51.50°, −0.12°</p></blockquote>
       </section>
     </div>
     <dialog ref={dialog} className="profile-dialog" role="alertdialog" aria-labelledby="emergency-remove-title"
@@ -415,6 +443,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
       onClose={() => {
         const opener = removalReturn.current;
         removalReturn.current = null;
+        uncertainWrites.current.delete('remove');
         if (opener) nextFocus.current = { control: 'remove', id: opener };
         setRemoval(undefined);
       }}>

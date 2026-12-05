@@ -43,8 +43,20 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
   const driverA = { 'x-rafiq-fixture-driver': 'emergency-a' };
   const driverB = { 'x-rafiq-fixture-driver': 'emergency-b' };
   const driverAToken = await signInFixture(page, 'eme01-driver-a');
+  await page.addInitScript(() => {
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { get: () => hidden });
+    window.addEventListener('rafiq-fixture-visibility', (event) => {
+      hidden = (event as CustomEvent<boolean>).detail;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+  });
+  const setHidden = (value: boolean) => page.evaluate((detail) =>
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-visibility', { detail })), value);
   let loadFailure = true;
   let contactSaves = 0;
+  let contactCommitted = false;
+  const contactResponse = Promise.withResolvers<void>();
   let droppedConsent = false;
   let droppedRemoval = false;
   const proxy = async (route: Route, owner: Record<string, string>, token: string) => {
@@ -66,7 +78,11 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
     }
     const response = await route.fetch({ url: durableReviewApi + target.pathname + target.search,
       headers: { ...owner, 'content-type': 'application/json' } });
-    if (isFirstContactSave && contactSaves === 2 && response.status() === 201) return route.abort('failed');
+    if (isFirstContactSave && contactSaves === 2 && response.status() === 201) {
+      contactCommitted = true;
+      await contactResponse.promise;
+      return route.abort('failed').catch(() => {});
+    }
     if (isA && !droppedConsent && target.pathname === emergency + '/location-consent' && response.ok()) {
       droppedConsent = true;
       return route.abort('failed');
@@ -100,7 +116,16 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
   await expect(name).toHaveValue('Casey Example');
   await expect(whatsapp).toHaveValue('+12025550101');
   await submit.press('Enter');
+  try {
+    await expect.poll(() => contactCommitted).toBe(true);
+    await setHidden(true);
+    await expect(name).toHaveCount(0);
+  } finally {
+    contactResponse.resolve();
+    await setHidden(false);
+  }
   await expect(page.getByRole('button', { name: 'Edit Casey Example' })).toBeFocused();
+  await expect(name).toHaveCount(0);
   await expect(order.getByText('Channel not qualified')).toHaveCount(2);
   await expect.poll(() => contactSaves).toBe(2);
 
@@ -114,6 +139,13 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
   await expect(rows).toHaveText([/First contact.*Casey Example/, /Second contact.*Morgan Example/]);
   await page.getByRole('button', { name: 'Move down Casey Example' }).press('Enter');
   await expect(rows).toHaveText([/First contact.*Morgan Example/, /Second contact.*Casey Example/]);
+  await expect(order).toMatchAriaSnapshot(`
+    - list "Contact order":
+      - listitem:
+        - heading "First contact · Morgan Example" [level=3]
+      - listitem:
+        - heading "Second contact · Casey Example" [level=3]
+  `);
   await expect(page.getByRole('button', { name: 'Move up Casey Example' })).toBeFocused();
   await expect(page.getByRole('status').filter({ hasText: 'Casey Example is now second contact.' })).toHaveCount(1);
 
@@ -127,7 +159,7 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
   const before = await request.get(durableReviewApi + emergency + '/settings', { headers: driverA });
   const [morgan, casey] = (await before.json()).contacts;
   const bWrite = await request.put(durableReviewApi + emergency + '/contacts/' + casey.contactId, {
-    headers: driverB, data: { name: 'Unauthorized replacement', email: 'other@example.net' },
+    headers: driverB, data: { name: 'Unauthorized replacement', email: 'other@example.net', whatsappNumber: null },
   });
   expect(bWrite.status()).toBe(404);
   expect((await request.delete(durableReviewApi + emergency + '/contacts/' + casey.contactId, { headers: driverB })).status()).toBe(404);
@@ -139,7 +171,7 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
   const preview = page.getByRole('region', { name: 'Alert message preview' });
   await expect(preview.getByText('RAFIQ observed sustained signs of drowsiness for Jordan Lee at 10:30 AM. Please call Jordan Lee to check on them.')).toHaveCount(2);
   await expect(preview.getByText('Location unavailable.')).toBeVisible();
-  await expect(preview.getByText('Open location in maps')).toBeVisible();
+  await expect(preview.getByText('Example map location · 51.50°, −0.12°')).toBeVisible();
   await expect(page.getByText(/24 hours after capture.*Recipients control copies/)).toBeVisible();
 
   for (const width of [390, 320]) {
@@ -151,6 +183,7 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.evaluate(() => { document.body.style.zoom = ''; });
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({ path: test.info().outputPath('eme-01-settings.png'), animations: 'disabled' });
 
   const otherContext = await browser.newContext();
   try {
@@ -196,6 +229,39 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
   await page.getByRole('link', { name: 'Return to stationary readiness' }).click();
   await expect(page.getByRole('heading', { name: 'Stationary readiness' })).toBeVisible();
   await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+test('EME-01 exposes saved destinations and all eligibility reasons to assistive technology', async ({ page }) => {
+  await signInFixture(page, 'eme01-eligibility');
+  await page.route(accountApi, (route) => route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+    : route.fulfill({ headers: corsHeaders, json: { accountId: syntheticAccount, verified: true, status: 'active' } }));
+  const availableChannels = [
+    { channel: 'email', status: 'notQualified' }, { channel: 'whatsapp', status: 'eligible' },
+  ];
+  const first = { contactId: randomUUID(), name: 'First Example', destinationVersion: randomUUID(),
+    email: 'first@example.net', whatsappNumber: '+12025550101' };
+  const second = { contactId: randomUUID(), name: 'Second Example', destinationVersion: randomUUID(),
+    email: 'second@example.net', whatsappNumber: '+12025550102' };
+  let eligible = false;
+  await page.route(api + '/emergency/settings', (route) => route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+    : route.fulfill({ headers: corsHeaders, json: {
+      messageTemplate: 'RAFIQ observed sustained signs of drowsiness for [driver name] at [time]. Please call [driver name] to check on them.',
+      availableChannels, sharePreciseLocation: false,
+      contacts: [
+        { ...first, channels: [availableChannels[0], { channel: 'whatsapp', status: eligible ? 'eligible' : 'optInRequired' }] },
+        { ...second, channels: [{ channel: 'email', status: 'unavailable' }, { channel: 'whatsapp', status: 'optedOut' }] },
+      ],
+    } }));
+  await page.goto(origin + '/account/emergency-contacts');
+  const order = page.getByRole('list', { name: 'Contact order' });
+  await expect(order).toBeVisible();
+  const tree = await order.ariaSnapshot();
+  for (const status of ['Channel not qualified', 'Recipient opt-in required', 'Unavailable', 'Opted out']) {
+    expect(tree).toContain('Saved ' + status);
+  }
+  eligible = true;
+  await page.reload();
+  await expect.poll(async () => order.ariaSnapshot()).toContain('Saved Eligible');
 });
 
 function fixtureIdentity(driver: string) {

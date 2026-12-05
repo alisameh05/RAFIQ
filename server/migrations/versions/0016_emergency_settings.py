@@ -82,13 +82,4 @@ def upgrade():
 
 
 def downgrade():
-    op.execute("""
-        DROP TABLE rafiq_fixture.emergency_whatsapp_permissions,
-            rafiq_fixture.emergency_channel_qualification, rafiq_fixture.emergency_contacts;
-        DROP FUNCTION rafiq_fixture.capture_emergency_destination();
-        DELETE FROM rafiq_fixture.lifecycle_events WHERE kind = 'emergency_destination';
-        ALTER TABLE rafiq_fixture.lifecycle_events DROP CONSTRAINT lifecycle_events_kind_check;
-        ALTER TABLE rafiq_fixture.lifecycle_events ADD CHECK (kind IN
-            ('account', 'session', 'session_expiry', 'clip', 'identity', 'withdrawal', 'link'));
-        ALTER TABLE rafiq_fixture.driver_accounts DROP COLUMN share_precise_location;
-    """)
+    raise RuntimeError("Preserve emergency contact revocations and repair forward")

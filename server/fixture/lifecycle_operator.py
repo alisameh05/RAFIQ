@@ -6,12 +6,14 @@ singleton must remain current when replacing application data with a snapshot.
 
 import argparse
 from datetime import datetime, timezone
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from fixture.data_lifecycle import RECOVERY_LOCK, SESSION_RETENTION
 from fixture.database import DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_SCHEMA_REVISION, engine_for, schema_revision
+from fixture.emergency_contacts import invalidate_destination
 
 
 def lock_operator(connection):
@@ -73,24 +75,11 @@ def replay_event(connection, event):
         """), params)
     elif kind == "emergency_destination":
         versions = {**params, **event["state"]}
-        position = connection.execute(text("""
-            SELECT position FROM rafiq_fixture.emergency_contacts
-            WHERE id = CAST(:reference AS uuid) AND driver_id = :owner_id
-                AND destination_version = CAST(:previousVersion AS uuid)
-        """), versions).scalar_one_or_none()
-        connection.execute(text("""
-            UPDATE rafiq_fixture.emergency_contacts
-            SET position = NULL, name = NULL, email = NULL, whatsapp_number = NULL,
-                destination_version = CAST(:invalidatingVersion AS uuid)
-            WHERE id = CAST(:reference AS uuid) AND driver_id = :owner_id
-                AND destination_version = CAST(:previousVersion AS uuid)
-        """), versions)
-        if position is not None:
-            connection.execute(text("""
-                UPDATE rafiq_fixture.emergency_contacts SET position = position - 1
-                WHERE driver_id = :owner_id AND position > :position
-            """), {**versions, "position": position})
-        if event["state"]["removed"]:
+        invalidated = invalidate_destination(
+            connection, event["owner_id"], UUID(event["reference"]), UUID(versions["invalidatingVersion"]),
+            previous_version=UUID(versions["previousVersion"]),
+        )
+        if versions["removed"] and not invalidated:
             connection.execute(text("""
                 INSERT INTO rafiq_fixture.emergency_contacts (id, driver_id, destination_version)
                 SELECT CAST(:reference AS uuid), id, CAST(:invalidatingVersion AS uuid)

@@ -20,8 +20,8 @@ EMAIL = re.compile(rf"{EMAIL_ATOM}(?:\.{EMAIL_ATOM})*@{DOMAIN_LABEL}(?:\.{DOMAIN
 class ContactInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=100)
-    email: str | None = Field(default=None, max_length=254)
-    whatsappNumber: str | None = Field(default=None, pattern=r"^\+[1-9][0-9]{1,14}$")
+    email: str | None = Field(max_length=254)
+    whatsappNumber: str | None = Field(pattern=r"^\+[1-9][0-9]{1,14}$")
 
     @field_validator("name")
     @classmethod
@@ -168,24 +168,32 @@ def save_contact(connection: Connection, owner: UUID, contact_id: UUID, draft: C
     return contact_response(saved, qualification(connection)), current is None
 
 
-def remove_contact(connection: Connection, owner: UUID, contact_id: UUID) -> None:
-    # Retain only the identifier so a delayed replay cannot register a removed contact again.
-    position = connection.execute(text("""
-        SELECT position FROM rafiq_fixture.emergency_contacts
-        WHERE driver_id = :owner AND id = :id AND position IS NOT NULL
-    """), {"owner": owner, "id": contact_id}).scalar_one_or_none()
-    if position is None:
-        raise ContactUnavailable
-    connection.execute(text("""
-        UPDATE rafiq_fixture.emergency_contacts
+def invalidate_destination(connection: Connection, owner: UUID, contact_id: UUID, version: UUID,
+                           *, previous_version: UUID | None = None) -> bool:
+    # Retain the identifier and invalidation version so delayed writes cannot register it again.
+    removed = connection.execute(text("""
+        UPDATE rafiq_fixture.emergency_contacts AS contact
         SET position = NULL, name = NULL, email = NULL, whatsapp_number = NULL,
             destination_version = :version
-        WHERE driver_id = :owner AND id = :id
-    """), {"owner": owner, "id": contact_id, "version": uuid4()})
-    connection.execute(text("""
-        UPDATE rafiq_fixture.emergency_contacts SET position = position - 1
-        WHERE driver_id = :owner AND position > :position
-    """), {"owner": owner, "position": position})
+        FROM rafiq_fixture.emergency_contacts AS previous
+        WHERE contact.id = :id AND contact.driver_id = :owner AND previous.id = contact.id
+            AND ((CAST(:previous_version AS uuid) IS NULL AND previous.position IS NOT NULL)
+                OR previous.destination_version = CAST(:previous_version AS uuid))
+        RETURNING previous.position
+    """), {"owner": owner, "id": contact_id, "version": version, "previous_version": previous_version}).one_or_none()
+    if removed is None:
+        return False
+    if removed.position is not None:
+        connection.execute(text("""
+            UPDATE rafiq_fixture.emergency_contacts SET position = position - 1
+            WHERE driver_id = :owner AND position > :position
+        """), {"owner": owner, "position": removed.position})
+    return True
+
+
+def remove_contact(connection: Connection, owner: UUID, contact_id: UUID) -> None:
+    if not invalidate_destination(connection, owner, contact_id, uuid4()):
+        raise ContactUnavailable
 
 
 def reorder_contacts(connection: Connection, owner: UUID, order: OrderContacts) -> EmergencySettings:
