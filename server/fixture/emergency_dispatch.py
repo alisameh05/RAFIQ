@@ -1,5 +1,7 @@
-"""Request-scoped authority for one synthetic contact attempt per countdown."""
+"""Request-scoped authority and ordered synthetic contact attempts."""
 
+import json
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from secrets import token_urlsafe
@@ -24,7 +26,20 @@ class SyntheticRecipient(Protocol):
     def allows_driver(self, owner: UUID) -> bool: ...
     def now(self) -> datetime: ...
     def accepts(self, channel: Channel, destination: str) -> bool: ...
-    def send(self, *, channel: Channel, destination: str, message: str) -> None: ...
+    def send(self, *, attempt_id: UUID, session_id: UUID, channel: Channel, destination: str, message: str) -> None: ...
+
+
+@dataclass(frozen=True)
+class EligibleChannel:
+    contact_id: UUID
+    version: UUID
+    channel: Channel
+    order: int
+    destination: str
+
+    def reference(self) -> dict:
+        return {"contactId": str(self.contact_id), "destinationVersion": str(self.version),
+                "channel": self.channel, "contactOrder": self.order}
 
 
 class TabProof(BaseModel):
@@ -110,42 +125,69 @@ def attempt_status(attempt, deadline: datetime, now: datetime) -> dict:
     updated = attempt["accepted_at"] or attempt["claimed_at"]
     if now >= deadline:
         state, updated = "unconfirmed", deadline
+    if attempt["terminal_state"] is not None:
+        state, updated = attempt["terminal_state"], attempt["terminal_at"]
     return {
         "attemptId": attempt["id"], "channel": attempt["channel"], "state": state,
         "contactOrder": attempt["contact_order"], "updatedAt": updated,
     }
 
 
-def sequence_status(connection, params, now: datetime) -> dict:
-    sequence = sequence_row(connection, params)
-    deadline = sequence["started_at"] + SEQUENCE_LIFETIME
-    rows = connection.execute(text("""
+def sequence_attempts(connection, params):
+    return connection.execute(text("""
         SELECT * FROM rafiq_fixture.emergency_attempts
         WHERE session_id = :session AND sequence_id = :sequence ORDER BY contact_order, channel
-    """), params).mappings()
+    """), params).mappings().all()
+
+
+def sequence_status(connection, owner: UUID, params, recipient: SyntheticRecipient) -> dict:
+    now = recipient.now()
+    sequence = sequence_row(connection, params)
+    deadline = sequence["started_at"] + SEQUENCE_LIFETIME
+    rows = sequence_attempts(connection, params)
     state = "active"
+    next_target = None
     if now >= deadline:
         state = "closed"
     elif sequence["invalidated_at"] is not None:
         state = "canceled"
+    elif sequence["closed_at"] is not None:
+        state = "closed"
+    elif now >= sequence["started_at"] + CANCELLATION_WINDOW:
+        live = eligible_channels(connection, owner, recipient)
+        plan = sequence["targets"] if sequence["targets"] is not None else [entry.reference() for entry in live]
+        outstanding, waiting = current_contact(plan, rows)
+        live_targets = [entry.reference() for entry in live]
+        next_target = next((item for item in outstanding if item in live_targets), None)
+        if not waiting and next_target is None:
+            state = "closed"
     return {
         "sequenceId": sequence["id"], "countdownStartedAt": sequence["started_at"],
-        "deadline": deadline, "state": state,
+        "deadline": deadline, "checkedAt": now, "state": state, "nextTarget": next_target,
         "attempts": [attempt_status(attempt, deadline, now) for attempt in rows],
     }
 
 
 def list_attempts(connection, session_id: UUID, incident_id: UUID, now: datetime) -> list[dict]:
     rows = connection.execute(text("""
-        SELECT a.*, s.started_at
+        SELECT a.*, s.started_at, (
+            SELECT jsonb_agg(jsonb_build_object('state', e.state, 'updatedAt', e.occurred_at)
+                             ORDER BY e.occurred_at, e.state, e.event_id)
+            FROM rafiq_fixture.emergency_provider_events e WHERE e.attempt_id = a.id
+        ) AS updates
         FROM rafiq_fixture.emergency_attempts a JOIN rafiq_fixture.emergency_sequences s
             ON s.session_id = a.session_id AND s.id = a.sequence_id
-        WHERE a.session_id = :session AND s.incident_id = :incident ORDER BY a.claimed_at, a.id
+        WHERE a.session_id = :session AND s.incident_id = :incident ORDER BY s.started_at, a.contact_order, a.channel
     """), {"session": session_id, "incident": incident_id}).mappings()
-    return [attempt_status(attempt, attempt["started_at"] + SEQUENCE_LIFETIME, now) for attempt in rows]
+    return [
+        {**attempt_status(attempt, attempt["started_at"] + SEQUENCE_LIFETIME, now),
+         **({"updates": attempt["updates"]} if attempt["updates"] else {})}
+        for attempt in rows
+    ]
 
 
-def begin_sequence(connection, owner: UUID, params, incident_id: UUID, now: datetime) -> dict:
+def begin_sequence(connection, owner: UUID, params, incident_id: UUID, recipient: SyntheticRecipient) -> dict:
+    now = recipient.now()
     # The browser also registers on escalation. The sequence must not depend on
     # that earlier request arriving or on recording being enabled.
     register_incident(connection, owner, params["session"], incident_id, ["drowsiness"])
@@ -165,7 +207,7 @@ def begin_sequence(connection, owner: UUID, params, incident_id: UUID, now: date
         INSERT INTO rafiq_fixture.emergency_sequences (session_id, id, started_at, incident_id)
         VALUES (:session, :sequence, :now, :incident) ON CONFLICT DO NOTHING
     """), {**params, "now": now, "incident": incident_id})
-    return sequence_status(connection, params, now)
+    return sequence_status(connection, owner, params, recipient)
 
 
 def invalidate_sequence(connection, params, now: datetime) -> None:
@@ -181,52 +223,71 @@ def invalidate_sequence(connection, params, now: datetime) -> None:
     """), params)
 
 
-def check_target(connection, owner: UUID, params, target: Target, now: datetime, recipient: SyntheticRecipient):
-    seq = sequence_row(connection, params)
-    start = seq["started_at"]
-    if (target.countdownStartedAt != start or seq["invalidated_at"] is not None
-            or not start + CANCELLATION_WINDOW <= now < start + SEQUENCE_LIFETIME):
-        raise withheld()
+def eligible_channels(connection, owner: UUID, recipient: SyntheticRecipient) -> list[EligibleChannel]:
     # Contact and account mutations hold the caller's identity lock. Channel
     # qualification and recipient consent writers take the exclusive form of this lock.
     connection.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": CHANNEL_UPDATE_LOCK})
     statuses = qualification(connection)
+    result = []
     for raw in active_contacts(connection, owner):
         contact = contact_response(raw, statuses)
-        eligible = {channel.channel for channel in contact.channels if channel.status == "eligible"}
-        if not eligible:
-            continue
-        if (contact.contactId != target.contactId or contact.destinationVersion != target.destinationVersion
-                or target.channel not in eligible):
-            raise withheld()
-        destination = contact.email if target.channel == "email" else contact.whatsappNumber
-        if destination is None or not recipient.accepts(target.channel, destination):
-            raise withheld()
-        # The row transaction IDs change even when consent or qualification
-        # is withdrawn and then granted again before confirmation arrives.
-        stamp = connection.execute(text("""
-            SELECT concat(q.xmin::text, ':', p.xmin::text)
-            FROM rafiq_fixture.emergency_channel_qualification q
-            LEFT JOIN rafiq_fixture.emergency_whatsapp_permissions p
-                ON q.channel = 'whatsapp' AND p.driver_id = :owner AND p.whatsapp_number = :destination
-            WHERE q.channel = :channel
-        """), {"owner": owner, "channel": target.channel, "destination": destination}).scalar_one()
-        return destination, raw["position"], start, stamp
-    raise withheld()
+        for channel in contact.channels:
+            destination = contact.email if channel.channel == "email" else contact.whatsappNumber
+            if channel.status == "eligible" and destination and recipient.accepts(channel.channel, destination):
+                result.append(EligibleChannel(contact.contactId, contact.destinationVersion,
+                                              channel.channel, raw["position"], destination))
+    return result
 
 
-def require_unclaimed(connection, params):
-    if connection.execute(text("""
-        SELECT EXISTS (SELECT 1 FROM rafiq_fixture.emergency_attempts
-                       WHERE session_id = :session AND sequence_id = :sequence)
-    """), params).scalar_one():
+def current_contact(plan, rows):
+    """Return the current contact's unsent targets and whether its outcomes are unresolved."""
+    if any(row["terminal_state"] == "delivered" for row in rows):
+        return [], False
+    outcomes = {(str(row["contact_id"]), row["channel"]): row["terminal_state"] for row in rows}
+    for order in (1, 2):
+        keys = [(entry, (entry["contactId"], entry["channel"])) for entry in plan if entry["contactOrder"] == order]
+        unsent = [entry for entry, key in keys if key not in outcomes]
+        pending = any(key in outcomes and outcomes[key] is None for _, key in keys)
+        if unsent or pending:
+            return unsent, pending
+    return [], False
+
+
+def check_target(connection, owner: UUID, params, target: Target, recipient: SyntheticRecipient,
+                 claimed_attempt: UUID | None = None):
+    seq = sequence_row(connection, params)
+    start = seq["started_at"]
+    if (target.countdownStartedAt != start or seq["invalidated_at"] is not None or seq["closed_at"] is not None
+            or not start + CANCELLATION_WINDOW <= recipient.now() < start + SEQUENCE_LIFETIME):
         raise withheld()
+    live = eligible_channels(connection, owner, recipient)
+    plan = seq["targets"] if seq["targets"] is not None else [entry.reference() for entry in live]
+    rows = sequence_attempts(connection, params)
+    if claimed_attempt is not None:
+        own_claim = next((row for row in rows if row["id"] == claimed_attempt), None)
+        if own_claim is None or own_claim["accepted_at"] is not None or own_claim["terminal_state"] is not None:
+            raise withheld()
+        rows = [row for row in rows if row["id"] != claimed_attempt]
+    outstanding, _ = current_contact(plan, rows)
+    choice = next((entry for entry in live if entry.contact_id == target.contactId
+                   and entry.version == target.destinationVersion and entry.channel == target.channel
+                   and entry.reference() in outstanding), None)
+    if choice is None:
+        raise withheld()
+    # Row transaction IDs change even when eligibility is withdrawn and then granted again.
+    stamp = connection.execute(text("""
+        SELECT concat(q.xmin::text, ':', p.xmin::text)
+        FROM rafiq_fixture.emergency_channel_qualification q
+        LEFT JOIN rafiq_fixture.emergency_whatsapp_permissions p
+            ON q.channel = 'whatsapp' AND p.driver_id = :owner AND p.whatsapp_number = :destination
+        WHERE q.channel = :channel
+    """), {"owner": owner, "channel": target.channel, "destination": choice.destination}).scalar_one()
+    return choice, start, stamp, plan
 
 
 def prepare(connection, owner: UUID, params, target: Target, recipient: SyntheticRecipient) -> dict:
-    require_unclaimed(connection, params)
     now = recipient.now()
-    _, _, started, stamp = check_target(connection, owner, params, target, now, recipient)
+    _, started, stamp, _ = check_target(connection, owner, params, target, recipient)
     challenge = token_urlsafe(32)
     expires = min(recipient.now() + CHALLENGE_LIFETIME, started + SEQUENCE_LIFETIME)
     if expires <= recipient.now():
@@ -253,8 +314,7 @@ def check_observation(confirmation: Confirmation, now: datetime) -> None:
 
 def claim(connection, owner: UUID, params, confirmation: Confirmation, recipient: SyntheticRecipient):
     target = confirmation.target
-    require_unclaimed(connection, params)
-    _, order, _, stamp = check_target(connection, owner, params, target, recipient.now(), recipient)
+    choice, _, stamp, plan = check_target(connection, owner, params, target, recipient)
     now = recipient.now()
     check_observation(confirmation, now)
     expires = connection.execute(text("""
@@ -268,13 +328,17 @@ def claim(connection, owner: UUID, params, confirmation: Confirmation, recipient
            "stamp": stamp, "now": now}).scalar_one_or_none()
     if expires is None:
         raise withheld()
+    connection.execute(text("""
+        UPDATE rafiq_fixture.emergency_sequences SET targets = CAST(:plan AS jsonb)
+        WHERE session_id = :session AND id = :sequence AND targets IS NULL
+    """), {**params, "plan": json.dumps(plan)})
     attempt_id = uuid4()
     connection.execute(text("""
         INSERT INTO rafiq_fixture.emergency_attempts
             (id, session_id, sequence_id, contact_id, channel, contact_order, claimed_at)
         VALUES (:id, :session, :sequence, :contact, :channel, :position, :now)
     """), {**params, "id": attempt_id, "contact": target.contactId, "channel": target.channel,
-           "position": order, "now": now})
+           "position": choice.order, "now": now})
     return attempt_id, expires, stamp
 
 
@@ -282,7 +346,7 @@ def dispatch(connection, owner: UUID, params, confirmation: Confirmation, attemp
              expires: datetime, stamp: str, display_name: str | None,
              recipient: SyntheticRecipient, disconnected) -> dict:
     target = confirmation.target
-    destination, _, started, current_stamp = check_target(connection, owner, params, target, recipient.now(), recipient)
+    choice, started, current_stamp, _ = check_target(connection, owner, params, target, recipient, attempt_id)
     if current_stamp != stamp or disconnected():
         raise withheld()
     checked_at = recipient.now()
@@ -295,12 +359,13 @@ def dispatch(connection, owner: UUID, params, confirmation: Confirmation, attemp
     # The fixture sends to its allowlisted in-process recipient and accepts no coordinates.
     # Only the request that just committed the claim enters this block.
     try:
-        recipient.send(channel=target.channel, destination=destination, message=message + " Location unavailable.")
+        recipient.send(attempt_id=attempt_id, session_id=params["session"], channel=target.channel,
+                       destination=choice.destination, message=message + " Location unavailable.")
     except Exception:
         # The transport outcome is unknown. Leave the durable claim in place.
         raise SessionProblem(503, "emergency_outcome_unconfirmed", "Check the saved contact attempt") from None
     attempt = connection.execute(text("""
-        UPDATE rafiq_fixture.emergency_attempts SET accepted_at = :now
+        UPDATE rafiq_fixture.emergency_attempts SET accepted_at = LEAST(accepted_at, :now)
         WHERE id = :id RETURNING *
     """), {"id": attempt_id, "now": recipient.now()}).mappings().one()
     return attempt_status(attempt, started + SEQUENCE_LIFETIME, recipient.now())

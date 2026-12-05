@@ -1,15 +1,17 @@
-import { GateProblem, monitoringTabId, type GateRequest } from './session-contract';
+import { canRetryRead, GateProblem, monitoringTabId, type GateRequest } from './session-contract';
 import { cancellationMs } from './emergency-fixture';
 
 const maxSampleAgeMs = 250;
+export const initialDeliveryPollMs = 2_000;
 const channelLabels = { email: 'Email', whatsapp: 'WhatsApp' };
 const stateLabels = {
   pending: 'Pending', accepted: 'Accepted', delivered: 'Delivered', failed: 'Failed', unconfirmed: 'Unconfirmed',
 };
 
 type Channel = keyof typeof channelLabels;
-export type ContactAttempt = {
-  attemptId: string; channel: Channel; state: keyof typeof stateLabels; contactOrder: number; updatedAt: string;
+type ContactUpdate = { state: keyof typeof stateLabels; updatedAt: string };
+export type ContactAttempt = ContactUpdate & {
+  attemptId: string; channel: Channel; contactOrder: number; updates?: ContactUpdate[];
 };
 export type StopReason = 'canceled' | 'recovered' | 'paused' | 'observationLost' | 'ended' | 'revoked' | 'disconnected';
 export type DispatchStatus = { message?: string; attempts: ContactAttempt[] };
@@ -25,14 +27,26 @@ function channel(value: unknown): value is Channel {
 export function parseAttempts(value: unknown): ContactAttempt[] {
   if (!Array.isArray(value)) throw new Error('Invalid contact attempt evidence');
   return value.map((entry: unknown) => {
-    const { attemptId, channel: label, state, contactOrder, updatedAt } = record(entry);
-    if (typeof attemptId !== 'string' || !channel(label) || typeof state !== 'string'
-      || !Object.hasOwn(stateLabels, state) || (contactOrder !== 1 && contactOrder !== 2)
-      || typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt))) {
+    const { attemptId, channel: label, contactOrder, updates } = record(entry);
+    if (typeof attemptId !== 'string' || !channel(label) || (contactOrder !== 1 && contactOrder !== 2)) {
       throw new Error('Invalid contact attempt outcome');
     }
-    return { attemptId, channel: label, state: state as ContactAttempt['state'], contactOrder, updatedAt };
+    return { attemptId, channel: label, contactOrder, ...parseUpdate(entry),
+      updates: Array.isArray(updates) ? updates.map(parseUpdate) : undefined };
   });
+}
+
+function parseUpdate(value: unknown): ContactUpdate {
+  const { state, updatedAt } = record(value);
+  if (typeof state !== 'string' || !Object.hasOwn(stateLabels, state)
+    || typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt))) {
+    throw new Error('Invalid contact attempt outcome');
+  }
+  return { state: state as ContactUpdate['state'], updatedAt };
+}
+
+export function outcomeLabel(update: ContactUpdate) {
+  return stateLabels[update.state];
 }
 
 export function attemptLabel(attempt: ContactAttempt) {
@@ -43,28 +57,33 @@ export function attemptTime(updatedAt: string) {
   return new Date(updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
 }
 
-function firstTarget(contacts: unknown) {
-  if (!Array.isArray(contacts)) return;
-  for (const item of contacts) {
-    const { contactId, destinationVersion, channels } = record(item);
-    if (typeof contactId !== 'string' || typeof destinationVersion !== 'string' || !Array.isArray(channels)) continue;
-    for (const entry of channels) {
-      const eligibility = record(entry);
-      if (eligibility.status === 'eligible' && channel(eligibility.channel)) {
-        return { contactId, destinationVersion, channel: eligibility.channel };
-      }
-    }
+export function deliveryPollDelay(interval: number, error?: unknown) {
+  const retryAfter = error instanceof GateProblem ? error.retryAt - Date.now() : 0;
+  return Math.min(2_147_483_647, Math.max(retryAfter, Math.min(15_000, interval * (1 + Math.random() * 0.1))));
+}
+
+function nextTarget(value: unknown) {
+  const { contactId, destinationVersion, channel: name, contactOrder } = record(value);
+  if (typeof contactId === 'string' && typeof destinationVersion === 'string' && channel(name)
+    && (contactOrder === 1 || contactOrder === 2)) {
+    return { contactId, destinationVersion, channel: name, contactOrder };
   }
 }
 
+type ContactTarget = NonNullable<ReturnType<typeof nextTarget>>;
 type Countdown = {
   id: string;
   path: string;
   proof: { monitoringTabId: string };
   scope: AbortController;
   readyAt: number;
+  pollInterval: number;
   startedAt?: string;
-  attempted: boolean;
+  checking: boolean;
+  sending: boolean;
+  canSend: boolean;
+  read: boolean;
+  unacknowledged?: ContactTarget;
   onObservation?: () => void;
 };
 
@@ -76,12 +95,19 @@ export class EmergencyDispatch {
   private readonly reads = new AbortController();
   private readonly pendingStops = new Map<Countdown, StopReason>();
   private flushingStops?: Promise<void>;
-  private expiryTimer?: number;
+  private checkTimer?: number;
+  private displayed?: DispatchStatus;
+
+  private readonly visibilityChanged = () => {
+    if (document.hidden) window.clearTimeout(this.checkTimer);
+    else if (this.lastSequence?.read) void this.refresh(this.lastSequence);
+  };
 
   constructor(sessionId: string, private readonly request: GateRequest,
     private readonly show: (status: DispatchStatus) => void,
     private readonly extendCancellation: (deadlineMs: number) => void) {
     this.base = '/sessions/' + encodeURIComponent(sessionId) + '/emergency';
+    document.addEventListener('visibilitychange', this.visibilityChanged);
   }
 
   start(incidentId: string) {
@@ -90,11 +116,14 @@ export class EmergencyDispatch {
     const path = this.base + '/sequences/' + id;
     const proof = { monitoringTabId: monitoringTabId() };
     const scope = new AbortController();
-    const countdown: Countdown = { id, path, proof, scope, readyAt: Infinity, attempted: false };
+    const countdown: Countdown = {
+      id, path, proof, scope, readyAt: Infinity, pollInterval: initialDeliveryPollMs,
+      checking: false, sending: false, canSend: true, read: false,
+    };
     this.countdown = countdown;
     this.lastSequence = countdown;
-    window.clearTimeout(this.expiryTimer);
-    this.show({ message: 'Checking contact eligibility…', attempts: [] });
+    window.clearTimeout(this.checkTimer);
+    this.display({ message: 'Checking contact eligibility…', attempts: [] });
     void this.flushStops().then(() => {
       const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(2_000)]);
       return this.request(path, signal, 'PUT', { ...proof, incidentId });
@@ -109,11 +138,8 @@ export class EmergencyDispatch {
       // PostgreSQL starts its full cancellation window when it records this sequence.
       countdown.readyAt = performance.now() + cancellationMs;
       this.extendCancellation(countdown.readyAt);
-      this.expiryTimer = window.setTimeout(() => {
-        if (countdown.attempted) void this.reconcile(countdown);
-      }, lifetime);
     }).catch(() => {
-      if (!scope.signal.aborted) this.show({ message: 'The contact alert could not be authorized.', attempts: [] });
+      if (!scope.signal.aborted) this.display({ message: 'The contact alert could not be authorized.', attempts: [] });
     });
   }
 
@@ -126,10 +152,9 @@ export class EmergencyDispatch {
     const now = performance.now();
     this.lastObservation = { capturedAt, observedAt: new Date(Date.now() - (now - capturedAt)).toISOString() };
     countdown.onObservation?.();
-    if (!countdown.startedAt || countdown.attempted || now < countdown.readyAt) return;
+    if (!countdown.startedAt || countdown.read || now < countdown.readyAt) return;
     if (!this.usableObservation(countdown)) return;
-    countdown.attempted = true;
-    void this.send(countdown, countdown.startedAt);
+    void this.refresh(countdown);
   }
 
   stop(reason: StopReason) {
@@ -138,21 +163,23 @@ export class EmergencyDispatch {
     this.countdown = undefined;
     if (!countdown) return;
     countdown.scope.abort();
+    countdown.canSend = false;
     // Even if countdown creation is in flight, persist the stop using its original ID.
     this.pendingStops.set(countdown, reason);
     void this.flushStops();
-    if (countdown.attempted) void this.reconcile(countdown);
-    else if (!this.reads.signal.aborted) this.show({ attempts: [] });
+    if (countdown.read) void this.refresh(countdown);
+    else if (!this.reads.signal.aborted) this.display({ attempts: [] });
   }
 
   reconnect() {
     void this.flushStops();
-    if (this.lastSequence?.attempted) void this.reconcile(this.lastSequence);
+    if (this.lastSequence?.read) void this.refresh(this.lastSequence);
   }
 
   close() {
+    document.removeEventListener('visibilitychange', this.visibilityChanged);
     this.reads.abort();
-    window.clearTimeout(this.expiryTimer);
+    window.clearTimeout(this.checkTimer);
     this.stop('revoked');
   }
 
@@ -200,53 +227,99 @@ export class EmergencyDispatch {
     }
   }
 
-  private async send(countdown: Countdown, countdownStartedAt: string) {
+  private async send(countdown: Countdown, choice: ContactTarget) {
     const { scope, proof } = countdown;
-    let confirming = false;
+    const { contactId, destinationVersion, channel } = choice;
+    const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(2_000)]);
+    const target = { ...proof, contactId, destinationVersion, channel,
+      sequenceId: countdown.id, countdownStartedAt: countdown.startedAt };
+    const challenge = await this.request(this.base + '/confirmation', signal, 'POST', target);
+    if (typeof challenge.challenge !== 'string') throw new Error('Invalid contact challenge');
+    const observation = await this.observeAfterChallenge(countdown);
+    if (!observation) throw new Error('Contact observation expired');
+    countdown.unacknowledged = choice;
+    await this.request(this.base + '/attempts',
+      AbortSignal.any([scope.signal, AbortSignal.timeout(2_000)]), 'POST', {
+        target, challenge: challenge.challenge, observedAt: observation.observedAt,
+        usableCamera: true, qualifyingDrowsiness: true, supervisorAuthorized: true, uncanceled: true, location: null,
+      });
+    countdown.unacknowledged = undefined;
+  }
+
+  private display(status: DispatchStatus) {
+    if (JSON.stringify(this.displayed) === JSON.stringify(status)) return false;
+    this.displayed = status;
+    this.show(status);
+    return true;
+  }
+
+  private async dispatchCandidate(countdown: Countdown, candidate: ContactTarget) {
+    countdown.sending = true;
     try {
-      const settings = await this.request('/emergency/settings', scope.signal);
-      const choice = firstTarget(settings.contacts);
-      if (!choice) {
-        if (!scope.signal.aborted) this.show({ message: 'No contact channel is eligible.', attempts: [] });
-        return;
-      }
-      if (!this.usableObservation(countdown)) return;
-      const target = { ...proof, ...choice, sequenceId: countdown.id, countdownStartedAt };
-      const challenge = await this.request(this.base + '/confirmation', scope.signal, 'POST', target);
-      if (typeof challenge.challenge !== 'string') throw new Error();
-      const observation = await this.observeAfterChallenge(countdown);
-      if (!observation) throw new Error();
-      confirming = true;
-      this.show({ message: 'Checking the contact attempt…', attempts: [] });
-      const receipt = await this.request(this.base + '/attempts',
-        AbortSignal.any([scope.signal, AbortSignal.timeout(2_000)]), 'POST', {
-          target, challenge: challenge.challenge, observedAt: observation.observedAt,
-          usableCamera: true, qualifyingDrowsiness: true, supervisorAuthorized: true, uncanceled: true, location: null,
-        });
-      if (!scope.signal.aborted) this.show({ attempts: parseAttempts([receipt]) });
+      await this.send(countdown, candidate);
     } catch {
-      if (confirming) {
-        // Reconcile only by reading the durable record, even if the HTTP reply is lost.
-        await this.reconcile(countdown);
-      } else if (!scope.signal.aborted) {
-        this.show({ message: 'The contact alert could not be authorized.', attempts: [] });
-      }
+      // After an uncertain submission, require evidence of its durable claim before another send.
+      if (!countdown.unacknowledged) countdown.canSend = false;
+    } finally {
+      countdown.sending = false;
+      void this.refresh(countdown);
     }
   }
 
-  private async reconcile(countdown: Countdown) {
-    if (this.reads.signal.aborted || !navigator.onLine || this.lastSequence !== countdown) return;
+  private async refresh(countdown: Countdown) {
+    if (this.reads.signal.aborted || !navigator.onLine || document.hidden
+      || this.lastSequence !== countdown || countdown.checking) return;
+    window.clearTimeout(this.checkTimer);
+    countdown.read = true;
+    countdown.checking = true;
+    let nextDelay: number | undefined;
     try {
-      const status = await this.request(countdown.path, this.reads.signal);
+      const signal = AbortSignal.any([this.reads.signal, AbortSignal.timeout(2_000)]);
+      const status = await this.request(countdown.path, signal);
       if (this.reads.signal.aborted || this.lastSequence !== countdown) return;
       const attempts = parseAttempts(status.attempts);
-      this.show({ attempts, message: attempts.length ? undefined : status.state === 'active'
-        ? 'The contact attempt has no confirmed outcome yet.' : 'No contact attempt was recorded.' });
+      const unacknowledged = countdown.unacknowledged;
+      if (!countdown.sending && unacknowledged && attempts.some((attempt) => attempt.contactOrder === unacknowledged.contactOrder
+        && attempt.channel === unacknowledged.channel)) countdown.unacknowledged = undefined;
+      const active = status.state === 'active';
+      const candidate = active ? nextTarget(status.nextTarget) : undefined;
+      const remaining = typeof status.deadline === 'string' && typeof status.checkedAt === 'string'
+        ? Math.max(50, Date.parse(status.deadline) - Date.parse(status.checkedAt)) : NaN;
+      if (!Number.isFinite(remaining)) throw new Error('Invalid contact deadline');
+      if (!active) countdown.canSend = false;
+      const changed = this.display({ attempts, message: attempts.length ? undefined : candidate
+        ? 'Checking contact eligibility…' : status.state === 'closed'
+          ? 'No contact channel is eligible.' : 'No contact attempt was recorded.' });
+      if (active) {
+        if (changed) countdown.pollInterval = initialDeliveryPollMs;
+        nextDelay = Math.min(deliveryPollDelay(countdown.pollInterval), remaining);
+        countdown.pollInterval = Math.min(15_000, countdown.pollInterval * 2);
+      } else if (attempts.some((attempt) => attempt.state === 'pending' || attempt.state === 'accepted')) {
+        // An early close stops dispatch. Unresolved evidence still needs its deadline read.
+        nextDelay = remaining;
+      }
+      if (candidate && countdown.canSend && !countdown.sending && !countdown.unacknowledged
+        && this.usableObservation(countdown)) {
+        void this.dispatchCandidate(countdown, candidate);
+      }
     } catch (error) {
       if (this.reads.signal.aborted || this.lastSequence !== countdown) return;
-      const missing = error instanceof GateProblem && error.status === 404;
-      this.show({ message: missing ? 'No contact attempt was recorded.' : 'The saved contact outcome is unavailable.',
-        attempts: [] });
+      const status = error instanceof GateProblem ? error.status : undefined;
+      const missing = status === 404;
+      const rejected = status === 401 || status === 403 || missing;
+      if (rejected) countdown.canSend = false;
+      this.display({ message: missing ? 'No contact attempt was recorded.' : 'The saved contact outcome is unavailable.',
+        attempts: rejected ? [] : this.displayed?.attempts ?? [] });
+      if (canRetryRead(error)) {
+        nextDelay = deliveryPollDelay(countdown.pollInterval, error);
+        countdown.pollInterval = Math.min(15_000, countdown.pollInterval * 2);
+      }
+    } finally {
+      countdown.checking = false;
+      if (nextDelay !== undefined && navigator.onLine && !document.hidden
+        && !this.reads.signal.aborted && this.lastSequence === countdown) {
+        this.checkTimer = window.setTimeout(() => { void this.refresh(countdown); }, nextDelay);
+      }
     }
   }
 }

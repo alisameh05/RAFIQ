@@ -4202,6 +4202,15 @@ components:
         updatedAt:
           type: "string"
           format: "date-time"
+        updates:
+          type: "array"
+          items:
+            type: "object"
+            additionalProperties: false
+            required: ["state","updatedAt"]
+            properties:
+              state: {"type":"string","enum":["accepted","delivered","failed"]}
+              updatedAt: {"type":"string","format":"date-time"}
     EmergencySequence:
       type: "object"
       additionalProperties: false
@@ -4216,6 +4225,20 @@ components:
         deadline:
           type: "string"
           format: "date-time"
+        checkedAt:
+          type: "string"
+          format: "date-time"
+        nextTarget:
+          anyOf:
+            - type: "object"
+              additionalProperties: false
+              required: ["contactId","destinationVersion","contactOrder","channel"]
+              properties:
+                contactId: {"type":"string","format":"uuid"}
+                destinationVersion: {"type":"string","format":"uuid"}
+                contactOrder: {"type":"integer","enum":[1,2]}
+                channel: {"$ref":"#/components/schemas/Channel"}
+            - type: "null"
         state:
           type: "string"
           enum: ["active","canceled","closed"]
@@ -5457,6 +5480,8 @@ For each eligible channel of the current contact, prepare a challenge tied to th
 
 Skip contacts with no eligible channels. For the current contact, advance only after every eligible channel was attempted and reports terminal failure. Positive delivery on either closes progression. Provider acceptance records `accepted` and keeps the contact active. A pending or ambiguous outcome prevents fallback and becomes `unconfirmed` at expiry. A later bounce can update recorded channel evidence while the closed sequence remains closed. Each new attempt, including for the second contact, requires its own fresh confirmation. On ambiguous HTTP outcome, read sequence status. Reconnect and ordinary retry cannot send the same attempt again.
 
+The #91 simulator includes `checkedAt` and `nextTarget` in the sequence read. `checkedAt` is the server time used to evaluate the deadline. An available `nextTarget` contains `contactId`, `destinationVersion`, `contactOrder`, and `channel`. This read carries no authority. The first claim records the eligible contact and channel order for that sequence. Each later claim still checks the selected destination and its current eligibility. The simulator accepts signed synthetic receipts at `POST /fixture/webhooks/emergency` only when a synthetic recipient and receipt verifier are configured. The signed provider event ID is deduplicated within its channel. The owner-scoped incident read lists recorded delivery updates with their timestamps.
+
 The Resend and WhatsApp adapters verify raw request signatures before extracting provider identifiers. Deduplicate by durable provider event identity. For a provider that has no separate status-event ID, use the provider/account, message ID, status and provider timestamp tuple. Apply only evidence associated with a known attempt, preserve event timestamps and precedence, and make duplicate and reordered events safe. Persist before acknowledgment, returning retryable provider errors only when durable processing remains unresolved. Provider acceptance and confirmed delivery are distinct. The recipient receives the alert and any permitted map link directly. [Resend raw signature guidance](https://resend.com/changelog/managing-webhooks-via-api) · [Meta webhook event verification](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
 
 ### Durable jobs, report rendering and R
@@ -5802,7 +5827,7 @@ The entries below record **what the synthetic fixture branch implements** and wh
 | Finalization state | Session responses carry `finalizationKind` (`null` while active, `normal` or `interrupted` after finalization). Interrupted finalization records the recognized time and the last durable observation. Browser mocks may omit the new key during transition. | Confirm the no-durable-observation rule and whether an interrupted end may ever omit `endedAt`. |
 | Key custody | Fixture AES-KW wrapping and the synthetic wrap secret are retained for deterministic local tests; raw keys remain memory-only in the browser. | Production per-driver KEK/KMS custody, rotation and hosted recovery are Pending; no production key path is claimed. |
 | Encrypted item parents | `retryable` and `permanentlyIneligible` receipts are stored and surfaced for bounded retry and terminal ineligibility. Parents inside opaque `payload` bytes are not inspected by the server. | Decide whether an envelope-level parent reference is required and how it is represented without reading encrypted payloads. |
-| Supervised and emergency seams | The simulator implements the D04 countdown and one synthetic attempt. The attempt evidence is available in D08 to the owning driver. | Approve the supervised motion procedure, confirmation lifetime and final dispatch race behavior before independent live channel qualification. |
+| Supervised and emergency seams | The simulator implements the D04 countdown, one synthetic attempt per eligible channel and ordered fallback with fresh active-tab authority. Signed synthetic receipts update the owner's D08 delivery evidence. | Approve the supervised motion procedure, confirmation lifetime and final dispatch race behavior before independent live channel qualification. |
 
 The DAT-01 fixture binds registration to the owner and device-authorized session's durable incident, its saved recording revision and category snapshot. A known incident whose observation has not synchronized returns the retryable `incident_pending` code. The fixture uses request memory for in-flight bytes and commits complete media with its outcome under the driver's quota lock. The 250 MB initial and 500 MB public allowances are tracked separately from the device queue. [DAT-01 evidence and hosted qualification](implementation-artifacts/DAT-01-CLIP-EVIDENCE.md)
 
