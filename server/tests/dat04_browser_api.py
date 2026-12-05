@@ -147,9 +147,12 @@ def test_serve_dat04_browser(accounts, published_conditions):
     }
     emergency_a, _ = admitted_driver(client, credentials)
     emergency_b, _ = admitted_driver(client, credentials)
+    supervision_a, _ = admitted_driver(client, credentials)
+    supervision_b, _ = admitted_driver(client, credentials)
     credentials_by_driver = {
         "a": headers_a, "b": headers_b, "lifecycle-a": lifecycle_a, "lifecycle-b": lifecycle_b,
         "emergency-a": emergency_a, "emergency-b": emergency_b,
+        "supervision-a": supervision_a, "supervision-b": supervision_b,
     }
 
     class FixtureHandler(BaseHTTPRequestHandler):
@@ -191,7 +194,10 @@ def test_serve_dat04_browser(accounts, published_conditions):
             self.relay()
 
         def do_PUT(self):
-            if self.path.startswith("/api/v1/emergency/"):
+            if self.path.startswith("/api/v1/emergency/") or (
+                self.headers.get("X-RAFIQ-Fixture-Driver") == "supervision-a"
+                and self.path.startswith((SESSIONS + "/", DEVICE_KEYS))
+            ):
                 self.relay()
                 return
             if self.path != "/fixture/clip":

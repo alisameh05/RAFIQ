@@ -2,10 +2,16 @@ const qualificationMs = 10_000;
 const cancellationMs = 15_000;
 const maxContinuousSampleGapMs = 250;
 
+type StopReason = 'cleared' | 'recovered' | 'observationLost' | 'paused' | 'ended';
+
 export type FixtureEmergency = {
-  state: 'waiting' | 'countdown' | 'canceled' | 'cleared' | 'completed' | 'revoked';
+  state: 'waiting' | 'countdown' | 'canceled' | 'completed' | 'revoked' | StopReason;
   deadlineMs: number | null;
 };
+
+export function hasSupervisorAuthorization(state: FixtureEmergency['state']) {
+  return state !== 'revoked' && state !== 'ended';
+}
 
 export function createEmergencyFixture() {
   let current: FixtureEmergency = { state: 'waiting', deadlineMs: null };
@@ -19,25 +25,25 @@ export function createEmergencyFixture() {
     return current;
   }
 
-  function clear() {
+  function clear(reason: StopReason = 'cleared') {
     qualifyingSince = null;
     lastQualification = null;
-    if (current.state === 'countdown' || current.state === 'completed') {
-      current = { state: 'cleared', deadlineMs: null };
+    if (reason === 'ended' || current.state === 'countdown' || current.state === 'completed') {
+      current = { state: reason, deadlineMs: null };
     }
     return current;
   }
 
-  function observe(now: number, qualifying: boolean) {
-    if (current.state === 'revoked') return current;
-    if (!qualifying || (lastQualification !== null && now - lastQualification > maxContinuousSampleGapMs)) clear();
-    if (!qualifying) return current;
+  function observe(capturedAtMs: number, qualifying: boolean, now = capturedAtMs) {
+    if (!hasSupervisorAuthorization(current.state)) return current;
+    if (lastQualification !== null && capturedAtMs - lastQualification > maxContinuousSampleGapMs) clear();
+    if (!qualifying) return clear('recovered');
     if (qualifyingSince === null) {
-      qualifyingSince = now;
+      qualifyingSince = capturedAtMs;
       if (current.state !== 'waiting') current = { state: 'waiting', deadlineMs: null };
     }
-    lastQualification = now;
-    if (current.state === 'waiting' && now - qualifyingSince >= qualificationMs) {
+    lastQualification = capturedAtMs;
+    if (current.state === 'waiting' && capturedAtMs - qualifyingSince >= qualificationMs) {
       current = { state: 'countdown', deadlineMs: now + cancellationMs };
     }
     return snapshot(now);
@@ -45,12 +51,18 @@ export function createEmergencyFixture() {
 
   return {
     observe, snapshot, clear,
+    isAuthorized: () => hasSupervisorAuthorization(current.state),
+    authorize() {
+      if (current.state === 'revoked') current = { state: 'waiting', deadlineMs: null };
+      return current;
+    },
     cancel(now: number) {
       snapshot(now);
       if (current.state === 'countdown') current = { state: 'canceled', deadlineMs: null };
       return current;
     },
     revoke() {
+      if (current.state === 'ended') return current;
       current = { state: 'revoked', deadlineMs: null };
       return clear();
     },

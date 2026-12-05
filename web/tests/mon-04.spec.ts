@@ -84,10 +84,13 @@ test('MON-04 fixture countdown survives acknowledgment and stops on loss or revo
 test('MON-04 fixture cancellation evaluates the deadline even when the screen has not ticked', () => {
   const before = createEmergencyFixture();
   const after = createEmergencyFixture();
-  for (let time = 0; time <= 10_000; time += 100) {
+  for (let time = 0; time <= 9_900; time += 100) {
     before.observe(time, true);
     after.observe(time, true);
   }
+  expect(before.observe(9_999, true)).toEqual({ state: 'waiting', deadlineMs: null });
+  expect(before.observe(10_000, true)).toEqual({ state: 'countdown', deadlineMs: 25_000 });
+  after.observe(10_000, true);
   expect(before.cancel(24_999).state).toBe('canceled');
   expect(after.cancel(25_000).state).toBe('completed');
 });

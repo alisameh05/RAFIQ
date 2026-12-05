@@ -452,10 +452,15 @@ async function routeApi(page: Page, options: {
     }
     if (path === accountPath + '/session-context') {
       const url = new URL(route.request().url());
+      const sessionId = url.searchParams.get('sessionId') ?? '';
+      const admission = startRequests.find((entry) => entry.id === sessionId);
       return route.fulfill({ json: {
         destination: url.searchParams.get('destination'),
         accountId: syntheticAccount,
         acceptedVersion: 'controlled-use-1',
+        sessionId,
+        state: sessions.get(sessionId)?.state,
+        operatingMode: admission?.body ? JSON.parse(admission.body).readiness.operatingMode : 'stationary',
       } });
     }
     if (path === accountPath + '/preferences') {
@@ -560,6 +565,15 @@ async function routeApi(page: Page, options: {
   };
 }
 
+async function captureEmergencyRequests(page: Page) {
+  const requests: string[] = [];
+  await page.route((url) => /^\/api\/v1\/(?:sessions\/[^/]+\/)?emergency(?:\/|$)/.test(url.pathname), (route) => {
+    requests.push(route.request().url());
+    return route.abort();
+  });
+  return requests;
+}
+
 test('MON-01 takes a synthetic session from camera readiness to an owner-scoped summary', async ({ page }) => {
   await signInFixture(page, 'mon01');
   await installCamera(page, 'granted');
@@ -653,38 +667,264 @@ test('MON-01 replays a lost End response without restarting the camera or changi
   expect(endRequests[1]).toBe(endRequests[0]);
 });
 
-test('MON-04 cancels a passive fixture countdown on observation loss while acknowledgment keeps it active', async ({ page }) => {
-  await signInFixture(page, 'fixture-countdown');
+test('EME-02 admits a delegated supervisor and restarts the countdown after manual stationary resume', async ({ page }) => {
+  await signInFixture(page, 'eme02-countdown');
   await installCamera(page, 'granted');
-  const { incidents } = await routeApi(page);
-  await page.addInitScript(() => {
-    const session = new URL(location.href).searchParams.get('session');
-    if (session) sessionStorage.setItem('rafiq-session-supervised-' + session, 'approved');
-  });
+  const { starts } = await routeApi(page);
+  const deliveries = await captureEmergencyRequests(page);
+  const simulateMotion = (moving: boolean) => page.evaluate((detail) =>
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-motion', { detail })), moving);
+  const cue = (scenario: string) => page.evaluate((name) =>
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-cue', { detail: { scenario: name } })), scenario);
   await page.clock.install();
   const main = page.getByRole('main');
   await page.goto(origin + '/account/readiness');
   await main.getByRole('button', { name: 'Enable camera' }).click();
   const start = main.getByRole('button', { name: 'Start session' });
+  await main.getByRole('radio', { name: 'Supervised simulator' }).check();
+  await expect(start).toHaveAttribute('aria-disabled', 'true');
+  await main.getByRole('button', { name: 'Authorize supervisor' }).click();
+  await main.getByRole('button', { name: 'Revoke supervisor access' }).click();
+  await expect(start).toHaveAttribute('aria-disabled', 'true');
+  await main.getByRole('button', { name: 'Authorize supervisor' }).click();
   await expect(start).toHaveAttribute('aria-disabled', 'false');
   await start.click();
+  await expect(main.getByRole('heading', { name: 'Monitoring session' })).toBeVisible();
+  await expect(main.getByText('Supervisor authorized for this session.')).toBeVisible();
+  expect(starts).toHaveLength(1);
+  expect(starts[0]).toMatchObject({
+    readiness: { stationary: true, operatingMode: 'supervised', supervisorDelegated: true },
+  });
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await expect(main.getByRole('status').filter({ hasText: 'Camera view is usable' })).toBeVisible();
+  const resume = main.getByRole('button', { name: 'Resume monitoring' });
+  if (await resume.isEnabled()) await resume.press('Enter');
+  const stoppedBeforeMotion = await cameraStopped(page);
+
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await simulateMotion(true);
   await expect(main.getByText(/Passive supervised presentation/)).toBeVisible();
   await expect(main.getByRole('button', { name: 'Enable camera' })).toHaveCount(0);
   await expect(main.getByRole('button', { name: 'End session' })).toHaveCount(0);
-  await main.getByRole('button', { name: 'Synthetic drowsiness' }).click();
-  await page.clock.runFor(10_500);
+  await expect(main.getByRole('button', { name: 'Revoke supervisor access' })).toHaveCount(0);
+  await expect(main.getByRole('button', { name: 'Sync records now' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'RAFIQ home' })).toHaveCount(0);
   const cancellation = main.getByRole('button', { name: 'Cancel contact alert' });
-  await expect(cancellation).toBeVisible();
-  const sessionId = new URL(page.url()).searchParams.get('session');
-  expect(incidents).toHaveLength(1);
-  expect(incidents[0]).toMatchObject({ sessionId, behaviors: ['drowsiness'] });
-  expect(incidents[0].incidentId).toMatch(new RegExp('^' + canonicalUuid + '$', 'i'));
-  await main.getByRole('button', { name: 'Acknowledge warning' }).click();
-  await expect(cancellation).toBeVisible();
-  await main.getByRole('button', { name: 'Synthetic feed loss' }).click();
-  await page.clock.runFor(200);
+  await cue('drowsiness');
+  await page.clock.runFor(10_000);
   await expect(cancellation).toHaveCount(0);
-  await expect(main.getByText('Fixture countdown cleared.')).toBeVisible();
+  await page.clock.runFor(100);
+  await expect(cancellation).toBeVisible();
+  await expect(main.getByRole('timer')).toHaveText('15 seconds left to cancel');
+  await expect(main.getByRole('alert').filter({ hasText: 'Contact alert countdown started.' })).toHaveCount(1);
+  await main.getByRole('button', { name: 'Acknowledge warning' }).press('Enter');
+  await expect(cancellation).toBeVisible();
+  await cancellation.focus();
+  await cue('loss');
+  await page.clock.runFor(100);
+  await expect(cancellation).toHaveCount(0);
+  await expect(main.getByText('Contact alert stopped. Observation was lost.')).toBeFocused();
+  await cue('quiet');
+  await page.clock.runFor(100);
+  await expect(resume).toHaveCount(0);
+  await simulateMotion(false);
+  expect(await cameraStopped(page)).toBe(stoppedBeforeMotion);
+  await expect(page.getByRole('link', { name: 'RAFIQ home' })).toBeVisible();
+  await expect(resume).toBeEnabled();
+  await resume.press('Enter');
+  await cue('drowsiness');
+  await page.clock.runFor(10_000);
+  await expect(cancellation).toHaveCount(0);
+  await page.clock.runFor(100);
+  await expect(main.getByRole('timer')).toHaveText('15 seconds left to cancel');
+  await page.clock.runFor(14_900);
+  await expect(main.getByRole('timer')).toHaveText('1 second left to cancel');
+  await cancellation.focus();
+  await page.clock.runFor(100);
+  await expect(cancellation).toHaveCount(0);
+  await expect(main.getByText('Cancellation window elapsed. No contact alert was sent.')).toBeFocused();
+  expect(deliveries).toEqual([]);
+});
+
+test('EME-02 withholds controls after revocation and stops countdowns through Cancel, recovery, pause and End', async ({ page }) => {
+  test.setTimeout(60_000);
+  await signInFixture(page, 'eme02-stops');
+  await installCamera(page, 'granted');
+  const { ends } = await routeApi(page);
+  const deliveries = await captureEmergencyRequests(page);
+  await page.clock.install();
+  await page.goto(origin + '/account/readiness');
+  const main = page.getByRole('main');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await main.getByRole('radio', { name: 'Supervised simulator' }).check();
+  const authorize = main.getByRole('button', { name: 'Authorize supervisor' });
+  await authorize.click();
+  await main.getByRole('button', { name: 'Start session' }).click();
+  await expect(main.getByText('Supervisor authorized for this session.')).toBeVisible();
+  await expect(main.getByText(/committed with durable receipts/)).toBeVisible();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  const cue = (scenario: string) => page.evaluate((name) =>
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-cue', { detail: { scenario: name } })), scenario);
+  const simulateMotion = (moving: boolean) => page.evaluate((detail) =>
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-motion', { detail })), moving);
+  const cancellation = main.getByRole('button', { name: 'Cancel contact alert' });
+  const pause = main.getByRole('button', { name: 'Pause monitoring' });
+  const resume = main.getByRole('button', { name: 'Resume monitoring' });
+  const end = main.getByRole('button', { name: 'End session' });
+  const revoke = main.getByRole('button', { name: 'Revoke supervisor access' });
+  const startCountdown = async () => {
+    await cue('quiet');
+    await page.clock.runFor(100);
+    await cue('drowsiness');
+    await page.clock.runFor(10_100);
+    await expect(cancellation).toBeVisible();
+  };
+
+  for (const scenario of ['ordinaryBlink', 'isolatedYawn', 'distraction', 'phoneUse', 'eating', 'drinking']) {
+    await cue(scenario);
+    await page.clock.runFor(10_100);
+    await expect(cancellation).toHaveCount(0);
+  }
+
+  await end.press('Enter');
+  await expect(main.getByRole('dialog')).toBeVisible();
+  await startCountdown();
+  await expect(main.getByRole('dialog')).toHaveCount(0);
+  await expect(main.getByRole('heading', { name: 'Contact alert countdown' })).toBeFocused();
+  await cancellation.press('Enter');
+  await expect(main.getByText('Contact alert canceled.')).toBeVisible();
+  await page.clock.runFor(15_100);
+  await expect(cancellation).toHaveCount(0);
+
+  await startCountdown();
+  await cue('quiet');
+  await page.clock.runFor(100);
+  await expect(main.getByText('Contact alert stopped. Drowsiness was no longer observed.')).toBeVisible();
+  await expect(cancellation).toHaveCount(0);
+
+  await startCountdown();
+  await revoke.press('Enter');
+  await expect(main.getByText('Contact alerts withheld. Supervisor access revoked.')).toBeVisible();
+  await simulateMotion(true);
+  await expect(main.getByText(/Interactive controls are withheld until stationary/)).toBeVisible();
+  await expect(main.getByRole('button')).toHaveCount(0);
+  await expect(main.getByRole('link')).toHaveCount(0);
+  await page.clock.runFor(15_100);
+  await expect(cancellation).toHaveCount(0);
+  await simulateMotion(false);
+  await authorize.press('Enter');
+
+  await startCountdown();
+  await simulateMotion(true);
+  await pause.press('Enter');
+  await expect(main.getByText('Contact alert stopped. Monitoring was paused.')).toBeVisible();
+  await expect(resume).toHaveCount(0);
+  await simulateMotion(false);
+  await expect(resume).toBeEnabled();
+  await resume.press('Enter');
+
+  await startCountdown();
+  await end.press('Enter');
+  await page.getByRole('dialog').getByRole('button', { name: 'End session' }).press('Enter');
+  await expect(cancellation).toHaveCount(0);
+  await page.clock.resume();
+  await expect(main.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+  expect(ends).toHaveLength(1);
+  expect(deliveries).toEqual([]);
+});
+
+test('EME-02 supervisor authorization does not survive a reload or transfer to another tab', async ({ browser, page }) => {
+  await signInFixture(page, 'eme02-interrupted');
+  await installCamera(page, 'granted');
+  const { startRequests, sessions } = await routeApi(page);
+  let failedRead = false;
+  await page.route(sessionsApi + '/*', (route) => {
+    if (route.request().method() !== 'GET' || failedRead) return route.fallback();
+    failedRead = true;
+    return route.fulfill({ status: 503, headers: corsHeaders, json: { code: 'account_unavailable' } });
+  });
+  await page.goto(origin + '/account/readiness');
+  const main = page.getByRole('main');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await main.getByRole('radio', { name: 'Supervised simulator' }).check();
+  await main.getByRole('button', { name: 'Authorize supervisor' }).click();
+  await main.getByRole('button', { name: 'Start session' }).click();
+  const retry = main.getByRole('button', { name: 'Retry' });
+  await expect(retry).toBeVisible();
+  const simulateMotion = (moving: boolean) => page.evaluate((detail) =>
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-motion', { detail })), moving);
+  await simulateMotion(true);
+  await expect(retry).toHaveCount(0);
+  await simulateMotion(false);
+  await retry.click();
+  await expect(main.getByText('Supervisor authorized for this session.')).toBeVisible();
+  const other = await browser.newPage();
+  try {
+    await signInFixture(other, 'eme02-interrupted');
+    const replica = await routeApi(other);
+    replica.startRequests.push(...startRequests);
+    for (const [id, record] of sessions) replica.sessions.set(id, record);
+    await other.goto(page.url());
+    await expect(other.getByRole('heading', { name: 'Supervised session interrupted' })).toBeVisible();
+    await expect(other.getByRole('button', { name: 'Pause monitoring' })).toHaveCount(0);
+  } finally {
+    await other.close();
+  }
+  await page.reload();
+  await expect(main.getByRole('heading', { name: 'Supervised session interrupted' })).toBeVisible();
+  await expect(main.getByRole('link', { name: 'Open session recovery' })).toBeVisible();
+  await expect(main.getByRole('button', { name: 'Authorize supervisor' })).toHaveCount(0);
+});
+
+test('EME-02 authenticates supervised admission and recovery through PostgreSQL', async ({ page, request }) => {
+  test.skip(!durableReviewApi, 'Requires the authenticated PostgreSQL browser fixture.');
+  const token = await signInFixture(page, 'eme02-durable');
+  await installCamera(page, 'granted');
+  await page.clock.install();
+  const driver = { 'x-rafiq-fixture-driver': 'supervision-a' };
+  await page.route(api + '/**', async (route) => {
+    const call = route.request();
+    if (call.method() === 'OPTIONS') return respondToPreflight(route);
+    const { pathname, search } = new URL(call.url());
+    if (call.headers().authorization !== 'Bearer ' + token) {
+      return route.fulfill({ status: 401, headers: corsHeaders, json: { code: 'authentication_required' } });
+    }
+    const response = await route.fetch({ url: durableReviewApi + pathname + search,
+      headers: { ...driver, 'content-type': 'application/json' } });
+    return route.fulfill({ response, headers: { ...response.headers(), ...corsHeaders } });
+  });
+  const deliveryRequests = await captureEmergencyRequests(page);
+
+  await page.goto(origin + '/account/readiness');
+  const main = page.getByRole('main');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await main.getByRole('radio', { name: 'Supervised simulator' }).check();
+  await main.getByRole('button', { name: 'Authorize supervisor' }).click();
+  const start = main.getByRole('button', { name: 'Start session' });
+  await expect(start).toHaveAttribute('aria-disabled', 'false');
+  await start.click();
+  await expect(main.getByRole('heading', { name: 'Monitoring session' })).toBeVisible();
+  await expect(main.getByText('Supervisor authorized for this session.')).toBeVisible();
+  const sessionId = new URL(page.url()).searchParams.get('session');
+  const context = durableReviewApi + accountPath + '/session-context?' + new URLSearchParams({
+    sessionId: sessionId!, destination: 'session',
+  });
+  const owned = await request.get(context, { headers: driver });
+  expect(owned.status()).toBe(200);
+  expect(await owned.json()).toMatchObject({ sessionId, state: 'active', operatingMode: 'supervised' });
+  expect((await request.get(context, { headers: { 'x-rafiq-fixture-driver': 'supervision-b' } })).status()).toBe(404);
+
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-cue', { detail: { scenario: 'drowsiness' } })));
+  await page.clock.runFor(10_200);
+  await expect(main.getByRole('timer')).toBeVisible();
+  await main.getByRole('button', { name: 'Cancel contact alert' }).press('Enter');
+  await expect(main.getByText('Contact alert canceled.')).toBeVisible();
+  await page.reload();
+  await expect(main.getByRole('heading', { name: 'Supervised session interrupted' })).toBeVisible();
+  await expect(main.getByRole('timer')).toHaveCount(0);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  expect(deliveryRequests).toEqual([]);
 });
 
 test('MON-01 blocks a denied camera and retries failed admission without losing readiness', async ({ page }) => {

@@ -62,7 +62,8 @@ def test_admission_is_idempotent_and_owner_scoped(accounts, published_conditions
     context = client.get(ACCOUNT + "/session-context?sessionId=" + session_id + "&destination=session",
                          headers=headers_a)
     assert context.json() == {"destination": "session", "accountId": owner_a,
-                              "acceptedVersion": "controlled-use-1", "sessionId": session_id, "deviceId": body["deviceId"], "state": "active"}
+                              "acceptedVersion": "controlled-use-1", "sessionId": session_id,
+                              "deviceId": body["deviceId"], "state": "active", "operatingMode": "stationary"}
     assert client.get(ACCOUNT + "/session-context?sessionId=" + session_id + "&destination=summary",
                       headers=headers_b).status_code == 404
 
@@ -93,6 +94,23 @@ def test_owner_session_list_pages_newest_first_with_opaque_cursor(accounts, publ
     assert client.get(SESSIONS + "?limit=0", headers=headers_a).status_code == 422
     # The cursor itself conveys no authority: the other driver sees no owned rows.
     assert client.get(SESSIONS + "?limit=2&cursor=" + cursor, headers=headers_b).json()["items"] == []
+
+
+def test_supervised_admission_requires_delegation_and_returns_owned_session_mode(accounts, published_conditions):
+    client, session, _ = accounts
+    owner, _ = admitted_driver(client, session)
+    other, _ = admitted_driver(client, session)
+    session_id = str(uuid4())
+    path = SESSIONS + "/" + session_id
+    context_path = ACCOUNT + "/session-context?sessionId=" + session_id + "&destination=session"
+    body = start_body()
+    body["readiness"]["operatingMode"] = "supervised"
+    assert client.put(path, headers=owner, json=body).status_code == 422
+
+    body["readiness"]["supervisorDelegated"] = True
+    assert client.put(path, headers=owner, json=body).status_code == 201
+    assert client.get(context_path, headers=owner).json()["operatingMode"] == "supervised"
+    assert client.get(context_path, headers=other).status_code == 404
 
 
 def test_equal_microsecond_timestamp_paging_defaults_to_25_and_orders_by_session_id(accounts, published_conditions):

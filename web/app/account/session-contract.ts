@@ -34,6 +34,7 @@ export function canRetryRead(error: unknown) {
 
 export type Versions = { catalog: string; model: string; policy: string };
 export type RecordingDecision = 'granted' | 'declined';
+export type OperatingMode = 'stationary' | 'supervised';
 
 export type StartSessionPayload = {
   deviceId: string;
@@ -44,8 +45,8 @@ export type StartSessionPayload = {
     assetsReady: boolean;
     stationary: boolean;
     recordingDecision: RecordingDecision;
-    operatingMode: 'stationary';
-    supervisorDelegated: false;
+    operatingMode: OperatingMode;
+    supervisorDelegated: boolean;
   };
   consentRevision: string;
   monitoringTabId: string;

@@ -493,7 +493,10 @@
 .warning-cue { font-weight: 700; letter-spacing: 0.04em; }
 .live-status .readiness-list { margin-block-start: 0.5rem; }
 
+.entry:has(.session-workspace[data-passive]) > .entry-header { display: none; }
 .session-emergency p { color: var(--settings-stone); overflow-wrap: anywhere; }
+.session-emergency [role="timer"] { font-variant-numeric: tabular-nums; }
+.session-emergency button { min-block-size: 2.75rem; }
 .session-recovery { max-inline-size: 44rem; }
 .session-history ul { margin: 0; }
 .session-history li a { align-self: start; }
