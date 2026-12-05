@@ -127,15 +127,18 @@ def contact_response(row, statuses) -> Contact:
     )
 
 
-def emergency_settings(connection: Connection, owner: UUID) -> EmergencySettings:
-    statuses = qualification(connection)
-    sharing = connection.execute(text("""
+def location_sharing_allowed(connection: Connection, owner: UUID) -> bool:
+    return connection.execute(text("""
         SELECT share_precise_location FROM rafiq_fixture.driver_accounts WHERE id = :owner
     """), {"owner": owner}).scalar_one()
+
+
+def emergency_settings(connection: Connection, owner: UUID) -> EmergencySettings:
+    statuses = qualification(connection)
     return EmergencySettings(
         contacts=[contact_response(row, statuses) for row in active_contacts(connection, owner)],
         availableChannels=[ChannelEligibility(channel=channel, status=status) for channel, status in statuses.items()],
-        sharePreciseLocation=sharing,
+        sharePreciseLocation=location_sharing_allowed(connection, owner),
     )
 
 

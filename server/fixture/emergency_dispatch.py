@@ -2,23 +2,26 @@
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from hashlib import sha256
 from secrets import token_urlsafe
 from typing import Literal, Protocol
+from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import text
 
 from fixture.clips import register_incident
-from fixture.emergency_contacts import Channel, MESSAGE_TEMPLATE, active_contacts, contact_response, qualification
+from fixture.emergency_contacts import Channel, active_contacts, contact_response, location_sharing_allowed, qualification
+from fixture.resend_alert import LOCATION_UNAVAILABLE, ResendAlert, ResendRejected, alert_message
 from fixture.sessions import SessionProblem, owned_session
 
 CANCELLATION_WINDOW = timedelta(seconds=15)
 SEQUENCE_LIFETIME = timedelta(seconds=120)
 CHALLENGE_LIFETIME = timedelta(seconds=2)
 OBSERVATION_AGE = timedelta(seconds=1)
+LOCATION_LIFETIME = timedelta(hours=24)
 CHANNEL_UPDATE_LOCK = 57044090
 
 
@@ -59,6 +62,13 @@ class Target(TabProof):
     countdownStartedAt: AwareDatetime
 
 
+class PreciseLocation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    capturedAt: AwareDatetime
+    latitude: float = Field(strict=True, ge=-90, le=90)
+    longitude: float = Field(strict=True, ge=-180, le=180)
+
+
 class Confirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     challenge: str = Field(min_length=1, max_length=128)
@@ -68,7 +78,7 @@ class Confirmation(BaseModel):
     supervisorAuthorized: StrictBool
     qualifyingDrowsiness: StrictBool
     uncanceled: StrictBool
-    location: None
+    location: PreciseLocation | None
 
 
 class Invalidation(TabProof):
@@ -125,6 +135,8 @@ def attempt_status(attempt, deadline: datetime, now: datetime) -> dict:
     updated = attempt["accepted_at"] or attempt["claimed_at"]
     if now >= deadline:
         state, updated = "unconfirmed", deadline
+    if attempt.get("resend_rejected_at") is not None:
+        state, updated = "failed", attempt["resend_rejected_at"]
     if attempt["terminal_state"] is not None:
         state, updated = attempt["terminal_state"], attempt["terminal_at"]
     return {
@@ -243,7 +255,11 @@ def current_contact(plan, rows):
     """Return the current contact's unsent targets and whether its outcomes are unresolved."""
     if any(row["terminal_state"] == "delivered" for row in rows):
         return [], False
-    outcomes = {(str(row["contact_id"]), row["channel"]): row["terminal_state"] for row in rows}
+    outcomes = {
+        (str(row["contact_id"]), row["channel"]):
+            row["terminal_state"] or ("failed" if row.get("resend_rejected_at") is not None else None)
+        for row in rows
+    }
     for order in (1, 2):
         keys = [(entry, (entry["contactId"], entry["channel"])) for entry in plan if entry["contactOrder"] == order]
         unsent = [entry for entry, key in keys if key not in outcomes]
@@ -265,7 +281,8 @@ def check_target(connection, owner: UUID, params, target: Target, recipient: Syn
     rows = sequence_attempts(connection, params)
     if claimed_attempt is not None:
         own_claim = next((row for row in rows if row["id"] == claimed_attempt), None)
-        if own_claim is None or own_claim["accepted_at"] is not None or own_claim["terminal_state"] is not None:
+        if (own_claim is None or own_claim["accepted_at"] is not None or own_claim["terminal_state"] is not None
+                or own_claim.get("resend_rejected_at") is not None):
             raise withheld()
         rows = [row for row in rows if row["id"] != claimed_attempt]
     outstanding, _ = current_contact(plan, rows)
@@ -312,7 +329,8 @@ def check_observation(confirmation: Confirmation, now: datetime) -> None:
         raise withheld()
 
 
-def claim(connection, owner: UUID, params, confirmation: Confirmation, recipient: SyntheticRecipient):
+def claim(connection, owner: UUID, params, confirmation: Confirmation, recipient: SyntheticRecipient,
+          uses_resend: bool):
     target = confirmation.target
     choice, _, stamp, plan = check_target(connection, owner, params, target, recipient)
     now = recipient.now()
@@ -339,31 +357,61 @@ def claim(connection, owner: UUID, params, confirmation: Confirmation, recipient
         VALUES (:id, :session, :sequence, :contact, :channel, :position, :now)
     """), {**params, "id": attempt_id, "contact": target.contactId, "channel": target.channel,
            "position": choice.order, "now": now})
+    if uses_resend:
+        connection.execute(text("""
+            UPDATE rafiq_fixture.emergency_attempts SET uses_resend = true WHERE id = :id
+        """), {"id": attempt_id})
     return attempt_id, expires, stamp
 
 
 def dispatch(connection, owner: UUID, params, confirmation: Confirmation, attempt_id: UUID,
              expires: datetime, stamp: str, display_name: str | None,
-             recipient: SyntheticRecipient, disconnected) -> dict:
+             recipient: SyntheticRecipient, disconnected, resend: ResendAlert | None) -> dict:
     target = confirmation.target
     choice, started, current_stamp, _ = check_target(connection, owner, params, target, recipient, attempt_id)
-    if current_stamp != stamp or disconnected():
+    if current_stamp != stamp:
+        raise withheld()
+    name = display_name or "the driver"
+    location = confirmation.location
+    # The caller holds the same identity lock as the D21 consent writer.
+    share_location = (
+        resend is not None and location is not None and location_sharing_allowed(connection, owner)
+    )
+    if disconnected():
         raise withheld()
     checked_at = recipient.now()
     check_observation(confirmation, checked_at)
     if checked_at >= expires:
         raise withheld()
-    name = display_name or "the driver"
-    observed = confirmation.observedAt.astimezone(timezone.utc).isoformat(timespec="seconds")
-    message = MESSAGE_TEMPLATE.replace("[time]", observed).replace("[driver name]", name)
-    # The fixture sends to its allowlisted in-process recipient and accepts no coordinates.
+    map_url = None
+    if share_location and location is not None and timedelta(0) <= checked_at - location.capturedAt < LOCATION_LIFETIME:
+        query = urlencode({"api": 1, "query": f"{location.latitude},{location.longitude}"})
+        map_url = f"https://www.google.com/maps/search/?{query}"
+
     # Only the request that just committed the claim enters this block.
+    message_id = None
     try:
-        recipient.send(attempt_id=attempt_id, session_id=params["session"], channel=target.channel,
-                       destination=choice.destination, message=message + " Location unavailable.")
+        if resend is not None:
+            message_id = resend.send(attempt_id=attempt_id, destination=choice.destination, name=name,
+                                     observed_at=confirmation.observedAt, map_url=map_url)
+        else:
+            message = alert_message(name, confirmation.observedAt)
+            recipient.send(attempt_id=attempt_id, session_id=params["session"], channel=target.channel,
+                           destination=choice.destination, message=f"{message} {LOCATION_UNAVAILABLE}")
+    except ResendRejected:
+        attempt = connection.execute(text("""
+            UPDATE rafiq_fixture.emergency_attempts SET resend_rejected_at = :now
+            WHERE id = :id RETURNING *
+        """), {"id": attempt_id, "now": recipient.now()}).mappings().one()
+        return attempt_status(attempt, started + SEQUENCE_LIFETIME, recipient.now())
     except Exception:
         # The transport outcome is unknown. Leave the durable claim in place.
         raise SessionProblem(503, "emergency_outcome_unconfirmed", "Check the saved contact attempt") from None
+    if message_id is not None:
+        connection.execute(text("""
+            UPDATE rafiq_fixture.emergency_attempts SET resend_message_id = :message
+            WHERE id = :id
+        """), {"id": attempt_id, "message": message_id})
     attempt = connection.execute(text("""
         UPDATE rafiq_fixture.emergency_attempts SET accepted_at = LEAST(accepted_at, :now)
         WHERE id = :id RETURNING *

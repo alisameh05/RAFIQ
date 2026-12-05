@@ -927,18 +927,24 @@ test('EME-02 authenticates supervised admission and recovery through PostgreSQL'
   expect(deliveryRequests).toEqual([]);
 });
 
-test('EME-03 reconciles a lost attempt response and shows owner-only incident evidence', async ({ page, request }) => {
+test('EME-03 and EME-04 deliver the Resend alert and reconcile owner-only evidence', async ({ page, browser, request }) => {
   test.skip(!durableReviewApi, 'Requires the authenticated PostgreSQL browser fixture.');
   test.setTimeout(75_000);
   expect((await request.put(durableReviewApi + '/fixture/enable-synthetic-email')).status()).toBe(204);
   const token = await signInFixture(page, 'eme03-durable');
   await installCamera(page, 'granted');
   const driver = { 'x-rafiq-fixture-driver': 'dispatch-a' };
+  expect((await request.put(durableReviewApi + '/api/v1/emergency/location-consent', {
+    headers: driver, data: { sharePreciseLocation: true },
+  })).status()).toBe(200);
+  await page.context().grantPermissions(['geolocation'], { origin });
+  await page.context().setGeolocation({ latitude: 0.125, longitude: -0.25 });
   const evidence = durableReviewApi + '/fixture/emergency-deliveries';
   const before = (await (await request.get(evidence)).json()).length;
   let attempts = 0;
   let incidentId = '';
   let sequencePath = '';
+  let observedAt = '';
   const reconciliations: string[] = [];
   await page.route(api + '/**', async (route) => {
     const call = route.request();
@@ -956,7 +962,9 @@ test('EME-03 reconciles a lost attempt response and shows owner-only incident ev
       headers: { ...driver, 'content-type': 'application/json' } });
     if (call.method() === 'POST' && pathname.endsWith('/emergency/attempts')) {
       attempts += 1;
+      observedAt = call.postDataJSON().observedAt;
       expect(response.status()).toBe(202);
+      expect((await response.json()).state).toBe('accepted');
       await page.context().setOffline(true);
       return route.abort('connectionreset');
     }
@@ -986,11 +994,48 @@ test('EME-03 reconciles a lost attempt response and shows owner-only incident ev
   await main.getByRole('button', { name: 'Resume monitoring' }).click();
   await expect(main.getByRole('timer')).toBeVisible({ timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => navigator.onLine), { timeout: 23_000 }).toBe(false);
-  expect((await request.post(durableReviewApi + '/fixture/emergency-receipt', {
-    data: { index: before, state: 'failed' },
-  })).status()).toBe(204);
   await page.context().setOffline(false);
-  await expect(main.getByText('Contact 1 · Email · Failed')).toBeVisible();
+  await expect(main.getByText('Contact 1 · Email · Accepted')).toBeVisible();
+  expect((await request.post(durableReviewApi + '/fixture/emergency-receipt', {
+    data: { index: before, state: 'accepted' },
+  })).status()).toBe(204);
+
+  const messageResult = await request.get(durableReviewApi + '/fixture/resend-message/' + before);
+  expect(messageResult.status()).toBe(200);
+  const message = await messageResult.json();
+  const name = 'Synthetic ' + 'A'.repeat(80);
+  const timestamp = new Date(observedAt).toISOString().slice(0, 19) + '+00:00';
+  const paragraph = `RAFIQ observed sustained signs of drowsiness for ${name} at ${timestamp}. Please call ${name} to check on them.`;
+  const map = 'https://www.google.com/maps/search/?api=1&query=0.125%2C-0.25';
+  expect(message.to).toEqual(['eme03-browser@example.net']);
+  expect(message.text).toBe(paragraph + '\n\nOpen location in maps\n' + map);
+
+  const inbox = await browser.newPage({ viewport: { width: 320, height: 600 } });
+  try {
+    await inbox.setContent(message.html);
+    const paragraphs = inbox.locator('main p');
+    const link = inbox.getByRole('link', { name: 'Open location in maps' });
+    await expect(paragraphs).toHaveText([paragraph, 'Open location in maps']);
+    await expect(link).toHaveAttribute('href', map);
+    for (const zoom of [1, 2]) {
+      await inbox.evaluate((value) => { document.documentElement.style.zoom = String(value); }, zoom);
+      expect(await inbox.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+      await expect(link).toBeVisible();
+    }
+    await inbox.keyboard.press('Tab');
+    await expect(link).toBeFocused();
+    await inbox.screenshot({ path: test.info().outputPath('eme-04-recipient.png'), fullPage: true });
+    // The synthetic map endpoint observes an unauthenticated navigation without using the network.
+    await inbox.route('https://www.google.com/maps/search/**', (route) => {
+      expect(route.request().headers().authorization).toBeUndefined();
+      return route.fulfill({ status: 200, contentType: 'text/plain', body: 'Synthetic map' });
+    });
+    await inbox.keyboard.press('Enter');
+    await expect(inbox).toHaveURL(map);
+    await expect(inbox.getByText('Synthetic map')).toBeVisible();
+  } finally {
+    await inbox.close();
+  }
 
   const delivered = await request.get(evidence);
   expect((await delivered.json()).slice(before)).toEqual([{ channel: 'email', recipient: 'primary', fixedMessage: true }]);
@@ -1005,7 +1050,18 @@ test('EME-03 reconciles a lost attempt response and shows owner-only incident ev
   const sessionId = sequencePath.split('/')[4];
   await page.goto(origin + '/account/detail?' + new URLSearchParams({ session: sessionId, incident: incidentId }));
   const panel = main.getByRole('region', { name: 'Contact attempts' });
-  await expect(panel.getByText('Contact 1 · Email · Failed')).toBeVisible();
+  await expect(panel.getByText('Contact 1 · Email · Accepted')).toBeVisible();
+  const clock = durableReviewApi + '/fixture/emergency-clock/';
+  try {
+    expect((await request.put(clock + 'expired')).status()).toBe(204);
+    await expect(panel.getByText('Contact 1 · Email · Unconfirmed')).toBeVisible();
+    expect((await request.post(durableReviewApi + '/fixture/emergency-receipt', {
+      data: { index: before, state: 'delivered' },
+    })).status()).toBe(204);
+  } finally {
+    expect((await request.put(clock + 'current')).status()).toBe(204);
+  }
+  await expect(panel.getByText('Contact 1 · Email · Delivered')).toBeVisible();
   await panel.screenshot({ path: test.info().outputPath('eme-03-attempt.png') });
   expect(attempts).toBe(1);
 });

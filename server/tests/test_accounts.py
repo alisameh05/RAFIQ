@@ -19,7 +19,9 @@ from svix.webhooks import Webhook
 from fixture.account_lifecycle import ClerkCallback
 from fixture.accounts import AccountSettings, create_account_app
 from fixture.database import engine_for
-from fixture.emergency_receipts import SyntheticReceipts
+from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
+
+from resend_fixture import RESEND_TEST_SECRET
 
 WEB = "https://entry.example"
 ISSUER = "https://identity.example"
@@ -40,7 +42,7 @@ CONDITIONS = {
 
 
 @pytest.fixture
-def accounts(request, synthetic_recipient):
+def accounts(request, synthetic_recipient, resend_inbox):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
@@ -102,9 +104,10 @@ def accounts(request, synthetic_recipient):
             with httpx.Client(transport=httpx.MockTransport(clerk), base_url="https://api.clerk.com/v1/") as provider:
                 callback = ClerkCallback(callback_engine, CLERK_INSTANCE, SIGNING_SECRET)
                 receipts = SyntheticReceipts(callback_engine, EMERGENCY_PROVIDER_ACCOUNT, EMERGENCY_SIGNING_SECRET)
+                resend = ResendChannel(resend_inbox.alert, callback_engine, RESEND_TEST_SECRET) if resend_inbox else None
                 with TestClient(create_account_app(settings, engine, provider, callback=callback,
                                                    synthetic_recipient=synthetic_recipient,
-                                                   synthetic_receipts=receipts)) as client:
+                                                   synthetic_receipts=receipts, resend_channel=resend)) as client:
                     client.app.state.synthetic_users = users
                     client.app.state.fresh_account_app = running_app
                     yield client, engine
