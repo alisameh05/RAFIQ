@@ -1,6 +1,6 @@
 # Local MCP connection qualification
 
-Issue [#102](https://github.com/alisameh05/RAFIQ/issues/102) exercises D23 Connections, D24 MCP authorization and the X02 external client under REP-01 and AC-20. The standalone RAFIQ loopback service uses two synthetic drivers and a local OAuth issuer. Grants and consent receipts persist in a local SQLite file. The service binds to IPv4 loopback and requires the configured host and origin. Use synthetic data throughout.
+Issue [#102](https://github.com/alisameh05/RAFIQ/issues/102) exercises D23 Connections, D24 MCP authorization and the X02 external client under REP-01 and AC-20. Issue [#103](https://github.com/alisameh05/RAFIQ/issues/103) adds the REP-01 driving reads. The standalone RAFIQ loopback service uses two synthetic drivers and a local OAuth issuer. Grants, consent receipts and the synthetic driving sources persist in a local SQLite file. The service binds to IPv4 loopback and requires the configured host and origin. Use synthetic data throughout.
 
 ## Run on the developer PC
 
@@ -29,11 +29,19 @@ python ops/validation/mcp_reference_client.py --endpoint http://127.0.0.1:8765/m
 | Authorized redirect | `http://127.0.0.1:8766/callback` |
 | Identity | Driver A or Driver B on the local sign-in screen |
 | Transport revision | `2026-07-28`, JSON responses over Streamable HTTP |
-| Developer client | RAFIQ Reference Client 1.0.0 |
+| Developer client | RAFIQ Reference Client 1.1.0 |
 
 The synthetic server uses preconfigured client metadata and exact redirect matching. It requires S256 PKCE for code exchange and checks the issuer and resource during token use. Open the client’s authorization page, sign in, choose a permission or decline, then use **Return to client**. The client validates the callback state and issuer, discovers the protocol revision, lists tools and prints the granted and refreshed scopes. Keep authorization URLs, callback codes and tokens out of evidence.
 
 D23 lists each active client’s grants independently. Reauthorization adds newly approved permission to the active connection and issues a token for the scopes selected in that request. An existing token retains only its original scopes whose grant IDs are still active. Revoking and reauthorizing a permission creates a new grant ID. After a failed return, reopen the same receipt and use **Return to client** again. A completed decision has one receipt, so reopening it also resolves an uncertain submission.
+
+## Exercise scoped driving reads
+
+Run the reference client with `--scope driving:read --exercise-reads` and authorize as Driver A. It uses page size one for `list_sessions` and `list_session_events`, reads each summary and requests its validated analytics. On a fresh fixture it reports three sessions, two with metrics, and two events. An author-only grant lists zero tools. The HTTP suite also checks direct calls, cursor context, source expiry and revocation.
+
+Session pages sort newest first. Event pages sort by relative start time. A cursor applies to its original driver, client, grant, tool and session, and depends on a still-eligible anchor. Start a fresh page sequence if the anchor becomes unavailable. A summary represents unavailable coverage as `null` and measured zero as `0`. Analytics omit unavailable figures and return `notReady` when a session has no validated figures. The summary, metrics and relative events follow the [PRD §8.8 allowlist](PRD.md#88-mcp-qualification-and-data-boundaries).
+
+From `server`, run `Rscript --vanilla r/mcp_read_fixture.R` to regenerate the bundled synthetic metrics with the versioned [R session summary calculation](../server/r/session_summary.R). The R test suite regenerates and compares the file. Hosted ANA-01 validation belongs to [#101](https://github.com/alisameh05/RAFIQ/issues/101).
 
 ## Verification
 
@@ -55,7 +63,7 @@ npm run test:e2e -- mcp-local.spec.ts
 | Protected resource, S256, issuer, client, origin and resource | Discovery returned the configured resource and issuer. The HTTP checks rejected invalid client, redirect, resource, verifier and origin. |
 | Consent and refresh | The HTTP suite exercised read only, author only, both and decline. Code exchange and refresh matched the approved scope. Zero selections, invalid and expired requests, a switched driver, and duplicate decisions granted no additional access. |
 | Return and revocation | The browser loses a committed consent response, reloads its receipt, retries an interrupted handoff and completes the return to the reference client. Revocation denies the removed scope immediately and preserves the other scope. Reauthorizing the removed scope leaves previously issued tokens denied for that permission. A revocation before the return invalidates the pending authorization. |
-| MCP client and tools | Reference Client 1.0.0 negotiated `2026-07-28`. Its `tools/list` returned an empty list. Driving reads and report tools arrive in later tickets. Direct calls requiring a missing grant were denied. |
+| MCP client and tools | Reference Client 1.1.0 negotiates `2026-07-28`. The browser qualification exercises all four driving reads through the client. The HTTP qualification checks the exact data fields and safe failures for mismatched identities, cursors, expired sources and revoked grants. |
 | Keyboard and reflow | Chromium at 320 CSS px with reduced motion checked consent controls, receipt focus, endpoint copy, setup disclosure, cancel focus and both revocations. Focus moves to the surviving permission and then to the MCP clients heading. |
 
 ## Clerk development qualification

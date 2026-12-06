@@ -1,0 +1,5 @@
+scenario	methodVersion	usableCoverage	incidentCount	behaviorDurationMs
+observed	session-summary-v1	0.75	1	2000
+lost	session-summary-v1	0	NA	NA
+paused	session-summary-v1	NA	NA	NA
+clear	session-summary-v1	1	0	0

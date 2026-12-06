@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from fixture.mcp_local_pages import connections_page, consent_page, sign_in_page
+from fixture.mcp_reads import READ_TOOLS, call_read, seed_reads
 
 
 REVISION = "2026-07-28"
@@ -42,8 +43,7 @@ CLIENTS = {
         "Second Reference Client", "http://127.0.0.1:8767/callback"),
 }
 TOOL_SCOPES = {
-    "list_sessions": READ, "get_session_summary": READ,
-    "get_session_analytics": READ, "list_session_events": READ,
+    **dict.fromkeys(READ_TOOLS, READ),
     "start_report": AUTHOR, "get_report_status": AUTHOR,
     "get_report_inputs": AUTHOR, "submit_report_draft": AUTHOR,
 }
@@ -152,6 +152,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 resource TEXT, grants TEXT, expires INTEGER
             );
         """)
+    with transaction(write=True) as db:
+        cursor_key = seed_reads(db, time())
 
     @app.middleware("http")
     async def protect_loopback(request: Request, call_next):
@@ -442,15 +444,6 @@ def create_app(origin: str, database: Path) -> FastAPI:
         if not authorization.startswith("Bearer "):
             return Response(status_code=401, headers={"WWW-Authenticate": challenge})
 
-        def access():
-            with transaction() as db:
-                row = db.execute("""SELECT * FROM tokens WHERE hash=? AND kind='access'
-                                 AND issuer=? AND resource=? AND expires>?""",
-                                 (digest(authorization[7:]), origin, resource, time())).fetchone()
-                if not row or row["client"] not in CLIENTS:
-                    return None
-                return current_scopes(db, row["driver"], row["client"], json.loads(row["grants"]))
-
         if request.headers.get("content-type", "").split(";")[0] != "application/json":
             return Response(status_code=415)
         accepted = {entry.strip().split(";")[0] for entry in request.headers.get("accept", "").split(",")}
@@ -475,33 +468,47 @@ def create_app(origin: str, database: Path) -> FastAPI:
             return rpc_error(identifier, -32022, "Unsupported protocol version", 400,
                              data={"supported": [REVISION]})
 
-        scopes = await run_in_threadpool(access)
-        if scopes is None:
-            return Response(status_code=401, headers={"WWW-Authenticate": challenge + ', error="invalid_token"'})
-        name = params.get("name")
-        if method == "tools/call":
-            if not isinstance(name, str) or not name or request.headers.get("mcp-name") != name:
-                return rpc_error(identifier, -32020, "Tool header does not match", 400)
-            required = TOOL_SCOPES.get(name)
-            if required and required not in scopes:
+        def dispatch():
+            with transaction() as db:
+                now = time()
+                row = db.execute("""SELECT * FROM tokens WHERE hash=? AND kind='access'
+                                 AND issuer=? AND resource=? AND expires>?""",
+                                 (digest(authorization[7:]), origin, resource, now)).fetchone()
+                if not row or row["client"] not in CLIENTS or row["driver"] not in DRIVERS:
+                    return Response(status_code=401, headers={"WWW-Authenticate": challenge + ', error="invalid_token"'})
+                scopes = current_scopes(db, row["driver"], row["client"], json.loads(row["grants"]))
+                return authorized_result(db, now, row, scopes)
+
+        def authorized_result(db, now, row, scopes):
+            if method == "tools/call":
+                name = params.get("name")
+                if not isinstance(name, str) or not name or request.headers.get("mcp-name") != name:
+                    return rpc_error(identifier, -32020, "Tool header does not match", 400)
+                required = TOOL_SCOPES.get(name)
+                if required and required not in scopes:
+                    return rpc_error(identifier, -32000, "Permission required", 403, headers={
+                        "WWW-Authenticate": challenge + f', error="insufficient_scope", scope="{required}"',
+                    })
+                if name not in READ_TOOLS:
+                    return rpc_error(identifier, -32602, "Tool unavailable", 400)
+                authority = (row["driver"], row["client"], scopes[READ])
+                result = call_read(db, now, cursor_key, authority, name, params.get("arguments", {}))
+            elif not scopes:
                 return rpc_error(identifier, -32000, "Permission required", 403, headers={
-                    "WWW-Authenticate": challenge + f', error="insufficient_scope", scope="{required}"',
+                    "WWW-Authenticate": challenge + ', error="insufficient_scope"',
                 })
-            return rpc_error(identifier, -32602, "Tool unavailable", 400)
-        if not scopes:
-            return rpc_error(identifier, -32000, "Permission required", 403, headers={
-                "WWW-Authenticate": challenge + ', error="insufficient_scope"',
-            })
-        if method == "server/discover":
-            result = {"supportedVersions": [REVISION], "capabilities": {"tools": {}}}
-        elif method == "tools/list":
-            result = {"tools": []}
-        elif method == "ping":
-            result = {}
-        else:
-            return rpc_error(identifier, -32601, "Method not found", 404)
-        result["_meta"] = {"io.modelcontextprotocol/serverInfo": {"name": "rafiq-local-mcp", "version": "0.1.0"}}
-        return {"jsonrpc": "2.0", "id": identifier, "result": result}
+            elif method == "server/discover":
+                result = {"supportedVersions": [REVISION], "capabilities": {"tools": {}}}
+            elif method == "tools/list":
+                result = {"tools": [tool.definition(name) for name, tool in READ_TOOLS.items()] if READ in scopes else []}
+            elif method == "ping":
+                result = {}
+            else:
+                return rpc_error(identifier, -32601, "Method not found", 404)
+            result["_meta"] = {"io.modelcontextprotocol/serverInfo": {"name": "rafiq-local-mcp", "version": "0.1.0"}}
+            return JSONResponse({"jsonrpc": "2.0", "id": identifier, "result": result})
+
+        return await run_in_threadpool(dispatch)
 
     return app
 

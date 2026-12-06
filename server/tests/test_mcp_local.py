@@ -10,11 +10,15 @@ from urllib.request import HTTPRedirectHandler, HTTPCookieProcessor, Request, bu
 from uuid import UUID
 import json
 import socket
+import sqlite3
 
 import pytest
 import uvicorn
 
 from fixture.mcp_local import create_app
+
+
+READ_TOOLS = {"list_sessions", "get_session_summary", "get_session_analytics", "list_session_events"}
 
 
 @pytest.fixture
@@ -109,7 +113,7 @@ class Browser:
                       grant_type="authorization_code", redirect_uri=self.redirect, code_verifier=self.verifier)
         return self.request("/oauth/token", fields=fields | changes)
 
-    def rpc(self, authorization, method, name=None, **extra_headers):
+    def rpc(self, authorization, method, name=None, arguments=None, **extra_headers):
         revision = extra_headers.pop("revision", "2026-07-28")
         params = {"_meta": {"io.modelcontextprotocol/protocolVersion": revision}}
         headers = {"Authorization": "Bearer " + authorization, "Content-Type": "application/json",
@@ -117,6 +121,7 @@ class Browser:
                    "Accept": "application/json, text/event-stream"}
         if name:
             params["name"] = name
+            params["arguments"] = {} if arguments is None else arguments
             headers["Mcp-Name"] = name
         return self.request("/mcp", headers=headers | extra_headers,
                             payload=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode())
@@ -149,7 +154,8 @@ def test_selected_grants_match_code_exchange_refresh_and_discovery(local, select
         assert row["grantedAt"].endswith("+00:00")
     access = issued["access_token"]
     assert json.load(browser.rpc(access, "server/discover"))["result"]["supportedVersions"] == ["2026-07-28"]
-    assert json.load(browser.rpc(access, "tools/list"))["result"]["tools"] == []
+    tools = json.load(browser.rpc(access, "tools/list"))["result"]["tools"]
+    assert {tool["name"] for tool in tools} == (READ_TOOLS if "driving:read" in selected else set())
     assert browser.rpc(access, "tools/list", Origin="https://other.example").code == 403
     assert browser.rpc(access, "tools/list", **{"Mcp-Method": "ping"}).code == 400
     assert browser.rpc(access, "tools/list", **{"Mcp-Protocol-Version": "2025-11-25"}).code == 400
@@ -157,8 +163,9 @@ def test_selected_grants_match_code_exchange_refresh_and_discovery(local, select
     assert json.load(unsupported)["error"]["data"]["supported"] == ["2026-07-28"]
     assert browser.rpc("unknown", "tools/list").code == 401
     assert browser.request("/mcp").code == browser.request("/mcp", method="DELETE").code == 405
-    for name, scope in (("list_sessions", "driving:read"), ("start_report", "reports:author")):
-        assert browser.rpc(access, "tools/call", name).code == (400 if scope in selected else 403)
+    for name in READ_TOOLS:
+        assert browser.rpc(access, "tools/call", name).code == (200 if "driving:read" in selected else 403)
+    assert browser.rpc(access, "tools/call", "start_report").code == (400 if "reports:author" in selected else 403)
     fields = {"grant_type": "refresh_token", "refresh_token": issued["refresh_token"]}
     assert json.load(browser.token(**fields))["scope"].split() == list(selected)
     assert browser.token(**fields).code == 400
@@ -238,3 +245,134 @@ def test_invalid_switched_expired_and_ambiguous_decisions(local, monkeypatch):
     assert browser.decide(interrupted, ("reports:author",)).code == 303
     assert browser.handoff(interrupted) == confirmed
     assert [grant["scope"] for grant in browser.grants()] == ["driving:read"]
+
+
+def test_reads_project_only_current_eligible_records(local, tmp_path):
+    def connect(driver, *, second_client=False):
+        browser = Browser(local)
+        if second_client:
+            browser.client = "https://second-client.example/metadata.json"
+            browser.redirect = "http://127.0.0.1:8767/callback"
+        browser.sign_in(driver)
+        ticket = browser.authorize().headers["Location"]
+        assert browser.decide(ticket, ("driving:read", "reports:author")).code == 303
+        token = json.load(browser.token(code=browser.handoff(ticket)["code"][0]))["access_token"]
+        return browser, token
+
+    def invoke(connection, name, **arguments):
+        browser, token = connection
+        return json.load(browser.rpc(token, "tools/call", name, arguments))["result"]
+
+    def data(connection, name, **arguments):
+        result = invoke(connection, name, **arguments)
+        assert not result.get("isError")
+        assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+        return result["structuredContent"]
+
+    def error(connection, name, **arguments):
+        result = invoke(connection, name, **arguments)
+        assert set(result) == {"content", "isError", "_meta"}
+        assert result["isError"]
+        return json.loads(result["content"][0]["text"])
+
+    own = connect("driver-a")
+    other = connect("driver-b")
+    another_client = connect("driver-a", second_client=True)
+    with sqlite3.connect(tmp_path / "mcp.sqlite3") as db:
+        observed_id, payload = db.execute(
+            "SELECT id, payload FROM driving_sessions WHERE driver='driver-a' AND state='ended' "
+            "ORDER BY started_at DESC LIMIT 1"
+        ).fetchone()
+        source = json.loads(payload)
+        source.update(contact="synthetic-contact", location="synthetic-location", report="synthetic-report",
+                      measurements=[1, 2, 3])
+        source["events"][0].update(clipId="synthetic-clip", link="https://example.invalid/clip")
+        db.execute("UPDATE driving_sessions SET payload=? WHERE id=?", (json.dumps(source), observed_id))
+
+    page = data(own, "list_sessions", limit=1)
+    summary, = page["items"]
+    session = summary["sessionId"]
+    assert set(summary) == {"sessionId", "startedAt", "endedAt", "durationMs", "coverage",
+                            "behaviorCounts", "incidentCount"}
+    assert summary["coverage"] == 0.75
+    assert summary["behaviorCounts"] == [{"behavior": "drowsiness", "count": 2}]
+    assert summary["incidentCount"] == 1
+    assert data(own, "get_session_summary", sessionId=session) == summary
+    analytics = data(own, "get_session_analytics", sessionId=session)
+    assert analytics == {"sessionId": session, "metrics": [
+        {"metricCode": "usableCoverage", "value": 0.75, "unit": "ratio", "method": "usableOverMonitored"},
+        {"metricCode": "incidentCount", "value": 1, "unit": "count", "method": "distinctIncidents"},
+        {"metricCode": "behaviorDurationMs", "value": 2000, "unit": "ms", "method": "observableIntervalUnion"},
+    ]}
+    events = data(own, "list_session_events", sessionId=session, limit=1)
+    event, = events["items"]
+    assert set(event) == {"eventId", "behavior", "startMs", "durationMs", "severity"}
+    assert (event["startMs"], event["durationMs"], event["severity"]) == (1000, 1000, "initial")
+    next_events = data(own, "list_session_events", sessionId=session, cursor=events["nextCursor"])
+    assert next_events["nextCursor"] is None
+    assert [event["startMs"] for event in next_events["items"]] == [3000]
+
+    cursor = page["nextCursor"]
+    tail = data(own, "list_sessions", cursor=cursor)
+    assert tail["nextCursor"] is None
+    zero, unavailable = tail["items"]
+    assert zero["coverage"] == 0 and unavailable["coverage"] is None
+    assert data(own, "get_session_analytics", sessionId=zero["sessionId"])["metrics"][0]["value"] == 0
+    assert error(own, "get_session_analytics", sessionId=unavailable["sessionId"])["code"] == "notReady"
+    assert len(data(other, "list_sessions")["items"]) == 1
+    absent = error(own, "get_session_summary", sessionId="00000000-0000-4000-8000-000000000000")
+    assert absent == {"code": "resourceUnavailable", "message": "The requested item is unavailable.",
+                      "retryable": False}
+    for name in READ_TOOLS - {"list_sessions"}:
+        assert error(other, name, sessionId=session) == absent
+    invalid = {"code": "invalidInput", "message": "The tool arguments are invalid.", "retryable": False}
+    assert error(own, "list_sessions", driver="driver-b") == invalid
+    assert error(own, "list_sessions", limit=True) == invalid
+    assert error(own, "list_sessions", cursor=None) == invalid
+    for connection in (other, another_client):
+        assert error(connection, "list_sessions", cursor=cursor) == invalid
+    assert error(own, "list_sessions", cursor=events["nextCursor"]) == invalid
+    assert error(own, "list_session_events", sessionId=zero["sessionId"], cursor=events["nextCursor"]) == invalid
+    assert error(own, "list_sessions", cursor="changed" + cursor) == invalid
+
+    with sqlite3.connect(tmp_path / "mcp.sqlite3") as db:
+        open_id, = db.execute("SELECT id FROM driving_sessions WHERE state='open'").fetchone()
+        db.execute("UPDATE driving_sessions SET expires=0 WHERE id=?", (session,))
+    assert error(own, "get_session_summary", sessionId=open_id) == absent
+    for name in READ_TOOLS - {"list_sessions"}:
+        assert error(own, name, sessionId=session) == absent
+    assert error(own, "list_sessions", cursor=cursor) == invalid
+    assert data(own, "list_sessions")["items"] == tail["items"]
+    still_eligible_cursor = data(own, "list_sessions", limit=1)["nextCursor"]
+    browser, token = own
+    read = next(row["grantId"] for row in browser.grants() if row["scope"] == "driving:read")
+    assert browser.request("/api/v1/connections/mcp/grants/" + read, method="DELETE",
+                           headers={"Origin": local}).code == 204
+    assert json.load(browser.rpc(token, "tools/list"))["result"]["tools"] == []
+    for name in READ_TOOLS:
+        with browser.rpc(token, "tools/call", name, {"sessionId": session, "cursor": cursor}) as denied:
+            assert denied.code == 403
+            assert json.load(denied) == {"jsonrpc": "2.0", "id": 1,
+                                         "error": {"code": -32000, "message": "Permission required"}}
+    reauthorized = connect("driver-a")
+    assert error(reauthorized, "list_sessions", cursor=still_eligible_cursor) == invalid
+
+
+def test_unvalidated_metrics_fail_without_source_details(local, tmp_path):
+    browser = Browser(local)
+    browser.sign_in("driver-b")
+    ticket = browser.authorize().headers["Location"]
+    assert browser.decide(ticket, ("driving:read",)).code == 303
+    token = json.load(browser.token(code=browser.handoff(ticket)["code"][0]))["access_token"]
+    with sqlite3.connect(tmp_path / "mcp.sqlite3") as db:
+        session, payload = db.execute("SELECT id, payload FROM driving_sessions WHERE driver='driver-b'").fetchone()
+        source = json.loads(payload)
+        source["rResult"]["methodVersion"] = "unreviewed-synthetic-method"
+        db.execute("UPDATE driving_sessions SET payload=? WHERE id=?", (json.dumps(source), session))
+
+    result = json.load(browser.rpc(token, "tools/call", "get_session_analytics", {"sessionId": session}))["result"]
+    assert set(result) == {"content", "isError", "_meta"}
+    assert result["isError"]
+    assert json.loads(result["content"][0]["text"]) == {
+        "code": "temporarilyUnavailable", "message": "The tool result is unavailable.", "retryable": True,
+    }
