@@ -24,6 +24,7 @@ from sqlalchemy import create_engine
 
 from fixture.accounts import AccountSettings, create_account_app
 from fixture.mcp_local import create_app
+from fixture.mcp_recovery_operator import close_reads, create_backup, reopen_reads, replay_batch, restore_backup
 from fixture.mcp_reports import LEASE_SECONDS, claim_report, complete_report
 
 
@@ -807,6 +808,23 @@ def test_resolving_consent_invalidates_a_late_submission(local):
     assert browser.decide(ticket, ("driving:read",), attempt=1).code == 303
     assert resolve(1).code == 204
     assert json.load(browser.token(code=browser.handoff(ticket)["code"][0]))["scope"] == "driving:read"
+
+
+@pytest.mark.parametrize("legacy_schema", [False, True])
+def test_consent_starts_after_reopening_a_backup(local, tmp_path, legacy_schema):
+    database = tmp_path / "mcp.sqlite3"
+    if legacy_schema:
+        with sqlite3.connect(database) as db:
+            db.execute("ALTER TABLE requests DROP COLUMN attempt")
+    backup = create_backup(database)
+    close_reads(database)
+    restore_backup(database, backup.stem)
+    replay_batch(database)
+    reopen_reads(database)
+
+    browser = Browser(local)
+    browser.sign_in("driver-a")
+    assert browser.approve("driving:read")["scope"] == "driving:read"
 
 
 def test_invalid_switched_expired_and_ambiguous_decisions(local, monkeypatch):

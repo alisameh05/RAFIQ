@@ -155,7 +155,7 @@ def reopen_reads(database, *, now=None):
         # Restored, unfinished authorizations must be started afresh. Release
         # surviving work for a new lease, whose epoch fences all old workers.
         db.execute("DELETE FROM requests")
-        upgrade_consent_requests(db)
+        upgrade_consent_requests(db, schema="app")
         db.execute("UPDATE report_jobs SET lease_until=0 WHERE state IN ('processing', 'publishing')")
         db.execute("UPDATE report_exports SET lease_until=0 WHERE state='processing'")
         dispose_exports(db, now)

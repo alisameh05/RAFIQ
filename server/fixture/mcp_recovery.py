@@ -53,10 +53,10 @@ def mark_application(db):
     db.execute(f"PRAGMA application_id={APPLICATION_ID}")
 
 
-def upgrade_consent_requests(db):
-    columns = db.execute("PRAGMA main.table_info(requests)")
+def upgrade_consent_requests(db, *, schema="main"):
+    columns = db.execute(f"PRAGMA {schema}.table_info(requests)")
     if not any(column["name"] == "attempt" for column in columns):
-        db.execute("ALTER TABLE requests ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0")
+        db.execute(f"ALTER TABLE {schema}.requests ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0")
 
 
 def initialize_control(database):
