@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 R_DIRECTORY = Path(__file__).resolve().parents[1] / "r"
@@ -47,6 +48,17 @@ assert_invalid <- function(expression, field) {
 
 @unittest.skipUnless(RSCRIPT, "Rscript is required to verify session summaries")
 class RSessionSummaryTests(unittest.TestCase):
+    def test_loopback_mcp_metrics_match_the_versioned_r_fixture(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "metrics.tsv"
+            process = subprocess.run(
+                [RSCRIPT, "--vanilla", "r/mcp_read_fixture.R", str(output)],
+                cwd=R_DIRECTORY.parent, capture_output=True, text=True, check=False, timeout=30,
+            )
+            self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+            committed = R_DIRECTORY.parent / "fixture" / "mcp_read_metrics.tsv"
+            self.assertEqual(output.read_text(encoding="utf-8"), committed.read_text(encoding="utf-8"))
+
     def run_r(self, assertions: str) -> None:
         process = subprocess.run(
             [RSCRIPT, "--vanilla", "-"],

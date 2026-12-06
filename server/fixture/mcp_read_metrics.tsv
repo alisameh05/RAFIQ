@@ -1,0 +1,5 @@
+sessionId	methodVersion	catalog	model	policy	usableCoverage	incidentCount	behaviorDurationMs	recordedDrowsinessCount	recordedIncidentCount
+10000000-0000-4000-8000-000000000003	session-summary-v1	baseline-1	fixture-1	stationary-1	0.75	1	2000	2	1
+10000000-0000-4000-8000-000000000002	session-summary-v1	baseline-1	fixture-1	stationary-1	0	NA	NA	0	0
+10000000-0000-4000-8000-000000000001	session-summary-v1	baseline-1	fixture-1	stationary-1	NA	NA	NA	0	0
+10000000-0000-4000-8000-000000000004	session-summary-v1	baseline-1	fixture-1	stationary-1	1	0	0	0	0

@@ -15,7 +15,7 @@ test('reference client completes keyboard consent and Connections revokes one pe
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
 
   const client = spawn(process.env.RAFIQ_MCP_PYTHON ?? 'python', [
-    path.resolve('../ops/validation/mcp_reference_client.py'), '--endpoint', origin + '/mcp', '--print-url',
+    path.resolve('../ops/validation/mcp_reference_client.py'), '--endpoint', origin + '/mcp', '--print-url', '--exercise-reads',
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
   const finished = once(client, 'exit');
   let output = '';
@@ -25,7 +25,12 @@ test('reference client completes keyboard consent and Connections revokes one pe
 
   try {
     const authorization = () => output.match(/https?:\/\/[^\s]+/)?.[0];
-    await expect.poll(authorization).toBeTruthy();
+    await expect.poll(() => {
+      if (client.exitCode !== null) {
+        throw new Error(`Reference client exited before authorization (${client.exitCode}).\n${errors}`);
+      }
+      return authorization();
+    }, { timeout: 15_000 }).toBeTruthy();
     await page.goto(authorization()!);
     await page.getByRole('button', { name: 'Sign in as Driver A' }).press('Enter');
     await expect(page.getByText('RAFIQ Reference Client · reference-client.example')).toBeVisible();
@@ -75,8 +80,10 @@ test('reference client completes keyboard consent and Connections revokes one pe
     const [exitCode] = await finished;
     expect(exitCode, errors).toBe(0);
     const evidence = output.split(/\r?\n/).filter(line => !line.startsWith('Open this one-time'));
-    expect(evidence).toContain('RAFIQ Reference Client 1.0.0 | Streamable HTTP 2026-07-28');
-    expect(evidence).toContain('Granted: driving:read reports:author | refreshed: driving:read reports:author | tools: []');
+    expect(evidence).toContain('RAFIQ Reference Client 1.1.0 | Streamable HTTP 2026-07-28');
+    expect(evidence).toContain('Granted: driving:read reports:author | refreshed: driving:read reports:author | tools: ' +
+      "['list_sessions', 'get_session_summary', 'get_session_analytics', 'list_session_events']");
+    expect(evidence).toContain('Driving reads: 3 sessions, 2 with metrics, 2 events');
 
     await page.goto(origin + '/account/connections');
     await expect(page.getByRole('heading', { name: 'Connections' })).toBeFocused();

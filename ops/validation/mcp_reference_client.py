@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 import webbrowser
 
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 REVISION = "2026-07-28"
 CLIENT_ID = "https://reference-client.example/metadata.json"
 REDIRECT = "http://127.0.0.1:8766/callback"
@@ -25,15 +25,59 @@ def read_json(url, *, data=None, headers=None):
         return json.load(response)
 
 
-def call(resource, access_token, method):
+def call(resource, access_token, method, *, name=None, arguments=None):
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {"_meta": {
         "io.modelcontextprotocol/protocolVersion": REVISION,
         "io.modelcontextprotocol/clientInfo": {"name": "RAFIQ Reference Client", "version": VERSION},
     }}}
-    return read_json(resource, data=json.dumps(payload).encode(), headers={
+    headers = {
         "Accept": "application/json, text/event-stream", "Content-Type": "application/json",
         "Authorization": "Bearer " + access_token, "MCP-Protocol-Version": REVISION, "Mcp-Method": method,
-    })["result"]
+    }
+    if name is not None:
+        payload["params"].update(name=name, arguments=arguments)
+        headers["Mcp-Name"] = name
+    return read_json(resource, data=json.dumps(payload).encode(), headers=headers)["result"]
+
+
+def exercise_reads(resource, access_token):
+    """Visit every page and call each detail tool using the IDs returned by discovery reads."""
+    def tool(name, **arguments):
+        result = call(resource, access_token, "tools/call", name=name, arguments=arguments)
+        if result.get("isError"):
+            error = json.loads(result["content"][0]["text"])
+            if name == "get_session_analytics" and error["code"] == "notReady":
+                return None
+            raise SystemExit(f"{name} failed during reference-client qualification.")
+        return result["structuredContent"]
+
+    def pages(name, **arguments):
+        seen = set()
+        while True:
+            page = tool(name, limit=1, **arguments)
+            yield from page["items"]
+            cursor = page["nextCursor"]
+            if cursor is None:
+                return
+            if cursor in seen:
+                raise SystemExit(f"{name} repeated a cursor.")
+            seen.add(cursor)
+            arguments["cursor"] = cursor
+
+    sessions = list(pages("list_sessions"))
+    event_count = 0
+    analytics_count = 0
+    for session in sessions:
+        query = {"sessionId": session["sessionId"]}
+        if tool("get_session_summary", **query) != session:
+            raise SystemExit("The summary differs from its session list entry.")
+        analytics = tool("get_session_analytics", **query)
+        if analytics is not None:
+            if analytics["sessionId"] != session["sessionId"]:
+                raise SystemExit("Analytics refer to a different session.")
+            analytics_count += 1
+        event_count += len(list(pages("list_session_events", **query)))
+    print(f"Driving reads: {len(sessions)} sessions, {analytics_count} with metrics, {event_count} events")
 
 
 def main():
@@ -41,6 +85,7 @@ def main():
     parser.add_argument("--endpoint", default="http://127.0.0.1:8765/mcp")
     parser.add_argument("--scope", action="append", choices=SCOPES)
     parser.add_argument("--print-url", action="store_true", help="Open the browser manually")
+    parser.add_argument("--exercise-reads", action="store_true", help="Verify the four synthetic driving read tools")
     args = parser.parse_args()
     target = urlsplit(args.endpoint)
     if target.hostname != "127.0.0.1" or not target.port or args.endpoint != f"http://127.0.0.1:{target.port}/mcp":
@@ -119,6 +164,10 @@ def main():
     refreshed = token(grant_type="refresh_token", refresh_token=issued["refresh_token"])
     print(f"RAFIQ Reference Client {VERSION} | Streamable HTTP {REVISION}")
     print(f"Granted: {issued['scope']} | refreshed: {refreshed['scope']} | tools: {[tool['name'] for tool in tools]}")
+    if args.exercise_reads:
+        if "driving:read" not in refreshed["scope"].split():
+            raise SystemExit("The exercise requires driving:read.")
+        exercise_reads(args.endpoint, refreshed["access_token"])
 
 
 if __name__ == "__main__":
