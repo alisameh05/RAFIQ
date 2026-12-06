@@ -29,7 +29,7 @@ python ops/validation/mcp_reference_client.py --endpoint http://127.0.0.1:8765/m
 | Authorized redirect | `http://127.0.0.1:8766/callback` |
 | Identity | Driver A or Driver B on the local sign-in screen |
 | Transport revision | `2026-07-28`, JSON responses over Streamable HTTP |
-| Developer client | RAFIQ Reference Client 1.1.0 |
+| Developer client | RAFIQ Reference Client 1.2.0 |
 
 The synthetic server uses preconfigured client metadata and exact redirect matching. It requires S256 PKCE for code exchange and checks the issuer and resource during token use. Open the client’s authorization page, sign in, choose a permission or decline, then use **Return to client**. The client validates the callback state and issuer, discovers the protocol revision, lists tools and prints the granted and refreshed scopes. Keep authorization URLs, callback codes and tokens out of evidence.
 
@@ -98,8 +98,9 @@ driver manages any file already saved outside RAFIQ.
 
 The worker uses the same frozen document shown in D18 for both formats and includes evidence from closed panels.
 New synthetic personal-trend snapshots freeze the [versioned synthetic benchmark](../server/fixture/mcp_synthetic_benchmark.json)
-at job creation. Previously published snapshots preserve their original benchmark field. The benchmark summarizes
-controlled fixture values and is labeled synthetic. Applicable hosted reports require the approved ANA-06 aggregate.
+at job creation. Previously published snapshots preserve their frozen benchmark. A required benchmark that is
+missing or incomplete blocks new trend publication, review and export. The benchmark summarizes controlled
+fixture values and is labeled synthetic. Applicable hosted reports require the approved ANA-06 aggregate.
 
 SQLite retains private artifacts by report, snapshot fingerprint and format. Preparation uses a caller-generated
 request key. Polling returns the existing session-bound link and its original deadline. Every attachment request
@@ -202,7 +203,10 @@ Run the HTTP suite from `server`. It starts its own loopback service and uses a 
 uv run --locked pytest -q tests/test_mcp_local.py
 ```
 
-With the service and report evidence worker running, run the browser check from `web`.
+Start the service and render worker with a fresh database. Install Poppler and put `pdftotext` on PATH, or
+set `RAFIQ_MCP_PDF_PYTHON` to a Python executable with `pypdf` installed. CI uses Poppler in its existing render
+container. Set `RAFIQ_MCP_ARTIFACTS` to a disposable directory if you need copies for visual inspection. Run
+the browser check from `web`.
 
 ```powershell
 $env:RAFIQ_MCP_ORIGIN='http://127.0.0.1:8765'
@@ -214,7 +218,7 @@ npm run test:e2e -- mcp-local.spec.ts
 | Protected resource, S256, issuer, client, origin and resource | Discovery returned the configured resource and issuer. The HTTP checks rejected invalid client, redirect, resource, verifier and origin. |
 | Consent and refresh | The HTTP suite exercised read only, author only, both and decline. Code exchange and refresh matched the approved scope. Zero selections, invalid and expired requests, a switched driver, and duplicate decisions granted no additional access. |
 | Return and revocation | The browser loses a committed consent response, reloads its receipt, retries an interrupted handoff and completes the return to the reference client. Revocation denies the removed scope immediately and preserves the other scope. Reauthorizing the removed scope leaves previously issued tokens denied for that permission. A revocation before the return invalidates the pending authorization. |
-| MCP client and tools | Reference Client 1.1.0 negotiates `2026-07-28`. The browser qualification exercises all four driving reads through the client. The HTTP qualification checks the exact data fields and safe failures for mismatched identities, cursors, expired sources and revoked grants. |
+| MCP client and tools | Reference Client 1.2.0 negotiates `2026-07-28`. The browser qualification exercises all four driving reads through the client. The HTTP qualification checks the exact data fields and safe failures for mismatched identities, cursors, expired sources and revoked grants. |
 | Keyboard and reflow | Chromium at 320 CSS px with reduced motion checked consent controls, receipt focus, endpoint copy, setup disclosure, cancel focus and both revocations. Focus moves to the surviving permission and then to the MCP clients heading. |
 | Draft and review | The reference-client journey covers revision and publication. The HTTP checks cover stale versions, fabricated claims, extra fields, foreign citations, concurrent first submission and a dropped response, lease reclaim, last-moment authority loss, creation-order paging, trend provenance, owner-only review and incomplete snapshots. The browser checks independently open evidence panels, jump to a source, restore focus on a later page and clear Driver A’s list after an account switch. |
 
@@ -222,4 +226,6 @@ npm run test:e2e -- mcp-local.spec.ts
 
 Live Clerk CIMD remains pending access to an approved development instance and an HTTPS client metadata document. In that instance, enable CIMD discovery and pre-register the reference client as public with its exact authorized redirect. Configure the two custom scopes and keep consent required. Use an approved synthetic Clerk identity. Confirm the issuer, S256 discovery, resource binding at authorization and token verification, exact selected scopes on first authorization and refresh, existing-grant behavior, and a validated return. Clerk documents a binary consent submission, so qualify the independently selected scopes and recoverable receipt before activating the provider-backed flow. [Clerk CIMD configuration](https://clerk.com/docs/guides/configure/auth-strategies/oauth/client-id-metadata-documents) · [Clerk custom consent](https://clerk.com/docs/nextjs/guides/configure/auth-strategies/oauth/custom-consent-page)
 
-The full J6 journey is tracked in [#110](https://github.com/alisameh05/RAFIQ/issues/110). Deployed HTTPS compatibility and hosting cost require public-release evidence.
+[Local J6 candidate evidence](PHASE_6_J6_EVIDENCE.md) records the results for
+[#110](https://github.com/alisameh05/RAFIQ/issues/110). Deployed HTTPS compatibility and hosting cost require
+public-release evidence.
