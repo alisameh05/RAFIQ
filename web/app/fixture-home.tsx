@@ -88,7 +88,7 @@ function FixturePanel({ api, getAuthorization }: { api: string; getAuthorization
   );
 }
 
-function LocalFixture() {
+function LocalFixture({ mcpConnections }: { mcpConnections: boolean }) {
   const [driver, setDriver] = useState<Driver | null>(null);
 
   useEffect(() => {
@@ -100,6 +100,7 @@ function LocalFixture() {
   return (
     <main>
       <h1>RAFIQ local fixture</h1>
+      {mcpConnections && <p><a href="http://127.0.0.1:8765/account/connections">MCP Connections</a></p>}
       <p>Submit synthetic samples 2, 4 and 6 to the R worker.</p>
       <label htmlFor="driver">Synthetic identity</label>
       <select id="driver" value={driver ?? 'driver-a'} disabled={!driver} onChange={(event) => {
@@ -152,6 +153,7 @@ function HostedFixture() {
   );
 }
 
-export default function Home() {
-  return process.env.NEXT_PUBLIC_RAFIQ_HOSTED_VALIDATION === 'true' ? <HostedFixture /> : <LocalFixture />;
+export default function Home({ mcpConnections }: { mcpConnections: boolean }) {
+  return process.env.NEXT_PUBLIC_RAFIQ_HOSTED_VALIDATION === 'true'
+    ? <HostedFixture /> : <LocalFixture mcpConnections={mcpConnections} />;
 }
