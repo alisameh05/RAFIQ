@@ -51,15 +51,31 @@ Issue [#104](https://github.com/alisameh05/RAFIQ/issues/104) covers REP-02 evide
 uv run --locked python -m fixture.mcp_reports --database .venv/mcp-qualification.sqlite3
 ```
 
-For the local handoff, Driver A supplies the observed synthetic session reference `10000000-0000-4000-8000-000000000003` directly to the client. From the repository root, run the following and approve **Author reports**. This grant lists the three report job tools. The session reference does not grant access on its own, and the service still checks ownership and source eligibility.
+For the local handoff, Driver A supplies the observed synthetic session reference `10000000-0000-4000-8000-000000000003` directly to the client. From the repository root, run the following and approve **Author reports**. The grant exposes start, status, input retrieval, and draft submission. The service checks ownership and current eligibility for the supplied session reference.
 
 ```powershell
 python ops/validation/mcp_reference_client.py --scope reports:author --exercise-report 10000000-0000-4000-8000-000000000003 --report-request-id 22a58e95-319b-4b68-8533-da0295bedcd1
 ```
 
-The client retries the start request, polls the same opaque job and prints `Report evidence: session-1, 3 figures`. Rerun with the same request ID to reopen that job after reconnecting while the initiating grant and source are eligible. For personal-trend qualification, the test suite uses a custom inclusive UTC date range, the two supplied synthetic session references and the checked synthetic aggregate. The prepared-evidence job state `ready` allows retrieval of that job's template and figures. Draft submission and publication have separate acceptance criteria.
+The client retries the start request, polls the same opaque job and prints `Report evidence: session-1, 3 figures`. Rerun with the same request ID to reopen that job after reconnecting while the initiating grant and source are eligible. The fixture also checks personal-trend evidence for a custom inclusive UTC date range and two selected sessions.
 
 The R fixture test regenerates both synthetic trend figures from the versioned session coverage and checks them against the bundled results. The HTTP suite exercises both report kinds, checks an interrupted lease and rejects publication by a stale generation. It also checks account suspension, source expiry, revoked grants, cross-driver and cross-client requests, and calls made with browser, chat-audience or read-only authority.
+
+## Submit and review a checked report
+
+For [#105](https://github.com/alisameh05/RAFIQ/issues/105), add `--submit-report` to the preceding reference-client command. It submits a stale template, verifies revision feedback, corrects the draft under a new submission ID and retries that accepted ID. After the worker publishes, open [Reports on the local fixture](http://127.0.0.1:8765/account/reports) as Driver A and select **Review report**. Expand each finding's evidence with Enter or Space. **Back to reports** returns focus to the original row when it remains eligible. A signed-in Driver B sees the same unavailable screen for this report and for an unknown identifier.
+
+### Local contract for review
+
+| Boundary | Fixture behavior and fields |
+| --- | --- |
+| Prepared inputs | `get_report_inputs` adds `inputVersion` (`report-input-1`), `draftVersion` (`report-draft-1`), `sectionVersions`, `allowedTitles` and `claimOptions` to the frozen evidence response. Every claim option names a section and one evidence ID. The session template groups usable coverage under `coverage` and incident count and drowsiness duration under `incidents`. The trend template groups the synthetic coverage mean under `trend`. Each of those sections has version `1`. |
+| Draft | `submit_report_draft` takes the input, draft and template versions, with a section version per finding. Titles and claims come from the approved options. A finding may join approved sentences in the order of its same-section citations. The worker inserts every figure from frozen evidence. The tool returns up to 20 safe field errors for a revision. An identical submission ID and body replays the recorded outcome with current job state. A corrected draft uses a new ID. |
+| Publication | One accepted draft per job. The worker checks the current lease generation, active account, original authoring grant and eligible frozen sources before writing one snapshot. The agent receives a job state and can retrieve its approved inputs while eligible. Before any draft arrives, agent state `ready` means the #104 evidence is prepared. Only an authorized owner sees a review link after publication. |
+| List and lifecycle | D17 orders rows by creation time descending and opaque job ID descending as the tie-breaker. A cursor is bound to the current driver. D17 rechecks visible pages on refresh, pagination and when the window regains focus. A snapshot remains available to its eligible owner after revocation of the external agent's author grant. Revocation blocks uncompleted publication. Source loss withdraws a ready report immediately. Report expiry is capped at the earliest required source expiry. The local fixture can retain safe owner-only terminal status for up to 30 days beyond the job or report retention boundary. |
+| Review and display | D18 exposes `report-snapshot-1`, the selected sessions' calendar-date span and time zone, scoped evidence links, methods, versions and limitations. For the trend mean, the provenance links only to sessions with measurable coverage, while the scope and limitations account for every selected session. The session coverage figure uses its frozen R denominator in milliseconds when available. An unreadable snapshot has no review or export affordance. Export artifact generation is the next report slice. |
+
+The table records the implementation proposed for Reports, Analytics, Identity and Product UI review. Hosted approval of the versioned draft, mapping, lifecycle projection and display fields remains an explicit Phase 6 decision. The loopback test uses checked synthetic fixtures and does not exercise hosted Clerk, ANA-01 or export infrastructure.
 
 ## Verification
 
@@ -83,6 +99,7 @@ npm run test:e2e -- mcp-local.spec.ts
 | Return and revocation | The browser loses a committed consent response, reloads its receipt, retries an interrupted handoff and completes the return to the reference client. Revocation denies the removed scope immediately and preserves the other scope. Reauthorizing the removed scope leaves previously issued tokens denied for that permission. A revocation before the return invalidates the pending authorization. |
 | MCP client and tools | Reference Client 1.1.0 negotiates `2026-07-28`. The browser qualification exercises all four driving reads through the client. The HTTP qualification checks the exact data fields and safe failures for mismatched identities, cursors, expired sources and revoked grants. |
 | Keyboard and reflow | Chromium at 320 CSS px with reduced motion checked consent controls, receipt focus, endpoint copy, setup disclosure, cancel focus and both revocations. Focus moves to the surviving permission and then to the MCP clients heading. |
+| Draft and review | The reference-client journey covers revision and publication. The HTTP checks cover stale versions, fabricated claims, extra fields, foreign citations, concurrent first submission and a dropped response, lease reclaim, last-moment authority loss, creation-order paging, trend provenance, owner-only review and incomplete snapshots. The browser checks independently open evidence panels, jump to a source, restore focus on a later page and clear Driver A’s list after an account switch. |
 
 ## Clerk development qualification
 

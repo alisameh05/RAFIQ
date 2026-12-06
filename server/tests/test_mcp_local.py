@@ -1,8 +1,9 @@
 """Exercise the loopback OAuth and MCP HTTP boundaries with synthetic drivers."""
 
 from base64 import urlsafe_b64encode
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
-from threading import Thread
+from threading import Barrier, Thread
 from time import monotonic, sleep, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -22,7 +23,7 @@ from fixture.mcp_reports import LEASE_SECONDS, claim_report, complete_report
 
 
 READ_TOOLS = {"list_sessions", "get_session_summary", "get_session_analytics", "list_session_events"}
-REPORT_TOOLS = {"start_report", "get_report_status", "get_report_inputs"}
+REPORT_TOOLS = {"start_report", "get_report_status", "get_report_inputs", "submit_report_draft"}
 PAUSED = "10000000-0000-4000-8000-000000000001"
 LOST = "10000000-0000-4000-8000-000000000002"
 OBSERVED = "10000000-0000-4000-8000-000000000003"
@@ -158,6 +159,265 @@ def start_session(session_id=OBSERVED):
     return {"requestId": str(uuid4()), "kind": "session", "sessionId": session_id}
 
 
+def draft_for(inputs, *options):
+    findings = [{"sectionId": option["sectionId"], "sectionVersion": inputs["sectionVersions"][option["sectionId"]],
+                 "claim": option["claim"], "evidenceIds": [option["evidenceId"]]} for option in options]
+    return {"jobId": inputs["jobId"], "submissionId": str(uuid4()), "inputVersion": inputs["inputVersion"],
+            "draftVersion": inputs["draftVersion"], "templateVersion": inputs["template"]["version"],
+            "title": inputs["allowedTitles"][0], "findings": findings}
+
+
+def test_rejected_draft_can_be_corrected_and_only_owner_reads_checked_report(local, tmp_path):
+    owner = Browser(local)
+    owner.sign_in("driver-a")
+    access = owner.approve("reports:author")["access_token"]
+    database = tmp_path / "mcp.sqlite3"
+    job = report_result(owner, access, "start_report", start_session())
+    assert complete_report(database, claim_report(database))
+    query = {"jobId": job["jobId"]}
+    inputs = report_result(owner, access, "get_report_inputs", query)
+    figure = next(item for item in inputs["evidence"] if item["figure"]["metricCode"] == "incidentCount")
+    draft = query | {
+        "submissionId": str(uuid4()), "inputVersion": "report-input-1", "draftVersion": "report-draft-1",
+        "templateVersion": "session-1", "title": "Controlled session review",
+        "findings": [{"sectionId": "incidents", "sectionVersion": "1", "evidenceIds": [figure["evidenceId"]],
+                      "claim": "The session recorded 999 qualifying incidents."}],
+    }
+    rejected = report_result(owner, access, "submit_report_draft", draft)
+    assert rejected == {"job": query | {"state": "revisionRequired"}, "outcome": "revisionRequired",
+                        "errors": [{"pointer": "/findings/0/claim", "code": "unsupportedClaim"}]}
+    draft["submissionId"] = str(uuid4())
+    draft["findings"][0]["claim"] = "The session recorded a qualifying incident."
+    accepted = report_result(owner, access, "submit_report_draft", draft)
+    assert accepted == {"job": query | {"state": "processing"}, "outcome": "accepted"}
+    assert complete_report(database, claim_report(database))
+    items = json.load(owner.request("/api/v1/reports"))["items"]
+    assert len(items) == 1 and items[0]["job"]["state"] == "ready"
+    path = "/api/v1/reports/" + items[0]["reportId"]
+    snapshot = json.load(owner.request(path))
+    assert snapshot["findings"][0]["figures"][0]["metric"]["value"] == 1
+    other = Browser(local)
+    other.sign_in("driver-b")
+    assert other.request(path).code == 404
+    assert Browser(local).request(path, headers={"Authorization": "Bearer " + access}).code == 401
+    assert owner.rpc(access, "tools/call", "get_report", {"reportId": snapshot["reportId"]}).code == 400
+    assert owner.request(path, headers={"Authorization": "Bearer " + access}).code == 401
+
+
+def test_draft_feedback_is_bounded_to_approved_versions_fields_and_evidence(local, tmp_path):
+    owner = Browser(local)
+    owner.sign_in("driver-a")
+    access = owner.approve("reports:author")["access_token"]
+    database = tmp_path / "mcp.sqlite3"
+    jobs = [report_result(owner, access, "start_report", start_session()) for _ in range(2)]
+    for _ in jobs:
+        assert complete_report(database, claim_report(database))
+    inputs, foreign = [report_result(owner, access, "get_report_inputs", {"jobId": job["jobId"]}) for job in jobs]
+    coverage, incident, duration = inputs["claimOptions"]
+    draft = draft_for(inputs, incident)
+    finding = draft["findings"][0]
+    cases = [
+        ({"templateVersion": "session-0"}, "/templateVersion", "unsupportedVersion"),
+        ({"inputVersion": "old"}, "/inputVersion", "unsupportedVersion"),
+        ({"draftVersion": "old"}, "/draftVersion", "unsupportedVersion"),
+        ({"title": "999 incidents"}, "/title", "unsupportedTitle"),
+        ({"extra": "untrusted draft content"}, "/", "invalidField"),
+        ({"findings": [finding | {"sectionId": "unknown"}]}, "/findings/0/sectionId", "unknownSection"),
+        ({"findings": [finding | {"sectionVersion": "2"}]}, "/findings/0/sectionVersion", "unsupportedVersion"),
+        ({"findings": [finding | {"evidenceIds": [foreign["evidence"][1]["evidenceId"]]}]},
+         "/findings/0/evidenceIds", "invalidEvidence"),
+        ({"findings": [finding | {"evidenceIds": [coverage["evidenceId"]]}]}, "/findings/0/evidenceIds", "invalidEvidence"),
+        ({"findings": [finding | {"claim": "The session had proven unsafe driving."}]},
+         "/findings/0/claim", "unsupportedClaim"),
+        ({"findings": [finding | {"inventedNumbers": [42]}]}, "/findings/0", "invalidField"),
+    ]
+    for changes, pointer, code in cases:
+        submission = draft | changes | {"submissionId": str(uuid4())}
+        result = report_result(owner, access, "submit_report_draft", submission)
+        assert result["outcome"] == "revisionRequired"
+        assert result["errors"] == [{"pointer": pointer, "code": code}]
+        assert report_result(owner, access, "submit_report_draft", submission) == result
+        assert report_result(owner, access, "submit_report_draft", submission | {"title": "Different"})["code"] == "conflict"
+    many_errors = draft | {"submissionId": str(uuid4()), "inputVersion": "stale", "draftVersion": "stale",
+                           "templateVersion": "stale", "title": "999 incidents",
+                           "findings": [finding | {"sectionId": "unknown"}] * 20}
+    feedback = report_result(owner, access, "submit_report_draft", many_errors)
+    assert feedback["outcome"] == "revisionRequired" and len(feedback["errors"]) == 20
+    assert report_result(owner, access, "submit_report_draft", many_errors) == feedback
+    assert all(item["reportId"] is None for item in json.load(owner.request("/api/v1/reports"))["items"])
+    combined = finding | {"claim": incident["claim"] + " " + duration["claim"],
+                          "evidenceIds": [incident["evidenceId"], duration["evidenceId"]]}
+    assert report_result(owner, access, "submit_report_draft", draft | {"findings": [combined]})["outcome"] == "accepted"
+    assert complete_report(database, claim_report(database))
+    item = json.load(owner.request("/api/v1/reports"))["items"][1]
+    snapshot = json.load(owner.request("/api/v1/reports/" + item["reportId"]))
+    assert [figure["metric"]["value"] for figure in snapshot["findings"][0]["figures"]] == [1, 2000]
+
+
+def test_concurrent_and_dropped_drafts_publish_once_under_the_current_lease(local, tmp_path):
+    owner = Browser(local)
+    owner.sign_in("driver-a")
+    access = owner.approve("reports:author")["access_token"]
+    read_access = owner.approve("driving:read")["access_token"]
+    database = tmp_path / "mcp.sqlite3"
+    queued = report_result(owner, access, "start_report", start_session())
+    job = {"jobId": queued["jobId"]}
+    assert complete_report(database, claim_report(database))
+    inputs = report_result(owner, access, "get_report_inputs", job)
+    draft = draft_for(inputs, inputs["claimOptions"][0])
+    second = Browser(local)
+    second.client = "https://second-client.example/metadata.json"
+    second.redirect = "http://127.0.0.1:8767/callback"
+    second.sign_in("driver-a")
+    other_access = second.approve("reports:author")["access_token"]
+    assert report_result(second, other_access, "submit_report_draft", draft)["code"] == "resourceUnavailable"
+    assert owner.rpc(read_access, "tools/call", "submit_report_draft", draft).code == 403
+    assert owner.request("/mcp", payload=b"{}").code == 401
+
+    barrier = Barrier(5, timeout=5)
+
+    def submit_attempt(attempt):
+        client = Browser(local)
+        barrier.wait()
+        if attempt == 0:
+            with client.rpc(access, "tools/call", "submit_report_draft", draft) as dropped:
+                assert dropped.code == 200
+            return None
+        return report_result(client, access, "submit_report_draft", draft)
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        dropped, *results = pool.map(submit_attempt, range(5))
+    assert dropped is None
+    assert results == [{"job": job | {"state": "processing"}, "outcome": "accepted"}] * 4
+    assert report_result(owner, access, "submit_report_draft", draft | {"submissionId": str(uuid4())})["code"] == "conflict"
+    first = claim_report(database)
+    assert first and first.job_id == job["jobId"]
+    reclaim_clock = lambda: time() + LEASE_SECONDS
+    reclaimed = claim_report(database, reclaim_clock)
+    assert reclaimed and reclaimed.job_id == first.job_id
+    assert not complete_report(database, first, reclaim_clock)
+    assert complete_report(database, reclaimed, reclaim_clock)
+    assert not complete_report(database, reclaimed, reclaim_clock)
+    assert report_result(owner, access, "submit_report_draft", draft) == {
+        "job": job | {"state": "ready"}, "outcome": "accepted",
+    }
+    result = json.load(owner.request("/api/v1/reports"))["items"]
+    assert len(result) == 1 and result[0]["reportId"]
+    snapshot = json.load(owner.request("/api/v1/reports/" + result[0]["reportId"]))
+    [coverage] = snapshot["findings"][0]["figures"]
+    assert coverage["metric"]["denominator"] == 8000 and coverage["denominatorUnit"] == "ms"
+    assert claim_report(database, reclaim_clock) is None
+
+
+@pytest.mark.parametrize("loss", ["grant", "source", "account"])
+def test_publication_rechecks_current_grant_account_and_sources(local, tmp_path, loss):
+    owner = Browser(local)
+    owner.sign_in("driver-a")
+    access = owner.approve("reports:author")["access_token"]
+    database = tmp_path / "mcp.sqlite3"
+    queued = report_result(owner, access, "start_report", start_session())
+    job = {"jobId": queued["jobId"]}
+    assert complete_report(database, claim_report(database))
+    inputs = report_result(owner, access, "get_report_inputs", job)
+    draft = draft_for(inputs, inputs["claimOptions"][0])
+    assert report_result(owner, access, "submit_report_draft", draft)["outcome"] == "accepted"
+    lease = claim_report(database)
+    if loss == "grant":
+        grant = owner.grants()[0]["grantId"]
+        assert owner.request("/api/v1/connections/mcp/grants/" + grant, method="DELETE",
+                             headers={"Origin": local}).code == 204
+        assert owner.rpc(access, "tools/call", "submit_report_draft", draft).code == 403
+    elif loss == "source":
+        with sqlite3.connect(database) as db:
+            db.execute("UPDATE driving_sessions SET expires=0 WHERE id=?", (OBSERVED,))
+    else:
+        with sqlite3.connect(database) as db:
+            db.execute("UPDATE report_accounts SET active=0 WHERE driver='driver-a'")
+    assert not complete_report(database, lease)
+    response = owner.request("/api/v1/reports")
+    if loss == "account":
+        assert response.code == 403
+    else:
+        [item] = json.load(response)["items"]
+        assert item["job"]["state"] == "blocked" and item["reportId"] is None
+
+
+def test_reports_keep_creation_order_and_hide_ineligible_snapshots(local, tmp_path):
+    owner = Browser(local)
+    owner.sign_in("driver-a")
+    access = owner.approve("reports:author")["access_token"]
+    database = tmp_path / "mcp.sqlite3"
+    trend_scope = {"range": {"kind": "allHistory"}, "timeZone": "UTC", "behaviors": []}
+    older = report_result(owner, access, "start_report",
+                          {"requestId": str(uuid4()), "kind": "personalTrend", "scope": trend_scope})
+    newer = report_result(owner, access, "start_report", start_session())
+    first = json.load(owner.request("/api/v1/reports?limit=1"))
+    cursor = first["nextCursor"]
+    assert first["items"][0]["job"]["jobId"] == newer["jobId"] and cursor
+    assert complete_report(database, claim_report(database))
+    assert complete_report(database, claim_report(database))
+    inputs = report_result(owner, access, "get_report_inputs", {"jobId": older["jobId"]})
+    assert report_result(owner, access, "submit_report_draft",
+                         draft_for(inputs, inputs["claimOptions"][0]))["outcome"] == "accepted"
+    assert complete_report(database, claim_report(database))
+    assert json.load(owner.request("/api/v1/reports?limit=1"))["nextCursor"] == cursor
+    second = json.load(owner.request("/api/v1/reports?limit=1&cursor=" + cursor))
+    assert second["nextCursor"] is None
+    [item] = second["items"]
+    assert item["job"]["jobId"] == older["jobId"] and item["job"]["state"] == "ready"
+    path = "/api/v1/reports/" + item["reportId"]
+    html = "/account/reports/" + item["reportId"]
+    snapshot = json.load(owner.request(path))
+    [figure] = snapshot["findings"][0]["figures"]
+    assert figure["metric"]["value"] == .375 and figure["metric"]["sampleSize"] == 2
+    assert figure["sourceSessionIds"] == [LOST, OBSERVED]
+    assert snapshot["scope"] == {"from": "2026-11-10", "through": "2026-11-10", "timeZone": "UTC"}
+    assert snapshot["version"] == "report-snapshot-1"
+    other = Browser(local)
+    other.sign_in("driver-b")
+    assert other.request("/api/v1/reports?limit=1&cursor=" + cursor).code == 400
+    assert other.request("/api/v1/report-jobs/" + older["jobId"]).code == 404
+    assert other.request(html).read() == owner.request("/account/reports/" + str(uuid4())).read()
+
+    grant = owner.grants()[0]["grantId"]
+    assert owner.request("/api/v1/connections/mcp/grants/" + grant, method="DELETE",
+                         headers={"Origin": local}).code == 204
+    assert owner.request(path).code == 200
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE report_snapshots SET snapshot='{}' WHERE id=?", (item["reportId"],))
+    assert owner.request(path).code == 503
+    assert b"Export is unavailable" in owner.request(html).read()
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE driving_sessions SET expires=0 WHERE id=?", (LOST,))
+    withdrawal = json.load(owner.request("/api/v1/report-jobs/" + older["jobId"]))
+    assert withdrawal["job"]["state"] == "withdrawn" and withdrawal["reportId"] is None
+    assert owner.request(path).code == 404
+    assert b"Report withdrawn" in owner.request(html).read()
+    assert b"Report unavailable" in other.request(html).read()
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE report_jobs SET expires=? WHERE id=?", (time() - 1, newer["jobId"]))
+    expired = json.load(owner.request("/api/v1/report-jobs/" + newer["jobId"]))
+    assert expired["job"]["state"] == "expired" and expired["reportId"] is None
+
+
+def test_prepared_job_without_a_frozen_display_period_can_be_published(local, tmp_path):
+    owner = Browser(local)
+    owner.sign_in("driver-a")
+    access = owner.approve("reports:author")["access_token"]
+    database = tmp_path / "mcp.sqlite3"
+    started = report_result(owner, access, "start_report", start_session())
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE report_jobs SET plan=json_remove(plan, '$.displayScope') WHERE id=?", (started["jobId"],))
+    assert complete_report(database, claim_report(database))
+    inputs = report_result(owner, access, "get_report_inputs", {"jobId": started["jobId"]})
+    assert report_result(owner, access, "submit_report_draft",
+                         draft_for(inputs, inputs["claimOptions"][0]))["outcome"] == "accepted"
+    assert complete_report(database, claim_report(database))
+    [item] = json.load(owner.request("/api/v1/reports"))["items"]
+    snapshot = json.load(owner.request("/api/v1/reports/" + item["reportId"]))
+    assert snapshot["scope"] == {"from": "2026-11-10", "through": "2026-11-10", "timeZone": "UTC"}
+
+
 def test_author_reopens_frozen_session_inputs_after_worker_lease_recovery(local, tmp_path):
     browser = Browser(local)
     browser.sign_in("driver-a")
@@ -176,7 +436,7 @@ def test_author_reopens_frozen_session_inputs_after_worker_lease_recovery(local,
     assert report_result(browser, access, "get_report_inputs", job)["code"] == "notReady"
     assert browser.rpc(access, "tools/call", "list_sessions").code == 403
     assert browser.rpc(access, "tools/call", "get_session_summary", {"sessionId": OBSERVED}).code == 403
-    assert browser.rpc(access, "tools/call", "submit_report_draft", {}).code == 400
+    assert report_result(browser, access, "submit_report_draft", {})["code"] == "invalidInput"
 
     database = tmp_path / "mcp.sqlite3"
     first = claim_report(database)
@@ -203,14 +463,17 @@ def test_author_reopens_frozen_session_inputs_after_worker_lease_recovery(local,
     current = reopened.approve("reports:author")["access_token"]
     assert report_result(reopened, current, "start_report", request) == job | {"state": "ready"}
     inputs = report_result(reopened, current, "get_report_inputs", job)
-    assert set(inputs) == {"jobId", "template", "scopeSessionIds", "evidence", "limitations"}
+    assert set(inputs) == {"jobId", "template", "scopeSessionIds", "evidence", "limitations", "inputVersion",
+                           "draftVersion", "sectionVersions", "allowedTitles", "claimOptions"}
     assert inputs["jobId"] == job["jobId"]
     assert inputs["template"] == {"kind": "session", "version": "session-1", "sectionIds": ["coverage", "incidents"]}
     assert inputs["scopeSessionIds"] == [OBSERVED]
     assert inputs["limitations"] == ["This report describes one controlled session."]
     assert len({item["evidenceId"] for item in inputs["evidence"]}) == 3
-    assert all(set(item) == {"evidenceId", "sessionId", "figure"} and item["sessionId"] == OBSERVED
-               for item in inputs["evidence"])
+    coverage, incident, duration = inputs["evidence"]
+    assert all(item["sessionId"] == OBSERVED for item in (coverage, incident, duration))
+    assert set(coverage) == {"evidenceId", "sessionId", "figure", "denominatorMs"} and coverage["denominatorMs"] == 8000
+    assert set(incident) == set(duration) == {"evidenceId", "sessionId", "figure"}
     assert [item["figure"] for item in inputs["evidence"]] == [
         {"metricCode": "usableCoverage", "value": 0.75, "unit": "ratio", "method": "usableOverMonitored"},
         {"metricCode": "incidentCount", "value": 1, "unit": "count", "method": "distinctIncidents"},

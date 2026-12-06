@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test';
 
 const origin = process.env.RAFIQ_MCP_ORIGIN;
 
-test('reference client completes keyboard consent and Connections revokes one permission at narrow reflow', async ({
+test('reference client completes consent, driver report review and independent revocation at narrow reflow', async ({
   page, context,
 }) => {
   test.skip(!origin, 'Start the loopback MCP fixture and set RAFIQ_MCP_ORIGIN.');
@@ -16,7 +16,7 @@ test('reference client completes keyboard consent and Connections revokes one pe
 
   const client = spawn(process.env.RAFIQ_MCP_PYTHON ?? 'python', [
     path.resolve('../ops/validation/mcp_reference_client.py'), '--endpoint', origin + '/mcp', '--print-url', '--exercise-reads',
-    '--exercise-report', '10000000-0000-4000-8000-000000000003',
+    '--exercise-report', '10000000-0000-4000-8000-000000000003', '--submit-report',
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
   const finished = once(client, 'exit');
   let output = '';
@@ -84,9 +84,88 @@ test('reference client completes keyboard consent and Connections revokes one pe
     expect(evidence).toContain('RAFIQ Reference Client 1.1.0 | Streamable HTTP 2026-07-28');
     expect(evidence).toContain('Granted: driving:read reports:author | refreshed: driving:read reports:author | tools: ' +
       "['list_sessions', 'get_session_summary', 'get_session_analytics', 'list_session_events', " +
-      "'start_report', 'get_report_status', 'get_report_inputs']");
+      "'start_report', 'get_report_status', 'get_report_inputs', 'submit_report_draft']");
     expect(evidence).toContain('Driving reads: 3 sessions, 2 with metrics, 2 events');
     expect(evidence).toContain('Report evidence: session-1, 3 figures');
+    expect(evidence).toContain('Report draft: stale template rejected, corrected draft published for driver review');
+
+    const nextClient = spawn(process.env.RAFIQ_MCP_PYTHON ?? 'python', [
+      path.resolve('../ops/validation/mcp_reference_client.py'), '--endpoint', origin + '/mcp', '--print-url',
+      '--scope', 'reports:author', '--exercise-report', '10000000-0000-4000-8000-000000000003',
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const nextFinished = once(nextClient, 'exit');
+    let nextOutput = '';
+    let nextErrors = '';
+    nextClient.stdout.setEncoding('utf8').on('data', (chunk: string) => { nextOutput += chunk; });
+    nextClient.stderr.setEncoding('utf8').on('data', (chunk: string) => { nextErrors += chunk; });
+    try {
+      const nextAuthorization = () => nextOutput.match(/https?:\/\/[^\s]+/)?.[0];
+      await expect.poll(nextAuthorization, { timeout: 15_000 }).toBeTruthy();
+      await page.goto(nextAuthorization()!);
+      await page.getByRole('checkbox', { name: 'Author reports' }).press('Space');
+      await page.getByRole('button', { name: 'Allow selected permissions' }).press('Enter');
+      await page.getByRole('link', { name: 'Return to client' }).press('Enter');
+      const [nextExit] = await nextFinished;
+      expect(nextExit, nextErrors).toBe(0);
+    } finally {
+      nextClient.kill();
+    }
+
+    await page.goto(origin + '/account/reports?limit=1');
+    await expect(page.getByText('Processing', { exact: true })).toBeVisible();
+    const loadMore = page.getByRole('link', { name: 'Load more reports' });
+    await loadMore.press('Enter');
+    const report = page.getByRole('link', { name: /Review report · Session report/ }).first();
+    await expect(report).toBeVisible();
+    await expect(page.getByText('Ready to review').first()).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await report.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Session report', exact: true })).toBeFocused();
+    await expect(page.getByText('0.75 ratio.', { exact: false })).toBeVisible();
+    await expect(page.getByText(/Denominator 8000 ms/)).toBeVisible();
+    const firstEvidence = page.getByText('Show evidence', { exact: true }).nth(0);
+    const secondEvidence = page.getByText('Show evidence', { exact: true }).nth(1);
+    await firstEvidence.press('Enter');
+    await secondEvidence.press('Space');
+    await expect(page.getByRole('link', { name: 'Source 1', exact: true })).toHaveCount(2);
+    await page.getByRole('link', { name: 'Source 1', exact: true }).first().press('Enter');
+    await expect(page.locator('#source-1')).toBeFocused();
+    await expect(page.getByRole('heading', { name: 'Limitations' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    const reportUrl = page.url();
+    await page.getByRole('link', { name: 'Back to reports' }).press('Enter');
+    await expect(report).toBeFocused();
+    await page.goto(origin + '/account/reports?limit=1');
+    await loadMore.press('Enter');
+    await report.press('Enter');
+    await page.goBack();
+    await expect(report).toBeFocused();
+    const other = await page.context().browser()!.newPage();
+    try {
+      await other.goto(origin + '/account/reports');
+      await other.getByRole('button', { name: 'Sign in as Driver B' }).press('Enter');
+      await expect(other.getByRole('heading', { name: 'No reports available' })).toBeVisible();
+      await expect(other.getByRole('link', { name: 'Open Connections' })).toBeVisible();
+      await other.goto(reportUrl);
+      await expect(other.getByRole('heading', { name: 'Report unavailable' })).toBeFocused();
+    } finally {
+      await other.close();
+    }
+
+    await page.goto(origin + '/account/reports?limit=1');
+    const switched = await context.newPage();
+    try {
+      await switched.goto(origin + '/account/connections');
+      await switched.getByRole('button', { name: 'Switch to Driver B' }).press('Enter');
+      await expect(switched.getByText('Signed in as Driver B')).toBeVisible();
+      if (await loadMore.isVisible()) await loadMore.press('Enter');
+      await expect(page.getByRole('heading', { name: 'No reports available' })).toBeVisible();
+      await switched.goto(origin + '/account/connections');
+      await switched.getByRole('button', { name: 'Switch to Driver A' }).press('Enter');
+      await expect(switched.getByText('Signed in as Driver A')).toBeVisible();
+    } finally {
+      await switched.close();
+    }
 
     await page.goto(origin + '/account/connections');
     await expect(page.getByRole('heading', { name: 'Connections' })).toBeFocused();

@@ -22,14 +22,22 @@ EXCLUSIONS = ("These permissions exclude media, clip links, measurement series, 
               "enable recording, create share links or invoke Emergency Mode.")
 
 
-def page(title, content, status=200):
+def page(title, content, status=200, *, workspace=None, before_heading=""):
+    main_class = ' class="reports-workspace"' if workspace == "Reports" else ""
+    navigation = '<span>Local synthetic fixture</span>'
+    if workspace:
+        connections = ' aria-current="page"' if workspace == "Connections" else ""
+        reports = ' aria-current="page"' if workspace == "Reports" else ""
+        navigation = f"""<nav aria-label="Private workspace">
+<a href="/account/connections"{connections}>Connections</a><a href="/account/reports"{reports}>Reports</a></nav>"""
     return HTMLResponse(f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · RAFIQ</title><link rel="stylesheet" href="/assets/mcp.css">
+<title>{escape(title)} · RAFIQ</title><link rel="stylesheet" href="/assets/mcp.css">
 <script src="/assets/mcp.js" defer></script></head>
 <body><a class="skip" href="#content">Skip to content</a>
-<header><a href="/account/connections">RAFIQ</a><span>Local synthetic fixture</span></header>
-<main id="content"><h1 tabindex="-1" data-focus>{title}</h1>{content}</main></body></html>""", status)
+<header><a href="/account/connections">RAFIQ</a>{navigation}</header>
+<main id="content"{main_class} tabindex="-1">{before_heading}
+<h1 tabindex="-1" data-focus>{escape(title)}</h1>{content}</main></body></html>""", status)
 
 
 def sign_in_page(continuation):
@@ -138,4 +146,4 @@ def connections_page(endpoint, driver, drivers, clients, grants, revoked=None):
 </ol><p>{EXCLUSIONS}</p></details>
 {status}{client_list}</section>
 <form action="/sign-in" method="post"><input type="hidden" name="continue" value="/account/connections">
-{other}</form>""")
+{other}</form>""", workspace="Connections")

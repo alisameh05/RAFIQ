@@ -10,7 +10,7 @@ from time import monotonic, sleep
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 import webbrowser
 
 
@@ -81,7 +81,7 @@ def exercise_reads(resource, access_token):
     print(f"Driving reads: {len(sessions)} sessions, {analytics_count} with metrics, {event_count} events")
 
 
-def exercise_report(resource, access_token, session_id, request_id):
+def exercise_report(resource, access_token, session_id, request_id, submit):
     def tool(name, **arguments):
         result = call(resource, access_token, "tools/call", name=name, arguments=arguments)
         if result.get("isError"):
@@ -94,16 +94,39 @@ def exercise_report(resource, access_token, session_id, request_id):
     query = {"jobId": job["jobId"]}
     if tool("start_report", **start)["jobId"] != job["jobId"]:
         raise SystemExit("Retry selected a different report job.")
-    deadline = monotonic() + 10
-    while job["state"] in ("queued", "processing") and monotonic() < deadline:
-        sleep(0.2)
-        job = tool("get_report_status", **query)
-    if job["state"] != "ready":
+    def settled(job):
+        deadline = monotonic() + 10
+        while job["state"] in ("queued", "processing") and monotonic() < deadline:
+            sleep(0.2)
+            job = tool("get_report_status", **query)
+        return job
+
+    job = settled(job)
+    if job["state"] not in {"ready", "revisionRequired"}:
         raise SystemExit(f"Report evidence is unavailable ({job['state']}).")
     inputs = tool("get_report_inputs", **query)
     if inputs["jobId"] != query["jobId"] or inputs["scopeSessionIds"] != [str(session_id)]:
         raise SystemExit("Report inputs refer to a different job or source.")
     print(f"Report evidence: {inputs['template']['version']}, {len(inputs['evidence'])} figures")
+    if not submit:
+        return
+    findings = [{"sectionId": item["sectionId"], "sectionVersion": inputs["sectionVersions"][item["sectionId"]],
+                 "claim": item["claim"], "evidenceIds": [item["evidenceId"]]} for item in inputs["claimOptions"]]
+    if not findings:
+        raise SystemExit("No supported findings are available for this job.")
+    draft = {**query, "templateVersion": inputs["template"]["version"], "inputVersion": inputs["inputVersion"],
+             "draftVersion": inputs["draftVersion"], "title": inputs["allowedTitles"][0], "findings": findings}
+    rejected = tool("submit_report_draft", **(draft | {"submissionId": str(uuid5(request_id, "rejected")),
+                                                       "templateVersion": "stale-template"}))
+    if rejected["outcome"] != "revisionRequired":
+        raise SystemExit("The stale template did not receive revision feedback.")
+    draft["submissionId"] = str(uuid5(request_id, "corrected"))
+    result = tool("submit_report_draft", **draft)
+    repeated = tool("submit_report_draft", **draft)
+    if (result["outcome"] != "accepted" or repeated["outcome"] != "accepted"
+            or settled(repeated["job"]) != query | {"state": "ready"}):
+        raise SystemExit("The corrected submission did not reach the ready state.")
+    print("Report draft: stale template rejected, corrected draft published for driver review")
 
 
 def main():
@@ -115,7 +138,10 @@ def main():
     parser.add_argument("--exercise-report", type=UUID, metavar="SESSION_ID",
                         help="Prepare evidence for a synthetic session reference supplied by the driver")
     parser.add_argument("--report-request-id", type=UUID, help="Reuse a request ID to reopen an existing evidence job")
+    parser.add_argument("--submit-report", action="store_true", help="Exercise draft rejection and publication")
     args = parser.parse_args()
+    if args.submit_report and not args.exercise_report:
+        parser.error("--submit-report requires --exercise-report")
     target = urlsplit(args.endpoint)
     if target.hostname != "127.0.0.1" or not target.port or args.endpoint != f"http://127.0.0.1:{target.port}/mcp":
         parser.error("Enter the configured loopback MCP endpoint")
@@ -201,7 +227,7 @@ def main():
         if "reports:author" not in refreshed["scope"].split():
             raise SystemExit("The exercise requires reports:author.")
         exercise_report(args.endpoint, refreshed["access_token"], args.exercise_report,
-                        args.report_request_id or uuid4())
+                        args.report_request_id or uuid4(), args.submit_report)
 
 
 if __name__ == "__main__":

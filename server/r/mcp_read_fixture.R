@@ -27,9 +27,12 @@ results <- lapply(names(sources), function(name) {
   source$sessionId <- sprintf("10000000-0000-4000-8000-%012d", sessionNumbers[[name]])
   summary <- summarize_session(source, 8000, "drowsiness")
   kpis <- summary$kpis
+  coverage <- kpis$coverage$overall
   data.frame(sessionId = summary$sessionId, methodVersion = "session-summary-v1",
              catalog = summary$versions$catalog, model = summary$versions$model, policy = summary$versions$policy,
-             usableCoverage = number(kpis$coverage$overall), incidentCount = number(kpis$incidents),
+             usableCoverage = number(coverage),
+             coverageDenominatorMs = if (is.null(coverage$denominator)) NA else coverage$denominator,
+             incidentCount = number(kpis$incidents),
              behaviorDurationMs = number(kpis$behaviorDurationMs),
              recordedDrowsinessCount = length(source$detections),
              recordedIncidentCount = length(source$incidents))
