@@ -15,8 +15,11 @@ from typing import Annotated, Literal, NotRequired
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BeforeValidator, Field, TypeAdapter
+from pydantic import BeforeValidator, Field, TypeAdapter, ValidationError
 
+from fixture.mcp_report_drafts import (
+    MAX_REVISION_ERRORS, Draft, FieldError, authoring_options, checked_snapshot, timestamp, validate_draft,
+)
 from fixture.mcp_reads import (
     ELIGIBLE_SESSIONS, METRICS, Metric, Object, Ratio, ReadProblem, ReadTool, WireUuid, call_tool, validated_metrics,
 )
@@ -78,7 +81,7 @@ class JobId(Object):
 
 
 class Status(JobId):
-    state: Literal["queued", "processing", "ready", "blocked", "failed"]
+    state: Literal["queued", "processing", "ready", "revisionRequired", "blocked", "failed"]
 
 
 class Template(Object):
@@ -91,6 +94,7 @@ class Evidence(Object):
     evidenceId: Identifier
     sessionId: WireUuid | None
     figure: Metric
+    denominatorMs: NotRequired[Annotated[int, Field(gt=0)]]
 
 
 class EvidenceResult(Object):
@@ -103,14 +107,43 @@ class Inputs(JobId, EvidenceResult):
     scopeSessionIds: list[WireUuid]
 
 
+class ClaimOption(Object):
+    evidenceId: Identifier
+    sectionId: Identifier
+    claim: str
+
+
+class AuthorInputs(Inputs):
+    inputVersion: str
+    draftVersion: str
+    sectionVersions: dict[str, str]
+    allowedTitles: list[str]
+    claimOptions: list[ClaimOption]
+
+
+class Accepted(Object):
+    job: Status
+    outcome: Literal["accepted"]
+
+
+class RevisionRequired(Object):
+    job: Status
+    outcome: Literal["revisionRequired"]
+    errors: Annotated[list[FieldError], Field(min_length=1, max_length=MAX_REVISION_ERRORS)]
+
+
 REPORT_TOOLS = {
     "start_report": ReadTool("Start a report for a selected session or personal trend.",
                              TypeAdapter(SessionStart | TrendStart), TypeAdapter(Status)),
     "get_report_status": ReadTool("Check the state of an authorized report job.",
                                   TypeAdapter(JobId), TypeAdapter(Status)),
     "get_report_inputs": ReadTool("Read the approved evidence for an authorized report job.",
-                                  TypeAdapter(JobId), TypeAdapter(Inputs)),
+                                  TypeAdapter(JobId), TypeAdapter(AuthorInputs)),
+    "submit_report_draft": ReadTool("Submit approved claims with their cited evidence. Join claims in evidence order.",
+                                    TypeAdapter(Draft), TypeAdapter(Accepted | RevisionRequired)),
 }
+WRITE_TOOLS = {"start_report", "submit_report_draft"}
+FROZEN_INPUTS = TypeAdapter(Inputs)
 
 
 @contextmanager
@@ -141,6 +174,21 @@ def seed_reports(db, drivers):
         UNIQUE (driver, client, grant_id, request_id)
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS report_claim ON report_jobs (state, lease_until)")
+    if "created_at" not in {column["name"] for column in db.execute("PRAGMA table_info(report_jobs)")}:
+        db.execute("ALTER TABLE report_jobs ADD COLUMN created_at REAL")
+        db.execute("ALTER TABLE report_jobs ADD COLUMN updated_at REAL")
+        db.execute("UPDATE report_jobs SET created_at=expires-?, updated_at=expires-?", (30 * DAY, 30 * DAY))
+    db.execute("CREATE INDEX IF NOT EXISTS report_owner_order ON report_jobs (driver, created_at DESC, id DESC)")
+    db.execute("""CREATE TABLE IF NOT EXISTS report_submissions (
+        job_id TEXT NOT NULL, id TEXT NOT NULL, fingerprint TEXT NOT NULL, errors TEXT, draft TEXT,
+        PRIMARY KEY (job_id, id)
+    )""")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS accepted_report_draft ON report_submissions (job_id)
+                  WHERE draft IS NOT NULL""")
+    db.execute("""CREATE TABLE IF NOT EXISTS report_snapshots (
+        job_id TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, expires REAL NOT NULL,
+        snapshot TEXT NOT NULL, fingerprint TEXT NOT NULL
+    )""")
 
 
 def canonical(value):
@@ -160,6 +208,10 @@ def has_authority(db, authority):
     return db.execute("""SELECT 1 FROM grants JOIN report_accounts USING (driver)
                          WHERE driver=? AND client=? AND id=? AND scope=? AND active=1""",
                       (driver, client, grant_id, AUTHOR)).fetchone() is not None
+
+
+def active_driver(db, driver):
+    return db.execute("SELECT 1 FROM report_accounts WHERE driver=? AND active=1", (driver,)).fetchone() is not None
 
 
 def canonical_request(request):
@@ -210,6 +262,7 @@ def freeze_plan(rows, request, now):
         payload = json.loads(row["payload"])
         sources.append({"id": row["id"], "revision": revision(dict(row)), "analysis": payload["rResult"]})
     plan = {"template": TEMPLATES[kind], "sources": sources}
+    plan["displayScope"] = display_scope(selected, request)
     if kind == "personalTrend":
         ids = [source["id"] for source in sources]
         if request["scope"]["behaviors"] not in ([], ["drowsiness"]):
@@ -219,6 +272,13 @@ def freeze_plan(rows, request, now):
         plan["trend"] = None
     plan["analysisRevision"] = revision([plan["trend"], *(source["analysis"] for source in sources)])
     return plan
+
+
+def display_scope(rows, request):
+    zone_name = request["scope"]["timeZone"] if request["kind"] == "personalTrend" else "UTC"
+    zone = UTC if zone_name == "UTC" else ZoneInfo(zone_name)
+    dates = [datetime.fromisoformat(row["started_at"]).astimezone(zone).date().isoformat() for row in rows]
+    return {"from": min(dates), "through": max(dates), "timeZone": zone_name}
 
 
 def trend_fixture(ids):
@@ -235,8 +295,17 @@ def eligible_job(db, job, authority, now, rows=None):
         return False
     if rows is None:
         rows = eligible_sources(db, authority[0], now)
-    ids = {row["id"] for row in rows}
-    return all(source["id"] in ids for source in json.loads(job["plan"])["sources"])
+    return eligible_plan(job, rows)
+
+
+def eligible_plan(job, rows):
+    eligible_ids = {row["id"] for row in rows}
+    return all(source["id"] in eligible_ids for source in json.loads(job["plan"])["sources"])
+
+
+def job_status(job):
+    state = {"publicationQueued": "processing", "publishing": "processing"}.get(job["state"], job["state"])
+    return {"jobId": job["id"], "state": state}
 
 
 def report_operation(db, now, authority, name, args):
@@ -252,9 +321,10 @@ def report_operation(db, now, authority, name, args):
             plan = freeze_plan(rows, args, now)
             job_id = uuid4().hex
             db.execute("""INSERT INTO report_jobs
-                          (id, driver, client, grant_id, request_id, request_body, plan, expires, state)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued')""",
-                       (job_id, *authority, request_id, body, canonical(plan), now + 30 * DAY))
+                          (id, driver, client, grant_id, request_id, request_body, plan, expires, state,
+                           created_at, updated_at)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)""",
+                       (job_id, *authority, request_id, body, canonical(plan), now + 30 * DAY, now, now))
             return {"jobId": job_id, "state": "queued"}
         if not eligible_job(db, job, authority, now, rows):
             raise ReadProblem("resourceUnavailable")
@@ -265,14 +335,59 @@ def report_operation(db, now, authority, name, args):
         if not eligible_job(db, job, authority, now):
             raise ReadProblem("resourceUnavailable")
     if name == "get_report_inputs":
-        if job["state"] != "ready":
+        if job["result"] is None or job["state"] in {"blocked", "failed"}:
             raise ReadProblem("notReady")
-        return json.loads(job["result"])
-    return {"jobId": job["id"], "state": job["state"]}
+        inputs = json.loads(job["result"])
+        return inputs | authoring_options(inputs)
+    if name == "submit_report_draft":
+        return submit_draft(db, job, now, args)
+    return job_status(job)
+
+
+def submit_draft(db, job, now, args):
+    job_id = job["id"]
+    status = job_status(job)
+    try:
+        submission_id = str(DRAFT_ID.validate_python(args.get("submissionId")))
+        fingerprint = revision(args | {"submissionId": submission_id})
+    except (ValidationError, ValueError):
+        raise ReadProblem("invalidInput") from None
+    earlier = db.execute("SELECT * FROM report_submissions WHERE job_id=? AND id=?",
+                         (job_id, submission_id)).fetchone()
+    if earlier:
+        if earlier["fingerprint"] != fingerprint:
+            raise ReadProblem("conflict")
+        if earlier["errors"]:
+            return {"job": status, "outcome": "revisionRequired", "errors": json.loads(earlier["errors"])}
+        return {"job": status, "outcome": "accepted"}
+    if job["result"] is None or job["state"] in {"blocked", "failed"}:
+        raise ReadProblem("notReady")
+    if db.execute("SELECT 1 FROM report_submissions WHERE job_id=? AND draft IS NOT NULL", (job_id,)).fetchone():
+        raise ReadProblem("conflict")
+    draft, errors = validate_draft(args, json.loads(job["result"]))
+    state = "revisionRequired" if errors else "publicationQueued"
+    db.execute("INSERT INTO report_submissions VALUES (?, ?, ?, ?, ?)",
+               (job_id, submission_id, fingerprint, canonical(errors) if errors else None,
+                canonical(draft) if draft else None))
+    db.execute("UPDATE report_jobs SET state=?, generation=0, updated_at=? WHERE id=?", (state, now, job_id))
+    status["state"] = "revisionRequired" if errors else "processing"
+    if errors:
+        return {"job": status, "outcome": "revisionRequired", "errors": errors}
+    return {"job": status, "outcome": "accepted"}
+
+
+DRAFT_ID = TypeAdapter(WireUuid)
+DRAFT_ARGUMENTS = TypeAdapter(dict[str, object])
 
 
 def call_report(db, now, authority, name, arguments):
-    return call_tool(REPORT_TOOLS[name], arguments,
+    tool = REPORT_TOOLS[name]
+    if name == "submit_report_draft":
+        # Locate the owned job before returning bounded draft-field feedback.
+        tool = ReadTool(tool.description, DRAFT_ARGUMENTS, tool.output)
+        if not isinstance(arguments, dict) or not isinstance(arguments.get("jobId"), str):
+            return call_tool(tool, None, lambda _: None)
+    return call_tool(tool, arguments,
                      lambda args: report_operation(db, now, authority, name, args))
 
 
@@ -290,24 +405,33 @@ class ReportLease:
     job_id: str
     generation: int
     plan: str
+    draft: str | None = None
+    inputs: str | None = None
 
 
 def claim_report(database: Path, clock: Callable[[], float] = time):
     with transaction(database, write=True) as db:
         now = clock()
-        while job := db.execute("""SELECT * FROM report_jobs
-                                   WHERE state='queued' OR (state='processing' AND lease_until<=?)
-                                   ORDER BY rowid LIMIT 1""", (now,)).fetchone():
+        while job := db.execute("""SELECT report_jobs.*, report_submissions.draft FROM report_jobs
+                                   LEFT JOIN report_submissions ON job_id=report_jobs.id AND draft IS NOT NULL
+                                   WHERE state IN ('queued', 'publicationQueued')
+                                      OR (state IN ('processing', 'publishing') AND lease_until<=?)
+                                   ORDER BY report_jobs.rowid LIMIT 1""", (now,)).fetchone():
             authority = (job["driver"], job["client"], job["grant_id"])
             if not eligible_job(db, job, authority, now):
-                db.execute("UPDATE report_jobs SET state='blocked', lease_until=NULL WHERE id=?", (job["id"],))
+                db.execute("UPDATE report_jobs SET state='blocked', lease_until=NULL, updated_at=? WHERE id=?",
+                           (now, job["id"]))
             elif job["generation"] >= MAX_ATTEMPTS:
-                db.execute("UPDATE report_jobs SET state='failed', lease_until=NULL WHERE id=?", (job["id"],))
+                db.execute("UPDATE report_jobs SET state='failed', lease_until=NULL, updated_at=? WHERE id=?",
+                           (now, job["id"]))
             else:
                 generation = job["generation"] + 1
-                db.execute("""UPDATE report_jobs SET state='processing', generation=?, lease_until=? WHERE id=?""",
-                           (generation, now + LEASE_SECONDS, job["id"]))
-                return ReportLease(job["id"], generation, job["plan"])
+                publishing = job["state"] in {"publicationQueued", "publishing"}
+                state = "publishing" if publishing else "processing"
+                db.execute("""UPDATE report_jobs SET state=?, generation=?, lease_until=?, updated_at=? WHERE id=?""",
+                           (state, generation, now + LEASE_SECONDS, now, job["id"]))
+                return ReportLease(job["id"], generation, job["plan"],
+                                   job["draft"] if publishing else None, job["result"] if publishing else None)
     return None
 
 
@@ -319,8 +443,12 @@ def build_inputs(lease: ReportLease):
     if plan["analysisRevision"] != revision([trend, *(source["analysis"] for source in sources)]):
         raise ValueError("Analysis revision mismatch")
     if trend is None:
-        metrics = validated_metrics(sources[0]["analysis"], ids[0])
+        analysis = sources[0]["analysis"]
+        metrics = validated_metrics(analysis, ids[0])
         evidence = [{"sessionId": ids[0], "figure": figure} for figure in metrics]
+        for item in evidence:
+            if item["figure"]["metricCode"] == "usableCoverage" and "coverageDenominatorMs" in analysis:
+                item["denominatorMs"] = int(analysis["coverageDenominatorMs"])
         limitations = ["This report describes one controlled session."]
         if len(metrics) < len(METRICS):
             limitations.append("Figures with insufficient observable data are unavailable.")
@@ -349,29 +477,58 @@ def build_inputs(lease: ReportLease):
         item["evidenceId"] = revision([lease.job_id, item["sessionId"], item["figure"]["metricCode"]])
     output = {"jobId": lease.job_id, "template": plan["template"],
               "scopeSessionIds": ids, "evidence": evidence, "limitations": limitations}
-    adapter = REPORT_TOOLS["get_report_inputs"].output
+    adapter = FROZEN_INPUTS
     return canonical(adapter.dump_python(adapter.validate_python(output), mode="json"))
 
 
 def complete_report(database: Path, lease: ReportLease, clock: Callable[[], float] = time):
+    publishing = lease.inputs is not None
+    snapshot = None
     try:
         result = build_inputs(lease)
+        if publishing:
+            if result != lease.inputs:
+                raise ValueError("Prepared inputs differ from the checked evidence")
+            snapshot = checked_snapshot(json.loads(lease.draft), json.loads(result), json.loads(lease.plan))
     except (KeyError, TypeError, ValueError):
         result = None
     with transaction(database, write=True) as db:
         now = clock()
-        job = db.execute("""SELECT * FROM report_jobs WHERE id=? AND state='processing'
+        expected_state = "publishing" if publishing else "processing"
+        job = db.execute("""SELECT * FROM report_jobs WHERE id=? AND state=?
                             AND generation=? AND lease_until>?""",
-                         (lease.job_id, lease.generation, now)).fetchone()
+                         (lease.job_id, expected_state, lease.generation, now)).fetchone()
         if not job or lease.plan != job["plan"]:
             return False
         authority = (job["driver"], job["client"], job["grant_id"])
-        if not eligible_job(db, job, authority, now):
+        rows = eligible_sources(db, authority[0], now)
+        if not eligible_job(db, job, authority, now, rows):
             state, result = "blocked", None
         else:
             state = "ready" if result is not None else "failed"
-        db.execute("UPDATE report_jobs SET state=?, result=?, lease_until=NULL WHERE id=?",
-                   (state, result, lease.job_id))
+        if snapshot is not None and state == "ready":
+            accepted = db.execute("SELECT draft FROM report_submissions WHERE job_id=? AND draft IS NOT NULL",
+                                  (job["id"],)).fetchone()
+            if not accepted or accepted["draft"] != lease.draft or job["result"] != lease.inputs:
+                return False
+            report_id = str(uuid4())
+            source_ids = [source["sessionId"] for source in snapshot["sources"]]
+            if snapshot["scope"] is None:
+                # Older plans froze source revisions without a display period.
+                source_rows = [row for row in rows if row["id"] in source_ids]
+                revisions = {source["sessionId"]: source["inputRevision"] for source in snapshot["sources"]}
+                if all(revision(dict(row)) == revisions[row["id"]] for row in source_rows):
+                    snapshot["scope"] = display_scope(source_rows, json.loads(job["request_body"]))
+            placeholders = ",".join("?" for _ in source_ids)
+            source_expiry = db.execute(f"SELECT MIN(expires) FROM driving_sessions WHERE id IN ({placeholders})",
+                                       source_ids).fetchone()[0]
+            report_expiry = min(now + 30 * DAY, source_expiry)
+            snapshot |= {"reportId": report_id, "createdAt": timestamp(now),
+                         "expiresAt": timestamp(report_expiry)}
+            db.execute("INSERT INTO report_snapshots VALUES (?, ?, ?, ?, ?)",
+                       (job["id"], report_id, report_expiry, canonical(snapshot), revision(snapshot)))
+        db.execute("UPDATE report_jobs SET state=?, result=?, lease_until=NULL, updated_at=? WHERE id=?",
+                   (state, result, now, lease.job_id))
         return state == "ready"
 
 

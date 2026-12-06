@@ -5516,6 +5516,8 @@ Advertise the tools capability from `server/discover`. Return current permitted 
 | `get_report_status` | `reports:author` | `McpJobId` → `McpJobStatus` | Read the opaque job state. |
 | `submit_report_draft` | `reports:author` | `McpDraft` → `McpDraftResult` | Validate the draft and cite only job evidence. An identical accepted submission selects the same snapshot. |
 
+The [loopback report qualification contract](PHASE_6_MCP_LOCAL.md#local-contract-for-review) specifies the local input and draft versions, section versions, approved claim mapping, owner-visible lifecycle and display fields used to verify AC-19 and AC-20 in #105. These fixture fields are proposed for hosted contract approval.
+
 ### Message schemas and examples
 
 The JSON Schema bundle includes the MCP application payloads, local monitoring events, device-key binding, and worker messages. The following fixtures use example values only. For public MCP publication, export each tool schema with its reachable local definitions and keep references within that schema.

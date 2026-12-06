@@ -14,13 +14,15 @@ from time import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from fixture.mcp_local_pages import connections_page, consent_page, sign_in_page
-from fixture.mcp_reads import READ_TOOLS, call_read, seed_reads
-from fixture.mcp_reports import AUTHOR, REPORT_TOOLS, call_report, has_authority, seed_reports
+from fixture.mcp_reads import READ_TOOLS, ReadProblem, call_read, seed_reads
+from fixture.mcp_report_pages import report_list_page, report_page, unavailable_page
+from fixture.mcp_report_review import owner_job, owner_reports, owner_snapshot
+from fixture.mcp_reports import AUTHOR, REPORT_TOOLS, WRITE_TOOLS, active_driver, call_report, has_authority, seed_reports
 from fixture.mcp_reports import transaction as open_transaction
 
 
@@ -44,7 +46,6 @@ CLIENTS = {
 }
 TOOLS = READ_TOOLS | REPORT_TOOLS
 TOOL_SCOPES = dict.fromkeys(READ_TOOLS, READ) | dict.fromkeys(REPORT_TOOLS, AUTHOR)
-TOOL_SCOPES["submit_report_draft"] = AUTHOR
 REQUEST_LIFETIME = 600
 COOKIE = "rafiq_local_mcp_session"
 PKCE = re.compile(r"[A-Za-z0-9._~-]{43,128}")
@@ -218,7 +219,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
         if driver not in DRIVERS:
             raise HTTPException(400, "Choose a synthetic identity")
         continuation = scalar(fields, "continue")
-        if continuation != "/account/connections":
+        if continuation not in {"/account/connections", "/account/reports"}:
             redirect = urlsplit(continuation)
             if redirect.scheme or redirect.netloc or redirect.path != "/oauth/authorize" or redirect.fragment:
                 raise HTTPException(400, "Invalid sign-in destination")
@@ -402,6 +403,74 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 return sign_in_page("/account/connections")
             return connections_page(resource, DRIVERS[active["driver"]], DRIVERS, CLIENTS, owned_grants(db, active))
 
+    def report_driver(db, request):
+        active = session(db, request)
+        if not active or request.headers.get("authorization"):
+            raise HTTPException(401)
+        if not active_driver(db, active["driver"]):
+            raise HTTPException(403)
+        return active["driver"]
+
+    def get_reports(db, driver, cursor, limit):
+        args = {"limit": limit}
+        if cursor:
+            args["cursor"] = cursor
+        return owner_reports(db, driver, time(), cursor_key, args)
+
+    @app.get("/api/v1/reports")
+    def reports_api(request: Request, cursor: str | None = Query(default=None, max_length=512),
+                    limit: int = Query(default=25, ge=1, le=100)):
+        with transaction() as db:
+            driver = report_driver(db, request)
+            try:
+                return get_reports(db, driver, cursor, limit)
+            except ReadProblem:
+                raise HTTPException(400, "Report page unavailable") from None
+
+    @app.get("/api/v1/report-jobs/{job_id}")
+    def report_job_api(request: Request, job_id: str):
+        with transaction() as db:
+            result = owner_job(db, report_driver(db, request), time(), job_id)
+        if result is None:
+            raise HTTPException(404)
+        return result
+
+    @app.get("/api/v1/reports/{report_id}")
+    def report_api(request: Request, report_id: str):
+        with transaction() as db:
+            status, snapshot, _ = owner_snapshot(db, report_driver(db, request), time(), report_id)
+        if status != 200:
+            raise HTTPException(status)
+        return snapshot
+
+    @app.get("/account/reports")
+    def reports(request: Request, cursor: str | None = Query(default=None, max_length=512),
+                limit: int = Query(default=25, ge=1, le=100),
+                focus: str | None = Query(default=None, max_length=36)):
+        with transaction() as db:
+            try:
+                driver = report_driver(db, request)
+            except HTTPException as error:
+                return sign_in_page("/account/reports") if error.status_code == 401 else unavailable_page(403)
+            marker = digest("report-list:" + request.cookies[COOKIE])
+            try:
+                return report_list_page(get_reports(db, driver, cursor, limit), cursor, limit, marker)
+            except ReadProblem:
+                if focus:
+                    return report_list_page(get_reports(db, driver, None, limit), None, limit, marker)
+                return report_list_page(None, cursor, limit, marker)
+
+    @app.get("/account/reports/{report_id}")
+    def report(request: Request, report_id: str, cursor: str | None = Query(default=None, max_length=512),
+               limit: int = Query(default=25, ge=1, le=100)):
+        with transaction() as db:
+            try:
+                driver = report_driver(db, request)
+            except HTTPException:
+                return unavailable_page()
+            status, snapshot, terminal_state = owner_snapshot(db, driver, time(), report_id)
+        return report_page(snapshot, cursor, limit) if snapshot else unavailable_page(status, terminal_state)
+
     @app.post("/account/connections/{grant_id}/revoke")
     @app.delete("/api/v1/connections/mcp/grants/{grant_id}")
     def revoke(request: Request, grant_id: str):
@@ -457,7 +526,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
                              data={"supported": [REVISION]})
 
         def dispatch():
-            write = method == "tools/call" and params.get("name") == "start_report"
+            name = params.get("name")
+            write = method == "tools/call" and isinstance(name, str) and name in WRITE_TOOLS
             with transaction(write=write) as db:
                 now = time()
                 row = db.execute("""SELECT * FROM tokens WHERE hash=? AND kind='access'

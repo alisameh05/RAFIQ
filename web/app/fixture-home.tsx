@@ -100,7 +100,10 @@ function LocalFixture({ mcpConnections }: { mcpConnections: boolean }) {
   return (
     <main>
       <h1>RAFIQ local fixture</h1>
-      {mcpConnections && <p><a href="http://127.0.0.1:8765/account/connections">MCP Connections</a></p>}
+      {mcpConnections && <p>
+        <a href="http://127.0.0.1:8765/account/connections">MCP Connections</a>
+        {' · '}<a href="http://127.0.0.1:8765/account/reports">Reports</a>
+      </p>}
       <p>Submit synthetic samples 2, 4 and 6 to the R worker.</p>
       <label htmlFor="driver">Synthetic identity</label>
       <select id="driver" value={driver ?? 'driver-a'} disabled={!driver} onChange={(event) => {
