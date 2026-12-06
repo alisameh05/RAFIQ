@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 
@@ -133,6 +134,47 @@ test('reference client completes consent, driver report review and independent r
     await expect(page.getByRole('heading', { name: 'Limitations' })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
     const reportUrl = page.url();
+    const exportUrl = origin + new URL(reportUrl).pathname.replace('/account/reports/', '/api/v1/reports/') + '/exports';
+    let originalKey: string | undefined;
+    await page.route(exportUrl, async route => {
+      originalKey = route.request().headers()['idempotency-key'];
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(202);
+      await route.abort();
+    }, { times: 1 });
+    await expect(page.getByText('Downloaded files stay under your control.')).toBeVisible();
+    const exportMenu = page.getByRole('button', { name: 'Export', exact: true });
+    await exportMenu.press('ArrowDown');
+    const pdf = page.getByRole('menuitem', { name: 'Export PDF' });
+    await expect(pdf).toBeFocused();
+    await pdf.press('Escape');
+    await expect(exportMenu).toBeFocused();
+    await exportMenu.press('Enter');
+    await pdf.press('Enter');
+    await expect(exportMenu).toBeFocused();
+    await expect(page.getByText('PDF status could not be confirmed.')).toBeVisible();
+    const replay = page.waitForRequest(request => request.url() === exportUrl && request.method() === 'POST');
+    await page.getByRole('button', { name: 'Check export status' }).press('Enter');
+    expect((await replay).headers()['idempotency-key']).toBe(originalKey);
+    await expect(page.getByText('PDF ready to download')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/Download links last five minutes/)).toBeVisible();
+    const downloadLink = page.getByRole('link', { name: 'Download PDF' });
+    const downloadUrl = await downloadLink.getAttribute('href');
+    await page.route(origin + downloadUrl!, route => route.abort(), { times: 1 });
+    await downloadLink.press('Enter');
+    await expect(page.getByText('PDF download was interrupted. Select Download PDF to try again.')).toBeVisible();
+    const downloading = page.waitForEvent('download');
+    await downloadLink.press('Enter');
+    const download = await downloading;
+    expect(download.suggestedFilename()).toBe('rafiq-report.pdf');
+    const file = await open((await download.path())!, 'r');
+    try {
+      const signature = Buffer.alloc(5);
+      await file.read(signature, 0, signature.length, 0);
+      expect(signature.toString()).toBe('%PDF-');
+    } finally {
+      await file.close();
+    }
     await page.getByRole('link', { name: 'Back to reports' }).press('Enter');
     await expect(report).toBeFocused();
     await page.goto(origin + '/account/reports?limit=1');

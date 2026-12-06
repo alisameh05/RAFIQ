@@ -11,15 +11,18 @@ from pathlib import Path
 import re
 from secrets import token_urlsafe
 from time import time
+from typing import Literal
 from urllib.parse import parse_qs, urlencode, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from fixture.mcp_local_pages import connections_page, consent_page, sign_in_page
 from fixture.mcp_reads import READ_TOOLS, ReadProblem, call_read, seed_reads
+from fixture.mcp_report_exports import download_pdf, read_export, request_export, seed_exports
 from fixture.mcp_report_pages import report_list_page, report_page, unavailable_page
 from fixture.mcp_report_review import owner_job, owner_reports, owner_snapshot
 from fixture.mcp_reports import AUTHOR, REPORT_TOOLS, WRITE_TOOLS, active_driver, call_report, has_authority, seed_reports
@@ -36,6 +39,12 @@ DRIVERS = {"driver-a": "Driver A", "driver-b": "Driver B"}
 class Client:
     name: str
     redirect: str
+
+
+class ExportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["pdf"]
 
 
 CLIENTS = {
@@ -143,6 +152,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
     with transaction(write=True) as db:
         cursor_key = seed_reads(db, time())
         seed_reports(db, DRIVERS)
+        seed_exports(db)
 
     @app.middleware("http")
     async def protect_loopback(request: Request, call_next):
@@ -403,13 +413,19 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 return sign_in_page("/account/connections")
             return connections_page(resource, DRIVERS[active["driver"]], DRIVERS, CLIENTS, owned_grants(db, active))
 
-    def report_driver(db, request):
+    def report_session(db, request):
         active = session(db, request)
         if not active or request.headers.get("authorization"):
             raise HTTPException(401)
         if not active_driver(db, active["driver"]):
             raise HTTPException(403)
-        return active["driver"]
+        return active
+
+    def report_driver(db, request):
+        return report_session(db, request)["driver"]
+
+    def review_marker(active):
+        return digest("report-review:" + active["id"])
 
     def get_reports(db, driver, cursor, limit):
         args = {"limit": limit}
@@ -438,10 +454,50 @@ def create_app(origin: str, database: Path) -> FastAPI:
     @app.get("/api/v1/reports/{report_id}")
     def report_api(request: Request, report_id: str):
         with transaction() as db:
-            status, snapshot, _ = owner_snapshot(db, report_driver(db, request), time(), report_id)
+            active = report_session(db, request)
+            status, snapshot, _ = owner_snapshot(db, active["driver"], time(), report_id)
         if status != 200:
             raise HTTPException(status)
-        return snapshot
+        return JSONResponse(snapshot, headers={"X-RAFIQ-Review": review_marker(active)})
+
+    @app.post("/api/v1/reports/{report_id}/exports")
+    async def prepare_export(request: Request, report_id: str, idempotency_key: UUID = Header()):
+        require_browser_post(request)
+        if request.headers.get("content-type", "").split(";")[0] != "application/json":
+            raise HTTPException(415)
+        try:
+            selection = ExportRequest.model_validate_json(await limited_body(request))
+        except ValidationError:
+            raise HTTPException(422, "Unsupported export request") from None
+
+        def persist():
+            with transaction(write=True) as db:
+                active = report_session(db, request)
+                if request.headers.get("x-rafiq-review", review_marker(active)) != review_marker(active):
+                    raise HTTPException(404)
+                return request_export(db, active, report_id, selection.format, str(idempotency_key), time())
+
+        status, payload = await run_in_threadpool(persist)
+        return JSONResponse(payload, status, headers={"Retry-After": "1"} if status == 202 else None)
+
+    @app.get("/api/v1/reports/{report_id}/exports/{export_id}")
+    def export_api(request: Request, report_id: str, export_id: str,
+                   request_key: UUID | None = Query(default=None, alias="requestKey")):
+        with transaction() as db:
+            result = read_export(db, report_session(db, request), report_id, export_id, time(),
+                                 str(request_key) if request_key else None)
+        return JSONResponse(result, headers={"Retry-After": "1"}
+                            if result["job"]["state"] in {"queued", "processing"} else None)
+
+    @app.get("/api/v1/reports/{report_id}/exports/{export_id}/downloads/{download_id}")
+    def export_download(request: Request, report_id: str, export_id: str, download_id: str):
+        with transaction() as db:
+            try:
+                active = report_session(db, request)
+                return download_pdf(db, active, report_id, export_id, download_id,
+                                    request.headers.getlist("range"), time)
+            except HTTPException as error:
+                return Response(status_code=error.status_code)
 
     @app.get("/account/reports")
     def reports(request: Request, cursor: str | None = Query(default=None, max_length=512),
@@ -465,11 +521,16 @@ def create_app(origin: str, database: Path) -> FastAPI:
                limit: int = Query(default=25, ge=1, le=100)):
         with transaction() as db:
             try:
-                driver = report_driver(db, request)
+                active = report_session(db, request)
             except HTTPException:
                 return unavailable_page()
-            status, snapshot, terminal_state = owner_snapshot(db, driver, time(), report_id)
-        return report_page(snapshot, cursor, limit) if snapshot else unavailable_page(status, terminal_state)
+            status, snapshot, terminal_state = owner_snapshot(db, active["driver"], time(), report_id)
+        return (report_page(snapshot, cursor, limit, review_marker(active)) if snapshot
+                else unavailable_page(status, terminal_state))
+
+    @app.get("/assets/report-export.js")
+    def export_interactions():
+        return FileResponse(Path(__file__).with_name("mcp-report-export.js"), media_type="text/javascript")
 
     @app.post("/account/connections/{grant_id}/revoke")
     @app.delete("/api/v1/connections/mcp/grants/{grant_id}")

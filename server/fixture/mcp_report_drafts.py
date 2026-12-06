@@ -171,6 +171,6 @@ def checked_snapshot(draft, inputs, plan):
     findings = [{"claim": finding["claim"], "evidenceIds": finding["evidenceIds"],
                  "figures": [evidence[ref] for ref in finding["evidenceIds"]]} for finding in draft["findings"]]
     return {"kind": kind, "title": draft["title"], "findings": findings, "sources": list(sources.values()),
-            "limitations": inputs["limitations"], "benchmark": None, "version": REPORT_VERSION,
+            "limitations": inputs["limitations"], "benchmark": plan.get("benchmark"), "version": REPORT_VERSION,
             "templateVersion": inputs["template"]["version"], "inputVersion": INPUT_VERSION,
             "scope": plan.get("displayScope")}

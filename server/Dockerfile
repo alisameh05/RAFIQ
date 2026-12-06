@@ -43,6 +43,16 @@ COPY fixture ./fixture
 USER 10001:10001
 ENTRYPOINT ["python", "-m", "fixture.render"]
 
+FROM renderer AS mcp-render-test
+USER root
+RUN apt-get -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends poppler-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && uv sync --locked --group render
+COPY tests ./tests
+USER 10001:10001
+ENTRYPOINT ["python"]
+
 FROM rocker/r-ver:4.6.2@sha256:b344cf44c8cfb787d9e091cb88a9694fbc771e7600edaa7b545030babfc05bf3 AS r-base
 
 FROM r-base AS r-packages

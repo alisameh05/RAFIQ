@@ -896,3 +896,42 @@ def test_unvalidated_metrics_fail_without_source_details(local, tmp_path, field,
     assert json.loads(result["content"][0]["text"]) == {
         "code": "temporarilyUnavailable", "message": "The tool result is unavailable.", "retryable": True,
     }
+
+def published_export_report(origin, database, selection=None):
+    owner = Browser(origin)
+    owner.sign_in("driver-a")
+    access = owner.approve("reports:author")["access_token"]
+    job = report_result(owner, access, "start_report", selection or start_session())
+    assert complete_report(database, claim_report(database))
+    inputs = report_result(owner, access, "get_report_inputs", {"jobId": job["jobId"]})
+    draft = draft_for(inputs, *inputs["claimOptions"])
+    assert report_result(owner, access, "submit_report_draft", draft)["outcome"] == "accepted"
+    assert complete_report(database, claim_report(database))
+    report_id = json.load(owner.request("/api/v1/reports"))["items"][0]["reportId"]
+    return owner, f"/api/v1/reports/{report_id}"
+
+
+def prepare_pdf(owner, report, key):
+    return owner.request(report + "/exports", payload=b'{"format":"pdf"}', headers={
+        "Content-Type": "application/json", "Origin": owner.origin, "Idempotency-Key": key,
+    })
+
+
+def test_pdf_preparation_is_durable_and_replays_the_same_request(local, tmp_path):
+    owner, report = published_export_report(local, tmp_path / "mcp.sqlite3")
+    key = str(uuid4())
+    response = prepare_pdf(owner, report, key)
+    assert response.code == 202
+    receipt = json.load(response)
+    assert receipt["job"]["state"] == "queued"
+    assert response.headers["Retry-After"] == "1"
+    assert json.load(prepare_pdf(owner, report, key)) == receipt
+    status = json.load(owner.request(receipt["statusPath"]))
+    assert status["format"] == "pdf" and status["download"] is None
+    concurrent = json.load(prepare_pdf(owner, report, str(uuid4())))
+    assert concurrent["job"] == receipt["job"]
+    assert concurrent["statusPath"] != receipt["statusPath"]
+    other = Browser(local)
+    other.sign_in("driver-b")
+    assert other.request(receipt["statusPath"]).code == 404
+    assert prepare_pdf(other, report, key).code == 404

@@ -73,9 +73,25 @@ For [#105](https://github.com/alisameh05/RAFIQ/issues/105), add `--submit-report
 | Draft | `submit_report_draft` takes the input, draft and template versions, with a section version per finding. Titles and claims come from the approved options. A finding may join approved sentences in the order of its same-section citations. The worker inserts every figure from frozen evidence. The tool returns up to 20 safe field errors for a revision. An identical submission ID and body replays the recorded outcome with current job state. A corrected draft uses a new ID. |
 | Publication | One accepted draft per job. The worker checks the current lease generation, active account, original authoring grant and eligible frozen sources before writing one snapshot. The agent receives a job state and can retrieve its approved inputs while eligible. Before any draft arrives, agent state `ready` means the #104 evidence is prepared. Only an authorized owner sees a review link after publication. |
 | List and lifecycle | D17 orders rows by creation time descending and opaque job ID descending as the tie-breaker. A cursor is bound to the current driver. D17 rechecks visible pages on refresh, pagination and when the window regains focus. A snapshot remains available to its eligible owner after revocation of the external agent's author grant. Revocation blocks uncompleted publication. Source loss withdraws a ready report immediately. Report expiry is capped at the earliest required source expiry. The local fixture can retain safe owner-only terminal status for up to 30 days beyond the job or report retention boundary. |
-| Review and display | D18 exposes `report-snapshot-1`, the selected sessions' calendar-date span and time zone, scoped evidence links, methods, versions and limitations. For the trend mean, the provenance links only to sessions with measurable coverage, while the scope and limitations account for every selected session. The session coverage figure uses its frozen R denominator in milliseconds when available. An unreadable snapshot has no review or export affordance. Export artifact generation is the next report slice. |
+| Review and display | D18 exposes `report-snapshot-1`, the selected sessions' calendar-date span and time zone, scoped evidence links, methods, versions and limitations. For the trend mean, the provenance links only to sessions with measurable coverage, while the scope and limitations account for every selected session. The session coverage figure uses its frozen R denominator in milliseconds when available. An unreadable snapshot has no review or export affordance. |
 
 The table records the implementation proposed for Reports, Analytics, Identity and Product UI review. Hosted approval of the versioned draft, mapping, lifecycle projection and display fields remains an explicit Phase 6 decision. The loopback test uses checked synthetic fixtures and does not exercise hosted Clerk, ANA-01 or export infrastructure.
+
+## Prepare and download the reviewed PDF
+
+Issue [#106](https://github.com/alisameh05/RAFIQ/issues/106) covers the PDF part of REP-03 and AC-19 on D18. Start the evidence worker with the render dependency group and the WeasyPrint native dependencies for the platform. The `mcp-render-test` Docker target inherits the pinned Linux renderer and DejaVu Sans. [WeasyPrint installation](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html)
+
+```powershell
+uv run --locked --group render python -m fixture.mcp_reports --database .venv/mcp-qualification.sqlite3
+```
+
+Open a reviewed report and choose **Export PDF**. Once it is ready, **Download PDF** saves the attachment through the current authenticated browser session. Select **Check export status** to reconcile an interrupted response. After expiry, **Get new PDF link** checks current eligibility and reuses eligible bytes. Downloaded copies remain under the driver's control.
+
+The durable worker renders the same frozen document shown in D18, with each finding's evidence expanded in the PDF. New synthetic personal-trend snapshots freeze the [versioned synthetic benchmark](../server/fixture/mcp_synthetic_benchmark.json) at job creation. Previously published snapshots preserve their original benchmark field. The benchmark summarizes controlled fixture values and is labeled synthetic. Hosted reports must use the approved ANA-06 aggregate where applicable.
+
+SQLite retains the private PDF by report, snapshot fingerprint and format. Preparation uses a caller-generated request key. Polling returns the existing session-bound link and its original deadline. Every attachment request checks the browser session, owner, snapshot and current source eligibility before returning bytes or range metadata. The worker clears expired link credentials and removes artifacts and receipts when their parent snapshot becomes ineligible.
+
+Run `uv run --locked --group render pytest -q tests/test_mcp_local.py tests/test_mcp_report_pdf.py` from `server` to cover PDF preparation, delivery and cleanup. Hosted storage, capacity, project cost and approved benchmark verification remain in [#101](https://github.com/alisameh05/RAFIQ/issues/101).
 
 ## Verification
 

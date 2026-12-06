@@ -105,16 +105,73 @@ def report_figure(item, source_numbers):
 <dt>Input revision</dt><dd>{escape(provenance['inputRevision'])}</dd></dl></li>""")
 
 
-def report_page(snapshot, cursor, limit):
-    report_id = snapshot["reportId"]
+def benchmark_section(benchmark):
+    def metric(item):
+        if item["status"] != "available":
+            return f"Unavailable ({escape(item['reason'])})"
+        return f"{item['value']} {escape(item['unit'])}"
+
+    measures = {"precision": "Precision", "recall": "Recall", "f1": "F1",
+                "accuracy": "Accuracy", "coverage": "Coverage"}
+    counts = {"tp": "True positives", "fp": "False positives", "tn": "True negatives",
+              "fn": "False negatives", "unusableFrameCount": "Unusable frames"}
+    classes = benchmark["classes"]
+    headings = "".join(f'<th scope="col">{escape(item["behavior"].capitalize())}</th>' for item in classes)
+    rows = []
+    for key, label in (measures | counts).items():
+        values = [metric(item[key]) if key in measures else item[key] for item in classes]
+        cells = "".join(f"<td>{value}</td>" for value in values)
+        rows.append(f'<tr><th scope="row">{label}</th>{cells}</tr>')
+    bars = []
+    for index, item in enumerate(classes):
+        behavior = escape(item["behavior"].capitalize())
+        if item["recall"]["status"] == "available":
+            y = index * 24 + 6
+            width = 200 * item["recall"]["value"]
+            bars.append(f'<text x="0" y="{y + 12}" fill="currentColor" font-size="12">{behavior}</text>'
+                        f'<rect x="100" y="{y}" width="200" height="16" fill="#e6e8e4"/>'
+                        f'<rect x="100" y="{y}" width="{width}" height="16" fill="#325e51"/>')
+    axis_y = len(classes) * 24 + 16
+    chart = (f'<figure class="benchmark-figure"><figcaption>Recall by behavior (ratio)</figcaption>'
+             f'<svg class="benchmark-chart" role="img" aria-label="Recall by behavior, scale zero to one" '
+             f'viewBox="0 0 300 {axis_y + 4}">{"".join(bars)}'
+             f'<text x="100" y="{axis_y}" fill="currentColor" font-size="11">0</text>'
+             f'<text x="300" y="{axis_y}" fill="currentColor" text-anchor="end" font-size="11">1</text>'
+             '</svg></figure>') if bars else ""
+    delays = "".join(f"<li>{escape(item['statistic'])} {metric(item['metric'])}</li>"
+                     for item in benchmark["warningDelay"])
+    versions = ", ".join(escape(benchmark["versions"][key]) for key in ("catalog", "model", "policy"))
+    limitations = "".join(f"<li>{escape(limit)}</li>" for limit in benchmark["limitations"])
+    return f"""<section aria-labelledby="benchmark"><h2 id="benchmark" tabindex="-1">Benchmark summary</h2>
+<dl><dt>Dataset</dt><dd>{escape(benchmark['datasetVersion'])}</dd>
+<dt>Annotation and scoring</dt><dd>{escape(benchmark['annotationVersion'])} · {escape(benchmark['scoringVersion'])}</dd>
+<dt>Catalog, model and policy</dt><dd>{versions}</dd>
+<dt>Method</dt><dd>{escape(benchmark['method'])}</dd>
+<dt>Overall coverage</dt><dd>{metric(benchmark['overallCoverage'])}</dd>
+<dt>Monitored time</dt><dd>{benchmark['monitoredHours']} hours</dd>
+<dt>False warnings</dt><dd>{metric(benchmark['falseWarningsPerHour'])}</dd>
+<dt>Warning delay (p95)</dt><dd>{metric(benchmark['warningDelayP95Ms'])}</dd></dl>
+<ul>{delays}</ul>
+{chart}
+<div class="benchmark-table" role="region" aria-label="Benchmark figures" tabindex="0">
+<table><caption>Benchmark figures by behavior</caption>
+<thead><tr><th scope="col">Measure</th>{headings}</tr></thead>
+<tbody>{"".join(rows)}</tbody></table></div>
+<ul>{limitations}</ul></section>"""
+
+
+def report_document(snapshot, *, printable=False):
     source_numbers = {source["sessionId"]: index for index, source in enumerate(snapshot["sources"], start=1)}
     findings = []
     for index, finding in enumerate(snapshot["findings"], start=1):
         figures, evidence = zip(*(report_figure(figure, source_numbers) for figure in finding["figures"]), strict=True)
+        evidence_list = f'<ol>{"".join(evidence)}</ol>'
+        detail = (f"<h4>Evidence</h4>{evidence_list}" if printable else
+                  f'<details><summary aria-label="Show evidence for finding {index}">Show evidence</summary>'
+                  f'{evidence_list}</details>')
         findings.append(f"""<section class="report-finding" aria-labelledby="finding-{index}">
 <h3 id="finding-{index}">{escape(finding['claim'])}</h3><ul class="report-figures">{"".join(figures)}</ul>
-<details><summary aria-label="Show evidence for finding {index}">Show evidence</summary>
-<ol>{"".join(evidence)}</ol></details></section>""")
+{detail}</section>""")
     sources = "".join(f"""<li id="source-{index}" tabindex="-1"><strong>{escape(source['label'])}</strong>
 <dl><dt>Input revision</dt><dd>{escape(source['inputRevision'])}</dd>
 <dt>Method version</dt><dd>{escape(source['methodVersion'])}</dd></dl></li>"""
@@ -125,16 +182,18 @@ def report_page(snapshot, cursor, limit):
     if scope:
         date_span = scope["from"] if scope["from"] == scope["through"] else f"{scope['from']} through {scope['through']}"
         scope_text = f"<dt>Source period</dt><dd>{escape(date_span)} ({escape(scope['timeZone'])})</dd>"
-    back = f'<p><a href="{url(REPORTS, cursor, limit, report_id)}">Back to reports</a></p>'
-    content = f"""<dl class="report-identity"><dt>Report type</dt><dd>{KINDS[snapshot['kind']]}</dd>
+    benchmark = benchmark_section(snapshot["benchmark"]) if snapshot.get("benchmark") else ""
+    benchmark_link = '<li><a href="#benchmark">Benchmark summary</a></li>' if benchmark else ""
+    outline = "" if printable else f"""<nav aria-label="On this report"><details open><summary>On this report</summary><ul>
+<li><a href="#findings">Findings</a></li><li><a href="#methods">Methods</a></li>
+<li><a href="#sources">Sources</a></li><li><a href="#limitations">Limitations</a></li>
+{benchmark_link}</ul></details></nav>"""
+    return f"""<dl class="report-identity"><dt>Report type</dt><dd>{KINDS[snapshot['kind']]}</dd>
 {scope_text}<dt>Generated</dt><dd>{date_time(snapshot['createdAt'])}</dd>
 <dt>Expires</dt><dd>{date_time(snapshot['expiresAt'])}</dd>
 <dt>Report version</dt><dd>{escape(snapshot['version'])}</dd></dl>
 <div class="report-document">
-<nav aria-label="On this report"><details open><summary>On this report</summary><ul>
-<li><a href="#findings">Findings</a></li><li><a href="#methods">Methods</a></li>
-<li><a href="#sources">Sources</a></li><li><a href="#limitations">Limitations</a></li>
-</ul></details></nav>
+{outline}
 <div>
 <section aria-labelledby="findings"><h2 id="findings" tabindex="-1">Findings</h2>{"".join(findings)}</section>
 <section aria-labelledby="methods"><h2 id="methods" tabindex="-1">Methods</h2>
@@ -142,7 +201,28 @@ def report_page(snapshot, cursor, limit):
 <dt>Template</dt><dd>{escape(snapshot['templateVersion'])}</dd></dl></section>
 <section aria-labelledby="sources"><h2 id="sources" tabindex="-1">Sources</h2><ol>{sources}</ol></section>
 <section aria-labelledby="limitations"><h2 id="limitations" tabindex="-1">Limitations</h2><ul>{limits}</ul></section>
+{benchmark}
 </div></div>"""
+
+
+def report_page(snapshot, cursor, limit, session_marker):
+    report_id = escape(snapshot["reportId"])
+    back = f'<p><a href="{url(REPORTS, cursor, limit, snapshot["reportId"])}">Back to reports</a></p>'
+    controls = f"""<section class="report-export" aria-label="Report export"
+data-report="{report_id}" data-session="{session_marker}">
+<div class="report-export-menu">
+<button type="button" data-export-menu aria-haspopup="menu" aria-expanded="false"
+aria-controls="report-export-formats">Export</button>
+<div role="menu" aria-label="Export format" id="report-export-formats" hidden>
+<button type="button" role="menuitem" tabindex="-1">Export PDF</button></div>
+</div>
+<p>Downloaded files stay under your control.</p>
+<p role="status" data-export-status></p>
+<p data-export-deadline hidden></p>
+<a class="button secondary" data-export-download hidden download>Download PDF</a>
+<button type="button" data-export-recover hidden></button>
+</section><script src="/assets/report-export.js" defer></script>"""
+    content = controls + report_document(snapshot)
     return page(snapshot["title"], content, workspace="Reports", before_heading=back)
 
 
