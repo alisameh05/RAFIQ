@@ -8,12 +8,15 @@ if (consent) {
   const fieldset = consent.querySelector('fieldset');
   const status = consent.querySelector('#decision-status');
   const resolve = consent.querySelector('#resolve-decision');
+  let submittedWith;
+  let checking = false;
   const update = () => { allow.disabled = !consent.querySelector('input:checked'); };
   consent.addEventListener('change', update);
   consent.addEventListener('submit', async event => {
     event.preventDefault();
     if (fieldset.disabled) return;
-    const body = new URLSearchParams(new FormData(consent, event.submitter));
+    submittedWith = event.submitter;
+    const body = new URLSearchParams(new FormData(consent, submittedWith));
     fieldset.disabled = allow.disabled = decline.disabled = true;
     status.textContent = 'Saving your decision…';
     try {
@@ -26,6 +29,34 @@ if (consent) {
       status.textContent = 'The decision could not be confirmed. Check its status before trying again.';
       resolve.hidden = false;
       resolve.focus();
+    }
+  });
+  resolve.addEventListener('click', async event => {
+    event.preventDefault();
+    if (checking) return;
+    checking = true;
+    status.textContent = 'Checking your decision…';
+    try {
+      const response = await fetch(resolve.href, { redirect: 'error', signal: AbortSignal.timeout(8000) });
+      if (response.status === 404 || response.status === 409) {
+        location.reload();
+        return;
+      }
+      if (!response.ok) throw new Error('Decision status unavailable');
+      const current = new DOMParser().parseFromString(await response.text(), 'text/html');
+      if (!current.querySelector('#consent')) {
+        location.reload();
+        return;
+      }
+      fieldset.disabled = decline.disabled = false;
+      update();
+      status.textContent = 'RAFIQ hasn’t recorded this decision. Review your selection and try again.';
+      resolve.hidden = true;
+      (submittedWith ?? decline).focus();
+    } catch {
+      status.textContent = 'Couldn’t check your decision. Check its status again.';
+    } finally {
+      checking = false;
     }
   });
   update();
