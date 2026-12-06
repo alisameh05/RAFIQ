@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 
+from fixture.mcp_report_content import complete_benchmark
 from fixture.mcp_reads import page
 from fixture.mcp_report_drafts import timestamp
 from fixture.mcp_reports import REPORT_RETENTION, eligible_sources, job_status, report_deadline, report_loss
@@ -17,7 +18,10 @@ def intact(row):
     if sha256(row["snapshot"].encode()).hexdigest() != row["fingerprint"]:
         return False
     snapshot = json.loads(row["snapshot"])
-    return snapshot.get("benchmark") == json.loads(row["plan"]).get("benchmark")
+    benchmark = snapshot.get("benchmark")
+    if snapshot["kind"] == "personalTrend" and not complete_benchmark(benchmark):
+        return False
+    return benchmark == json.loads(row["plan"]).get("benchmark")
 
 
 def owner_summary(db, row, sources, now):

@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, ValidationError
 
+from fixture.mcp_report_content import complete_benchmark
 from fixture.mcp_reads import Object, WireUuid
 
 
@@ -130,7 +131,7 @@ def checked_snapshot(draft, inputs, plan):
         raise ValueError("Submitted draft no longer maps to frozen evidence")
     kind = inputs["template"]["kind"]
     trend = plan["trend"]
-    if kind == "personalTrend" and not plan.get("benchmark"):
+    if kind == "personalTrend" and not complete_benchmark(plan.get("benchmark")):
         raise ValueError("A benchmark is required to publish a personal trend report")
     sources = {}
     for index, source in enumerate(plan["sources"], start=1):

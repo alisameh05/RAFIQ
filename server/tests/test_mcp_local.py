@@ -490,7 +490,8 @@ def test_author_reopens_frozen_session_inputs_after_worker_lease_recovery(local,
     assert report_result(reopened, current, "get_report_inputs", job) == inputs
 
 
-def test_trend_with_missing_benchmark_cannot_start_or_publish(local, monkeypatch):
+@pytest.mark.parametrize("benchmark", [None, '{"datasetVersion":"synthetic-controlled-v1"}'])
+def test_trend_with_missing_or_incomplete_benchmark_cannot_start(local, monkeypatch, benchmark):
     browser = Browser(local)
     browser.sign_in("driver-a")
     access = browser.approve("reports:author")["access_token"]
@@ -498,7 +499,9 @@ def test_trend_with_missing_benchmark_cannot_start_or_publish(local, monkeypatch
 
     def without_benchmark(path, *args, **kwargs):
         if path.name == "mcp_synthetic_benchmark.json":
-            raise FileNotFoundError(path.name)
+            if benchmark is None:
+                raise FileNotFoundError(path.name)
+            return benchmark
         return read_text(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", without_benchmark)

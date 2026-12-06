@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BeforeValidator, Field, TypeAdapter, ValidationError
 
+from fixture.mcp_report_content import complete_benchmark
 from fixture.mcp_report_drafts import (
     MAX_REVISION_ERRORS, Draft, FieldError, authoring_options, checked_snapshot, timestamp, validate_draft,
 )
@@ -265,7 +266,7 @@ def freeze_plan(rows, request, now):
             plan["benchmark"] = json.loads(benchmark.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raise ReadProblem("notReady") from None
-        if not plan["benchmark"]:
+        if not complete_benchmark(plan["benchmark"]):
             raise ReadProblem("notReady")
     else:
         plan["trend"] = None

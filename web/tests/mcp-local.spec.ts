@@ -16,7 +16,10 @@ function referenceClient(...args: string[]) {
   const client = spawn(python, [clientScript, '--endpoint', origin + '/mcp', '--print-url', ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const finished = once(client, 'exit');
+  const finished = once(client, 'close');
+  void finished.catch(() => {}); // The caller reports startup errors through open() or evidence().
+  let startupError: Error | undefined;
+  client.on('error', error => { startupError = error; });
   let output = '';
   let errors = '';
   client.stdout.setEncoding('utf8').on('data', (chunk: string) => { output += chunk; });
@@ -25,7 +28,11 @@ function referenceClient(...args: string[]) {
     stop: () => client.kill(),
     async open(page: Page) {
       const authorization = () => output.match(/https?:\/\/[^\s]+/)?.[0];
-      await expect.poll(() => client.exitCode === null && Boolean(authorization()), { timeout: 15_000 }).toBe(true);
+      await expect.poll(() => {
+        if (startupError) throw startupError;
+        if (client.exitCode !== null) throw new Error(errors || 'Reference client exited before authorization.');
+        return Boolean(authorization());
+      }, { timeout: 15_000 }).toBe(true);
       await page.goto(authorization()!);
     },
     async evidence() {
@@ -39,11 +46,20 @@ function referenceClient(...args: string[]) {
 async function checkReflow(page: Page) {
   const width = () => page.evaluate(() => document.documentElement.scrollWidth);
   expect(await width()).toBeLessThanOrEqual(320);
-  expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
+  expect(await page.evaluate(() => ({
+    reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+    runningAnimations: document.getAnimations().filter(animation => animation.playState === 'running').length,
+  }))).toEqual({ reducedMotion: true, runningAnimations: 0 });
   await page.setViewportSize({ width: 640, height: 720 });
   await page.evaluate(() => { document.body.style.zoom = '2'; });
   try {
     expect(await width()).toBeLessThanOrEqual(640);
+    if (await page.getByRole('main').count()) {
+      await page.getByRole('main').focus();
+      await page.keyboard.press('Tab');
+      expect(await page.evaluate(() => document.activeElement?.matches(':focus-visible'))).toBe(true);
+      await expect(page.locator(':focus-visible')).toBeInViewport();
+    }
   } finally {
     await page.evaluate(() => { document.body.style.zoom = ''; });
     await page.setViewportSize({ width: 320, height: 720 });
@@ -57,6 +73,17 @@ async function downloadReport(page: Page, label: string) {
 }
 
 const normalized = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+
+function publishedJob(evidence: string[]) {
+  const job = evidence.find(line => line.startsWith('Published job: '))?.slice('Published job: '.length);
+  if (!job) throw new Error('Reference client did not return the published job.');
+  return job;
+}
+
+function reviewFor(page: Page, job: string) {
+  return page.locator('[data-job=' + JSON.stringify(job) + ']').getByRole('link', { name: /Review report/ });
+}
 
 async function compareDownloads(page: Page, pdf: Download, word: Download, trend = false) {
   const options = { encoding: 'utf8' as const, timeout: 30_000 };
@@ -82,18 +109,22 @@ async function compareDownloads(page: Page, pdf: Download, word: Download, trend
   const expected = trend ? [
     'Personal trend report', 'personal-trend-1', 'synthetic-trend-1', 'Denominator 2 sessions',
     'Equal-weight mean across sessions with measurable coverage.', 'Source 2, Source 3',
+    'Mean usable observation coverage describes the contributing sessions.',
     'Coverage is unavailable for the fully paused session.', 'synthetic-controlled-v1',
     'synthetic-annotations-v1', 'synthetic-scoring-v1', 'Synthetic controlled benchmark for the local fixture only.',
   ] : [
     'Session report', 'session-1', 'session-summary-v1', 'Denominator 8000 ms',
     'Source 1', 'Selected controlled session', 'This report describes one controlled session.',
+    'Usable observation coverage describes the share of monitored time.',
+    'The session recorded a qualifying incident.', 'The reported drowsiness duration covers observable intervals.',
   ];
   const figure = trend ? /([0-9.]+) ratio\. Equal-weight mean/ : /([0-9.]+) ratio\. Share of monitored time with usable observation/;
+  const identity = await page.locator('.report-identity dd').allTextContents();
   const revisions = await page.locator('dd').filter({ hasText: /^[0-9a-f]{64}$/ }).allTextContents();
   expect(revisions.length).toBeGreaterThan(0);
   for (const [format, raw] of [['D18', reviewText], ['PDF', pdfText], ['Word', wordText]]) {
     const display = normalized(raw);
-    for (const field of ['report-snapshot-1', 'report-input-1', ...expected, ...new Set(revisions)]) {
+    for (const field of ['report-snapshot-1', 'report-input-1', ...expected, ...identity.map(normalized), ...new Set(revisions)]) {
       expect(display, format).toContain(field);
     }
     const value = display.match(figure)?.[1];
@@ -107,10 +138,20 @@ async function compareDownloads(page: Page, pdf: Download, word: Download, trend
         expect(display.match(new RegExp(label + ' (\\d+) (\\d+)(?![\\d.])'))?.slice(1).map(Number), format)
           .toEqual([first, second]);
       }
-      const recall = display.match(/Recall ([0-9.]+) ratio ([0-9.]+) ratio/);
-      expect(recall, format).not.toBeNull();
-      expect(Math.abs(Number(recall?.[1]) - 9 / 11), format).toBeLessThanOrEqual(0.000001);
-      expect(Math.abs(Number(recall?.[2]) - 0.75), format).toBeLessThanOrEqual(0.000001);
+      for (const [label, first, second] of [
+        ['Precision', 9 / 10, 6 / 8], ['Recall', 9 / 11, 6 / 8], ['F1', 18 / 21, 12 / 16],
+        ['Accuracy', 17 / 20, 16 / 20], ['Coverage', 20 / 24, 20 / 24],
+      ] as const) {
+        const values = display.match(new RegExp(label + ' ([0-9.]+) ratio ([0-9.]+) ratio'));
+        expect(Math.abs(Number(values?.[1]) - first), format).toBeLessThanOrEqual(0.000001);
+        expect(Math.abs(Number(values?.[2]) - second), format).toBeLessThanOrEqual(0.000001);
+      }
+      for (const [label, value, unit] of [
+        ['False warnings', 0.5, 'perHour'], ['p50', 550, 'ms'], ['p95', 950, 'ms'], ['maximum', 1000, 'ms'],
+      ] as const) {
+        expect(Math.abs(Number(display.match(new RegExp(label + ' ([0-9.]+) ' + unit))?.[1]) - value), format)
+          .toBeLessThanOrEqual(0.000001);
+      }
     } else {
       const incidents = display.match(/(\d+) count\. Distinct recorded incidents/)?.[1];
       const duration = display.match(/(\d+) ms\. Combined drowsiness time/)?.[1];
@@ -195,8 +236,7 @@ test('reference client completes consent, driver report review and independent r
     expect(evidence).toContain('Driving reads: 3 sessions, 2 with metrics, 2 events');
     expect(evidence).toContain('Report evidence: session-1, 3 figures');
     expect(evidence).toContain(revised);
-    const sessionJob = evidence.find(line => line.startsWith('Published job: '))?.slice('Published job: '.length);
-    expect(sessionJob).toMatch(/^[0-9a-f]{32}$/);
+    const sessionJob = publishedJob(evidence);
 
     const nextClient = referenceClient('--scope', 'reports:author',
       '--exercise-report', '10000000-0000-4000-8000-000000000003');
@@ -215,7 +255,7 @@ test('reference client completes consent, driver report review and independent r
     await expect(page.getByText('Processing', { exact: true })).toBeVisible();
     const loadMore = page.getByRole('link', { name: 'Load more reports' });
     await loadMore.press('Enter');
-    const report = page.getByRole('link', { name: /Review report · Session report/ }).first();
+    const report = reviewFor(page, sessionJob);
     await expect(report).toBeVisible();
     await expect(page.getByText('Ready to review').first()).toBeVisible();
     await checkReflow(page);
@@ -333,7 +373,7 @@ test('reference client completes consent, driver report review and independent r
       await other.goto(reportUrl);
       await expect(other.getByRole('heading', { name: 'Report unavailable' })).toBeFocused();
       for (const [clientPage, clientArgs] of [[other, []], [page, ['--second-client']]] as const) {
-        const probe = referenceClient('--scope', 'reports:author', '--check-unavailable-job', sessionJob!, ...clientArgs);
+        const probe = referenceClient('--scope', 'reports:author', '--check-unavailable-job', sessionJob, ...clientArgs);
         try {
           await probe.open(clientPage);
           await clientPage.getByRole('checkbox', { name: 'Author reports' }).press('Space');
@@ -425,7 +465,7 @@ test('author-only reference client publishes a trend and the owner downloads bot
     expect(evidence).toContain('Report evidence: personal-trend-1, 1 figures');
     expect(evidence).toContain(revised);
     await page.goto(origin + '/account/reports');
-    const report = page.getByRole('link', { name: /Review report · Personal trend report/ }).first();
+    const report = reviewFor(page, publishedJob(evidence));
     await report.press('Enter');
     await expect(page.getByRole('heading', { name: 'Personal trend report', exact: true })).toBeFocused();
     await checkReflow(page);
