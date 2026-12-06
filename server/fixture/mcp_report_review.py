@@ -5,7 +5,7 @@ import json
 
 from fixture.mcp_reads import page
 from fixture.mcp_report_drafts import timestamp
-from fixture.mcp_reports import DAY, eligible_plan, eligible_sources, has_authority, job_status
+from fixture.mcp_reports import REPORT_RETENTION, eligible_sources, job_status, report_deadline, report_loss
 
 
 OWNER_JOBS = """SELECT report_jobs.*, report_snapshots.id AS report_id,
@@ -23,22 +23,16 @@ def intact(row):
 def owner_summary(db, row, sources, now):
     status = job_status(row)
     reason, report_id, expiry = None, None, None
-    retention_end = row["report_expiry"] if row["report_id"] else row["expires"]
-    if retention_end <= now:
-        status["state"] = "expired"
-    elif not eligible_plan(row, sources):
-        status["state"] = "withdrawn" if row["report_id"] else "blocked"
-        reason = "sourceUnavailable"
+    loss = report_loss(db, row, sources, now, row["report_expiry"])
+    if loss:
+        status["state"], reason = loss
     elif row["report_id"]:
         if intact(row) and row["state"] == "ready":
             report_id = row["report_id"]
-            expiry = json.loads(row["snapshot"])["expiresAt"]
+            expiry = timestamp(report_deadline(row, row["report_expiry"]))
         else:
             status["state"] = "failed"
             reason = "incomplete"
-    elif not has_authority(db, (row["driver"], row["client"], row["grant_id"])):
-        status["state"] = "blocked"
-        reason = "revoked"
     elif status["state"] == "ready":
         if json.loads(row["result"])["evidence"]:
             status["state"] = "processing"
@@ -51,31 +45,35 @@ def owner_summary(db, row, sources, now):
 
 
 def owner_reports(db, driver, now, cursor_key, args):
-    rows = db.execute(OWNER_JOBS + """ AND COALESCE(report_expiry, report_jobs.expires)>?
-                                    ORDER BY created_at DESC, report_jobs.id DESC""",
-                      (driver, now - 30 * DAY)).fetchall()
-    selected = page(rows, "id", args, cursor_key, ("ownerReports", driver))
+    rows = db.execute(OWNER_JOBS + " ORDER BY created_at DESC, report_jobs.id DESC", (driver,))
+    visible = [row for row in rows if visible_history(row, now)]
+    selected = page(visible, "id", args, cursor_key, ("ownerReports", driver))
     sources = eligible_sources(db, driver, now)
     selected["items"] = [owner_summary(db, row, sources, now) for row in selected["items"]]
     return selected
 
 
 def owner_job(db, driver, now, job_id):
-    row = db.execute(OWNER_JOBS + " AND report_jobs.id=? AND COALESCE(report_expiry, report_jobs.expires)>?",
-                     (driver, job_id, now - 30 * DAY)).fetchone()
-    if row:
+    row = db.execute(OWNER_JOBS + " AND report_jobs.id=?", (driver, job_id)).fetchone()
+    if row and visible_history(row, now):
         return owner_summary(db, row, eligible_sources(db, driver, now), now)
     return None
 
 
+def visible_history(row, now):
+    deadline = report_deadline(row, row["report_expiry"])
+    if row["terminal_reason"]:
+        deadline = min(deadline, row["updated_at"])
+    return now < deadline + REPORT_RETENTION
+
+
 def owner_snapshot(db, driver, now, report_id):
     row = db.execute(OWNER_JOBS + " AND report_snapshots.id=?", (driver, report_id)).fetchone()
-    if not row or row["state"] != "ready" or row["report_expiry"] + 30 * DAY <= now:
-        return 404, None, None
-    if row["report_expiry"] <= now:
-        return 404, None, "expired"
-    if not eligible_plan(row, eligible_sources(db, driver, now)):
-        return 404, None, "withdrawn"
-    if not intact(row):
-        return 503, None, None
-    return 200, json.loads(row["snapshot"]), None
+    if not row or not visible_history(row, now):
+        return 404, None, None, None
+    loss = report_loss(db, row, eligible_sources(db, driver, now), now, row["report_expiry"])
+    if loss:
+        return 404, None, loss[0], None
+    if row["state"] != "ready" or not intact(row):
+        return 503, None, None, None
+    return 200, json.loads(row["snapshot"]), None, report_deadline(row, row["report_expiry"])

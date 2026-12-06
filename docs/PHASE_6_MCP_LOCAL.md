@@ -111,6 +111,29 @@ From `server`, run `uv run --locked --group render pytest -q tests/test_mcp_loca
 to verify both formats, their independent outcomes and private delivery. Hosted storage, capacity, project cost and
 approved benchmark verification remain in [#101](https://github.com/alisameh05/RAFIQ/issues/101).
 
+## Report withdrawal and recovery
+
+[#108](https://github.com/alisameh05/RAFIQ/issues/108) covers REP-04, AC-13, AC-19 and AC-20 in the local J6 fixture.
+The matrix records the behavior for Identity, Reports and Driver Records review.
+
+| Change | Agent and in-flight work | Owner review and downloads |
+| --- | --- | --- |
+| Revoke **Author reports** | Only the affected grant loses its authoring tools. Its unfinished jobs stop, even after the driver authorizes the client again. **Read driving data** keeps its independent permission. | The eligible owner can still review and export a snapshot already published before revocation. An export of that snapshot can finish while the author grant is revoked. |
+| Revoke **Read driving data** | The affected grant loses its general read tools. A separate author grant can still use evidence scoped to its own jobs. | Eligible snapshots and owner downloads stay available. |
+| Lose a required session through deletion, expiry or loss of ownership | The job stops releasing evidence or accepting drafts. A stale worker cannot publish. | D17 and D18 remove access to the affected snapshot. Full and range requests through either format's existing link deny access before returning bytes or range metadata. An eligible owner can see safe terminal status. |
+| Delete only a clip | Current report inputs depend on retained session and analysis metadata. Driver Records preserves that metadata on clip deletion. | Reports based on the retained metadata stay eligible. |
+| Reach the report deadline | Evidence, publication and rendering stop. | The deadline is the earlier of 30 days from report creation or the expiry of a required source. The eligible owner can see the expired state. |
+| Lose the active account or switch browser identity | An inactive account cannot author. | Current account and ownership are checked at every review and download. D17 and D18 clear stale content when revalidation detects access loss. |
+
+The local worker clears invalidated evidence, drafts, documents and export receipts. It retains a minimal owner-only
+status receipt for up to 30 days from terminal withdrawal or the retention deadline, whichever is sooner. A fresh
+agent request using eligible sources can publish a separate snapshot with a new report ID. Existing report IDs and
+download links cannot resolve to the new version. [Driver Records lifecycle checks](DAT_03_LIFECYCLE.md#acceptance-evidence)
+
+Run `uv run --locked pytest -q tests/test_mcp_report_lifecycle.py` for the deterministic expiry, revocation, range
+denial and regeneration checks. The Playwright check below also switches identities while D17 and D18 are open.
+Hosted replay and purge evidence and contributor confirmation of the matrix remain part of the Phase 6 review.
+
 ## Verification
 
 Run the HTTP suite from `server`. It starts its own loopback service and uses a temporary database.

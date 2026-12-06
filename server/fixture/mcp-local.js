@@ -108,8 +108,7 @@ if (reportWorkspace) {
         const rows = next.querySelector('[data-report-list]');
         if ([400, 401, 403].includes(response.status) ||
             (response.ok && rows?.dataset.reportList !== list.dataset.reportList)) {
-          reportWorkspace.hidden = true;
-          location.replace('/account/reports');
+          clearReports();
           return;
         }
         if (!response.ok) throw new Error('Report page unavailable');
@@ -153,11 +152,24 @@ if (reportWorkspace) {
       else if (interactive) status.textContent = loadMore
         ? (added.length ? 'More reports loaded.' : 'No additional reports.') : 'Reports refreshed.';
     } catch {
-      if (interactive) status.textContent = loadMore ? 'Couldn’t load more reports.' : 'Couldn’t refresh reports.';
+      if (loadMore) status.textContent = 'Couldn’t load more reports.';
+      else {
+        const active = document.activeElement;
+        if (list.contains(active) || paging.contains(active)) refresh.focus();
+        list.replaceChildren();
+        paging.replaceChildren();
+        pages = 1;
+        status.textContent = 'Couldn’t refresh reports. Try again.';
+      }
     } finally {
       loading = false;
       list.removeAttribute('aria-busy');
     }
+  }
+
+  function clearReports() {
+    reportWorkspace.replaceChildren();
+    location.replace('/account/reports');
   }
   if (list) {
     const activate = (event, loadMore) => {
@@ -168,6 +180,9 @@ if (reportWorkspace) {
     paging.addEventListener('click', event => activate(event, true));
     refresh.addEventListener('click', event => activate(event, false));
     window.addEventListener('focus', () => void updateReports(false, false));
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void updateReports(false, false);
+    });
     setInterval(() => {
       if (!document.hidden) void updateReports(false, false);
     }, 10_000);

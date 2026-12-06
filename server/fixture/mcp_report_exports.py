@@ -1,6 +1,5 @@
 """Private report artifacts, durable request receipts and delivery for the loopback fixture."""
 
-from datetime import datetime
 from logging import getLogger
 from secrets import token_urlsafe
 from time import time
@@ -11,7 +10,7 @@ from fastapi import HTTPException, Response
 from fixture.clip_playback import byte_bounds
 from fixture.mcp_report_drafts import timestamp
 from fixture.mcp_report_review import owner_snapshot
-from fixture.mcp_reports import MAX_ATTEMPTS, active_driver, revision, transaction
+from fixture.mcp_reports import MAX_ATTEMPTS, active_driver, cleanup_reports, revision, transaction
 
 
 LINK_SECONDS = 300
@@ -49,30 +48,31 @@ def export_path(report_id, export_id):
     return f"/api/v1/reports/{report_id}/exports/{export_id}"
 
 
-def export_status(row, now):
+def export_status(row, now, report_expiry):
     state = row["state"]
     download = None
     if state == "ready" and row["download_id"] and row["expires"] > now:
         path = export_path(row["report_id"], row["id"])
-        download = {"path": f"{path}/downloads/{row['download_id']}", "expiresAt": timestamp(row["expires"])}
+        download = {"path": f"{path}/downloads/{row['download_id']}",
+                    "expiresAt": timestamp(min(row["expires"], report_expiry))}
     job = {"jobId": row["id"], "state": state, "updatedAt": timestamp(row["updated_at"]),
            "reasonCode": "dependencyUnavailable" if state == "failed" else None}
     return {"exportId": row["id"], "format": row["format"], "job": job, "download": download}
 
 
 def approved_snapshot(db, driver, now, report_id):
-    status, snapshot, _ = owner_snapshot(db, driver, now, report_id)
+    status, snapshot, _, expires = owner_snapshot(db, driver, now, report_id)
     if status != 200:
         raise HTTPException(status)
-    return snapshot
+    return snapshot, expires
 
 
-def download_deadline(snapshot, now):
-    return min(now + LINK_SECONDS, datetime.fromisoformat(snapshot["expiresAt"]).timestamp())
+def download_deadline(report_expiry, now):
+    return min(now + LINK_SECONDS, report_expiry)
 
 
 def request_export(db, active, report_id, format_name, key, now):
-    snapshot = approved_snapshot(db, active["driver"], now, report_id)
+    snapshot, report_expiry = approved_snapshot(db, active["driver"], now, report_id)
     select = SELECT_RECEIPT + " AND r.request_key=?"
     request = (active["id"], key)
     row = db.execute(select, request).fetchone()
@@ -92,11 +92,11 @@ def request_export(db, active, report_id, format_name, key, now):
                           (id, report_id, driver, format, fingerprint, state, updated_at)
                           VALUES (?, ?, ?, ?, ?, 'queued', ?)""",
                        (export_id, report_id, active["driver"], format_name, fingerprint, now))
-        expires = download_deadline(snapshot, now) if existing and existing["state"] == "ready" else None
+        expires = download_deadline(report_expiry, now) if existing and existing["state"] == "ready" else None
         db.execute("INSERT INTO report_export_requests VALUES (?, ?, ?, ?, ?)",
                    (*request, export_id, token_urlsafe(32), expires))
         row = db.execute(select, request).fetchone()
-    result = export_status(row, now)
+    result = export_status(row, now, report_expiry)
     if row["state"] in {"queued", "processing"}:
         return 202, {"job": result["job"],
                      "statusPath": f"{export_path(report_id, row['id'])}?requestKey={key}"}
@@ -104,7 +104,7 @@ def request_export(db, active, report_id, format_name, key, now):
 
 
 def read_export(db, active, report_id, export_id, now, key=None):
-    snapshot = approved_snapshot(db, active["driver"], now, report_id)
+    snapshot, report_expiry = approved_snapshot(db, active["driver"], now, report_id)
     row = db.execute(SELECT_RECEIPT + """
         AND e.driver=? AND e.report_id=? AND e.id=? AND e.fingerprint=?
         AND (? IS NULL OR r.request_key=?)
@@ -112,11 +112,11 @@ def read_export(db, active, report_id, export_id, now, key=None):
     """, (active["id"], active["driver"], report_id, export_id, revision(snapshot), key, key)).fetchone()
     if row is None:
         raise HTTPException(404)
-    return export_status(row, now)
+    return export_status(row, now, report_expiry)
 
 
 def download_export(db, active, report_id, export_id, download_id, ranges, clock):
-    snapshot = approved_snapshot(db, active["driver"], clock(), report_id)
+    snapshot, report_expiry = approved_snapshot(db, active["driver"], clock(), report_id)
     row = db.execute("""SELECT length(e.content) AS length, e.format, r.expires
                         FROM report_exports e JOIN report_export_requests r ON r.export_id=e.id
                         WHERE e.id=? AND e.report_id=? AND e.driver=? AND e.fingerprint=?
@@ -126,7 +126,7 @@ def download_export(db, active, report_id, export_id, download_id, ranges, clock
     if row is None or not (0 < (row["length"] or 0) <= MAX_EXPORT_BYTES):
         return Response(status_code=404)
     length = row["length"]
-    deadline = min(row["expires"], active["expires"], datetime.fromisoformat(snapshot["expiresAt"]).timestamp())
+    deadline = min(row["expires"], active["expires"], report_expiry)
     bounds = (0, length - 1) if not ranges else byte_bounds(",".join(ranges), length)
     if clock() >= deadline:
         return Response(status_code=404)
@@ -136,9 +136,11 @@ def download_export(db, active, report_id, export_id, download_id, ranges, clock
     start, end = bounds
     content = db.execute("SELECT substr(content, ?, ?) FROM report_exports WHERE id=?",
                          (start + 1, end - start + 1, export_id)).fetchone()[0]
-    if clock() >= deadline:
+    released_at = clock()
+    if released_at >= deadline:
         return Response(status_code=404)
     media_type, _ = FORMATS[row["format"]]
+    approved_snapshot(db, active["driver"], released_at, report_id)
     headers["Content-Disposition"] = f'attachment; filename="rafiq-report.{row["format"]}"'
     if ranges:
         headers["Content-Range"] = f"bytes {start}-{end}/{length}"
@@ -148,9 +150,9 @@ def download_export(db, active, report_id, export_id, download_id, ranges, clock
 def eligible_export(db, export, now):
     if not active_driver(db, export["driver"]):
         return None
-    _, snapshot, _ = owner_snapshot(db, export["driver"], now, export["report_id"])
+    _, snapshot, _, expires = owner_snapshot(db, export["driver"], now, export["report_id"])
     if snapshot and revision(snapshot) == export["fingerprint"]:
-        return snapshot
+        return snapshot, expires
     return None
 
 
@@ -162,6 +164,7 @@ def remove_export(db, export_id):
 
 def cleanup_exports(database, now):
     with transaction(database, write=True) as db:
+        cleanup_reports(db, now)
         # Clear private bytes and receipts once their parent snapshot becomes ineligible.
         db.execute("PRAGMA secure_delete=ON")
         db.execute("""UPDATE report_export_requests SET download_id=NULL, expires=NULL
@@ -181,8 +184,8 @@ def claim_export(database, clock):
                                    OR (state='processing' AND lease_until<=?)
                                 ORDER BY updated_at""", (now,)).fetchall()
         for row in pending:
-            snapshot = eligible_export(db, row, now)
-            if snapshot is None:
+            approved = eligible_export(db, row, now)
+            if approved is None:
                 remove_export(db, row["id"])
             elif row["generation"] >= MAX_ATTEMPTS:
                 db.execute("""UPDATE report_exports SET state='failed', lease_until=NULL, updated_at=?
@@ -191,7 +194,7 @@ def claim_export(database, clock):
                 generation = row["generation"] + 1
                 db.execute("""UPDATE report_exports SET state='processing', generation=?, lease_until=?,
                               updated_at=? WHERE id=?""", (generation, now + RENDER_LEASE_SECONDS, now, row["id"]))
-                return row, generation, snapshot
+                return row, generation, approved[0]
     return None
 
 
@@ -222,11 +225,14 @@ def process_export(database, clock=time):
         LOGGER.warning("Report %s render failed (%s)", row["format"], type(error).__name__)
     with transaction(database, write=True) as db:
         now = clock()
-        if eligible_export(db, row, now) is not None:
+        approved = eligible_export(db, row, now)
+        if approved is None:
+            remove_export(db, row["id"])
+        else:
             result = db.execute("""UPDATE report_exports SET state=?, lease_until=NULL, content=?, updated_at=?
                                    WHERE id=? AND state='processing' AND generation=? AND lease_until>?""",
                                 ("ready" if content else "failed", content, now, row["id"], generation, now))
             if result.rowcount and content:
                 db.execute("""UPDATE report_export_requests SET expires=? WHERE export_id=? AND download_id IS NOT NULL""",
-                           (download_deadline(snapshot, now), row["id"]))
+                           (download_deadline(approved[1], now), row["id"]))
     return True

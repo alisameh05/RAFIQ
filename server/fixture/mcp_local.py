@@ -22,10 +22,13 @@ from starlette.concurrency import run_in_threadpool
 
 from fixture.mcp_local_pages import connections_page, consent_page, sign_in_page
 from fixture.mcp_reads import READ_TOOLS, ReadProblem, call_read, seed_reads
+from fixture.mcp_report_drafts import timestamp
 from fixture.mcp_report_exports import download_export, read_export, request_export, seed_exports
 from fixture.mcp_report_pages import report_list_page, report_page, unavailable_page
 from fixture.mcp_report_review import owner_job, owner_reports, owner_snapshot
-from fixture.mcp_reports import AUTHOR, REPORT_TOOLS, WRITE_TOOLS, active_driver, call_report, has_authority, seed_reports
+from fixture.mcp_reports import (
+    AUTHOR, REPORT_TOOLS, WRITE_TOOLS, active_driver, call_report, has_authority, revoke_report_jobs, seed_reports,
+)
 from fixture.mcp_reports import transaction as open_transaction
 
 
@@ -455,10 +458,11 @@ def create_app(origin: str, database: Path) -> FastAPI:
     def report_api(request: Request, report_id: str):
         with transaction() as db:
             active = report_session(db, request)
-            status, snapshot, _ = owner_snapshot(db, active["driver"], time(), report_id)
+            status, snapshot, _, expires = owner_snapshot(db, active["driver"], time(), report_id)
         if status != 200:
             raise HTTPException(status)
-        return JSONResponse(snapshot, headers={"X-RAFIQ-Review": review_marker(active)})
+        return JSONResponse(snapshot | {"expiresAt": timestamp(expires)},
+                            headers={"X-RAFIQ-Review": review_marker(active)})
 
     @app.post("/api/v1/reports/{report_id}/exports")
     async def prepare_export(request: Request, report_id: str, idempotency_key: UUID = Header()):
@@ -524,8 +528,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 active = report_session(db, request)
             except HTTPException:
                 return unavailable_page()
-            status, snapshot, terminal_state = owner_snapshot(db, active["driver"], time(), report_id)
-        return (report_page(snapshot, cursor, limit, review_marker(active)) if snapshot
+            status, snapshot, terminal_state, expires = owner_snapshot(db, active["driver"], time(), report_id)
+        return (report_page(snapshot, cursor, limit, review_marker(active), timestamp(expires)) if snapshot
                 else unavailable_page(status, terminal_state))
 
     @app.get("/assets/report-export.js")
@@ -547,6 +551,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 if request.method == "POST":
                     return RedirectResponse("/account/connections", 303)
                 raise HTTPException(404)
+            if row["scope"] == AUTHOR:
+                revoke_report_jobs(db, driver, grant_id, time())
             if request.method == "DELETE":
                 return Response(status_code=204)
             return connections_page(resource, DRIVERS[driver], DRIVERS, CLIENTS, owned_grants(db, active),
@@ -589,6 +595,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
         def dispatch():
             name = params.get("name")
             write = method == "tools/call" and isinstance(name, str) and name in WRITE_TOOLS
+            author = None
             with transaction(write=write) as db:
                 now = time()
                 row = db.execute("""SELECT * FROM tokens WHERE hash=? AND kind='access'
@@ -597,7 +604,22 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 if not row or row["client"] not in CLIENTS or row["driver"] not in DRIVERS:
                     return Response(status_code=401, headers={"WWW-Authenticate": challenge + ', error="invalid_token"'})
                 scopes = current_scopes(db, row["driver"], row["client"], json.loads(row["grants"]))
-                return authorized_result(db, now, row, scopes)
+                if (method == "tools/call" and isinstance(name, str) and name in REPORT_TOOLS and AUTHOR in scopes):
+                    authority = (row["driver"], row["client"], scopes[AUTHOR])
+                    if has_authority(db, authority):
+                        author = authority
+                response = authorized_result(db, now, row, scopes)
+            if author and response.status_code == 200:
+                # See changes committed while the tool request was in flight, outside its SQLite snapshot.
+                with transaction() as db:
+                    if not has_authority(db, author):
+                        return permission_required(AUTHOR)
+            return response
+
+        def permission_required(scope):
+            return rpc_error(identifier, -32000, "Permission required", 403, headers={
+                "WWW-Authenticate": challenge + f', error="insufficient_scope", scope="{scope}"',
+            })
 
         def authorized_result(db, now, row, scopes):
             if method == "tools/call":
@@ -606,15 +628,13 @@ def create_app(origin: str, database: Path) -> FastAPI:
                     return rpc_error(identifier, -32020, "Tool header does not match", 400)
                 required = TOOL_SCOPES.get(name)
                 if required and required not in scopes:
-                    return rpc_error(identifier, -32000, "Permission required", 403, headers={
-                        "WWW-Authenticate": challenge + f', error="insufficient_scope", scope="{required}"',
-                    })
+                    return permission_required(required)
                 if name not in TOOLS:
                     return rpc_error(identifier, -32602, "Tool unavailable", 400)
                 authority = (row["driver"], row["client"], scopes[required])
                 arguments = params.get("arguments", {})
                 if required == AUTHOR:
-                    result = call_report(db, now, authority, name, arguments)
+                    result = call_report(db, time, authority, name, arguments)
                 else:
                     result = call_read(db, now, cursor_key, authority, name, arguments)
             elif not scopes:

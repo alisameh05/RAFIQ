@@ -86,7 +86,7 @@ def render_report_docx(snapshot):
     labeled_value(document, "Report type", KINDS[snapshot["kind"]])
     if snapshot["scope"]:
         labeled_value(document, "Source period", source_period(snapshot["scope"]))
-    labeled_value(document, "Generated", display_time(snapshot["createdAt"]))
+    labeled_value(document, "Created", display_time(snapshot["createdAt"]))
     labeled_value(document, "Expires", display_time(snapshot["expiresAt"]))
     labeled_value(document, "Report version", snapshot["version"])
 

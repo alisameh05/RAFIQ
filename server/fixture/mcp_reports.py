@@ -27,6 +27,7 @@ from fixture.mcp_reads import (
 
 AUTHOR = "reports:author"
 DAY = 86400
+REPORT_RETENTION = 30 * DAY
 LEASE_SECONDS = 10
 MAX_ATTEMPTS = 3
 TEMPLATES = {
@@ -177,7 +178,10 @@ def seed_reports(db, drivers):
     if "created_at" not in {column["name"] for column in db.execute("PRAGMA table_info(report_jobs)")}:
         db.execute("ALTER TABLE report_jobs ADD COLUMN created_at REAL")
         db.execute("ALTER TABLE report_jobs ADD COLUMN updated_at REAL")
-        db.execute("UPDATE report_jobs SET created_at=expires-?, updated_at=expires-?", (30 * DAY, 30 * DAY))
+        db.execute("UPDATE report_jobs SET created_at=expires-?, updated_at=expires-?",
+                   (REPORT_RETENTION, REPORT_RETENTION))
+    if "terminal_reason" not in {column["name"] for column in db.execute("PRAGMA table_info(report_jobs)")}:
+        db.execute("ALTER TABLE report_jobs ADD COLUMN terminal_reason TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS report_owner_order ON report_jobs (driver, created_at DESC, id DESC)")
     db.execute("""CREATE TABLE IF NOT EXISTS report_submissions (
         job_id TEXT NOT NULL, id TEXT NOT NULL, fingerprint TEXT NOT NULL, errors TEXT, draft TEXT,
@@ -293,16 +297,77 @@ def trend_fixture(ids):
 
 
 def eligible_job(db, job, authority, now, rows=None):
-    if not job or job["expires"] <= now or not has_authority(db, authority):
+    if not job or job["terminal_reason"] or job["expires"] <= now or not has_authority(db, authority):
         return False
     if rows is None:
         rows = eligible_sources(db, authority[0], now)
-    return eligible_plan(job, rows)
+    return eligible_plan(json.loads(job["plan"]), rows)
 
 
-def eligible_plan(job, rows):
+def eligible_plan(plan, rows):
     eligible_ids = {row["id"] for row in rows}
-    return all(source["id"] in eligible_ids for source in json.loads(job["plan"])["sources"])
+    return all(source["id"] in eligible_ids for source in plan["sources"])
+
+
+def report_deadline(job, report_expiry):
+    return min(job["expires"], report_expiry) if report_expiry is not None else job["expires"]
+
+
+def report_loss(db, job, sources, now, report_expiry=None):
+    if report_deadline(job, report_expiry) <= now:
+        return "expired", "expired"
+    if job["terminal_reason"]:
+        return job["state"], job["terminal_reason"]
+    if not eligible_plan(json.loads(job["plan"]), sources):
+        return ("withdrawn" if report_expiry is not None else "blocked"), "sourceUnavailable"
+    if report_expiry is None and not has_authority(db, (job["driver"], job["client"], job["grant_id"])):
+        return "blocked", "revoked"
+    return None
+
+
+def invalidate_report(db, job, loss, now):
+    state, reason = loss
+    job_id = job["id"]
+    kind = json.loads(job["plan"])["template"]["kind"]
+    db.execute("PRAGMA secure_delete=ON")
+    db.execute("""UPDATE report_jobs SET state=?, terminal_reason=?, lease_until=NULL, result=NULL,
+                  plan=?, request_body='', updated_at=? WHERE id=? AND terminal_reason IS NULL""",
+               (state, reason, canonical({"template": {"kind": kind}}), now, job_id))
+    db.execute("DELETE FROM report_submissions WHERE job_id=?", (job_id,))
+    # Keep the opaque report identifier so only its eligible owner can resolve the terminal state.
+    db.execute("UPDATE report_snapshots SET snapshot='', fingerprint='' WHERE job_id=?", (job_id,))
+
+
+def revoke_report_jobs(db, driver, grant_id, now):
+    jobs = db.execute("""SELECT j.* FROM report_jobs j WHERE j.driver=? AND j.grant_id=?
+                          AND j.terminal_reason IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM report_snapshots s WHERE s.job_id=j.id)""",
+                      (driver, grant_id)).fetchall()
+    sources = eligible_sources(db, driver, now)
+    for job in jobs:
+        invalidate_report(db, job, report_loss(db, job, sources, now), now)
+
+
+def cleanup_reports(db, now):
+    db.execute("PRAGMA secure_delete=ON")
+    jobs = db.execute("""SELECT j.*, s.expires AS report_expiry FROM report_jobs j
+                         LEFT JOIN report_snapshots s ON s.job_id=j.id
+                         WHERE j.terminal_reason IS NULL ORDER BY j.driver""").fetchall()
+    driver = None
+    for job in jobs:
+        if job["driver"] != driver:
+            driver = job["driver"]
+            sources = eligible_sources(db, driver, now)
+        loss = report_loss(db, job, sources, now, job["report_expiry"])
+        if loss:
+            invalidate_report(db, job, loss, now)
+    expired = db.execute("""SELECT j.id FROM report_jobs j LEFT JOIN report_snapshots s ON s.job_id=j.id
+                            WHERE j.terminal_reason IS NOT NULL
+                            AND MIN(j.expires, COALESCE(s.expires, j.expires), j.updated_at)<=?""",
+                         (now - REPORT_RETENTION,)).fetchall()
+    # Delete the private status receipt along with its opaque snapshot reference.
+    db.executemany("DELETE FROM report_snapshots WHERE job_id=?", expired)
+    db.executemany("DELETE FROM report_jobs WHERE id=?", expired)
 
 
 def job_status(job):
@@ -310,7 +375,8 @@ def job_status(job):
     return {"jobId": job["id"], "state": state}
 
 
-def report_operation(db, now, authority, name, args):
+def report_operation(db, clock, authority, name, args):
+    now = clock()
     if not has_authority(db, authority):
         raise ReadProblem("resourceUnavailable")
     match = """SELECT * FROM report_jobs WHERE driver=? AND client=? AND grant_id=?"""
@@ -321,12 +387,16 @@ def report_operation(db, now, authority, name, args):
         rows = eligible_sources(db, authority[0], now)
         if job is None:
             plan = freeze_plan(rows, args, now)
+            frozen = canonical(plan)
+            now = clock()
+            if not eligible_plan(plan, eligible_sources(db, authority[0], now)):
+                raise ReadProblem("resourceUnavailable")
             job_id = uuid4().hex
             db.execute("""INSERT INTO report_jobs
                           (id, driver, client, grant_id, request_id, request_body, plan, expires, state,
                            created_at, updated_at)
                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)""",
-                       (job_id, *authority, request_id, body, canonical(plan), now + 30 * DAY, now, now))
+                       (job_id, *authority, request_id, body, frozen, now + REPORT_RETENTION, now, now))
             return {"jobId": job_id, "state": "queued"}
         if not eligible_job(db, job, authority, now, rows):
             raise ReadProblem("resourceUnavailable")
@@ -340,13 +410,16 @@ def report_operation(db, now, authority, name, args):
         if job["result"] is None or job["state"] in {"blocked", "failed"}:
             raise ReadProblem("notReady")
         inputs = json.loads(job["result"])
-        return inputs | authoring_options(inputs)
+        result = inputs | authoring_options(inputs)
+        if not eligible_job(db, job, authority, clock()):
+            raise ReadProblem("resourceUnavailable")
+        return result
     if name == "submit_report_draft":
-        return submit_draft(db, job, now, args)
+        return submit_draft(db, job, authority, clock, args)
     return job_status(job)
 
 
-def submit_draft(db, job, now, args):
+def submit_draft(db, job, authority, clock, args):
     job_id = job["id"]
     status = job_status(job)
     try:
@@ -357,6 +430,8 @@ def submit_draft(db, job, now, args):
     earlier = db.execute("SELECT * FROM report_submissions WHERE job_id=? AND id=?",
                          (job_id, submission_id)).fetchone()
     if earlier:
+        if not eligible_job(db, job, authority, clock()):
+            raise ReadProblem("resourceUnavailable")
         if earlier["fingerprint"] != fingerprint:
             raise ReadProblem("conflict")
         if earlier["errors"]:
@@ -367,6 +442,9 @@ def submit_draft(db, job, now, args):
     if db.execute("SELECT 1 FROM report_submissions WHERE job_id=? AND draft IS NOT NULL", (job_id,)).fetchone():
         raise ReadProblem("conflict")
     draft, errors = validate_draft(args, json.loads(job["result"]))
+    now = clock()
+    if not eligible_job(db, job, authority, now):
+        raise ReadProblem("resourceUnavailable")
     state = "revisionRequired" if errors else "publicationQueued"
     db.execute("INSERT INTO report_submissions VALUES (?, ?, ?, ?, ?)",
                (job_id, submission_id, fingerprint, canonical(errors) if errors else None,
@@ -382,7 +460,7 @@ DRAFT_ID = TypeAdapter(WireUuid)
 DRAFT_ARGUMENTS = TypeAdapter(dict[str, object])
 
 
-def call_report(db, now, authority, name, arguments):
+def call_report(db, clock, authority, name, arguments):
     tool = REPORT_TOOLS[name]
     if name == "submit_report_draft":
         # Locate the owned job before returning bounded draft-field feedback.
@@ -390,7 +468,7 @@ def call_report(db, now, authority, name, arguments):
         if not isinstance(arguments, dict) or not isinstance(arguments.get("jobId"), str):
             return call_tool(tool, None, lambda _: None)
     return call_tool(tool, arguments,
-                     lambda args: report_operation(db, now, authority, name, args))
+                     lambda args: report_operation(db, clock, authority, name, args))
 
 
 class TrendResult(EvidenceResult):
@@ -419,10 +497,10 @@ def claim_report(database: Path, clock: Callable[[], float] = time):
                                    WHERE state IN ('queued', 'publicationQueued')
                                       OR (state IN ('processing', 'publishing') AND lease_until<=?)
                                    ORDER BY report_jobs.rowid LIMIT 1""", (now,)).fetchone():
-            authority = (job["driver"], job["client"], job["grant_id"])
-            if not eligible_job(db, job, authority, now):
-                db.execute("UPDATE report_jobs SET state='blocked', lease_until=NULL, updated_at=? WHERE id=?",
-                           (now, job["id"]))
+            sources = eligible_sources(db, job["driver"], now)
+            loss = report_loss(db, job, sources, now)
+            if loss:
+                invalidate_report(db, job, loss, now)
             elif job["generation"] >= MAX_ATTEMPTS:
                 db.execute("UPDATE report_jobs SET state='failed', lease_until=NULL, updated_at=? WHERE id=?",
                            (now, job["id"]))
@@ -502,12 +580,12 @@ def complete_report(database: Path, lease: ReportLease, clock: Callable[[], floa
                          (lease.job_id, expected_state, lease.generation, now)).fetchone()
         if not job or lease.plan != job["plan"]:
             return False
-        authority = (job["driver"], job["client"], job["grant_id"])
-        rows = eligible_sources(db, authority[0], now)
-        if not eligible_job(db, job, authority, now, rows):
-            state, result = "blocked", None
-        else:
-            state = "ready" if result is not None else "failed"
+        rows = eligible_sources(db, job["driver"], now)
+        loss = report_loss(db, job, rows, now)
+        if loss:
+            invalidate_report(db, job, loss, now)
+            return False
+        state = "ready" if result is not None else "failed"
         if snapshot is not None and state == "ready":
             accepted = db.execute("SELECT draft FROM report_submissions WHERE job_id=? AND draft IS NOT NULL",
                                   (job["id"],)).fetchone()
@@ -524,8 +602,15 @@ def complete_report(database: Path, lease: ReportLease, clock: Callable[[], floa
             placeholders = ",".join("?" for _ in source_ids)
             source_expiry = db.execute(f"SELECT MIN(expires) FROM driving_sessions WHERE id IN ({placeholders})",
                                        source_ids).fetchone()[0]
-            report_expiry = min(now + 30 * DAY, source_expiry)
-            snapshot |= {"reportId": report_id, "createdAt": timestamp(now),
+            report_expiry = report_deadline(job, source_expiry)
+            now = clock()
+            if now >= job["lease_until"]:
+                return False
+            if now >= report_expiry:
+                loss = report_loss(db, job, eligible_sources(db, job["driver"], now), now)
+                invalidate_report(db, job, loss, now)
+                return False
+            snapshot |= {"reportId": report_id, "createdAt": timestamp(job["created_at"]),
                          "expiresAt": timestamp(report_expiry)}
             db.execute("INSERT INTO report_snapshots VALUES (?, ?, ?, ?, ?)",
                        (job["id"], report_id, report_expiry, canonical(snapshot), revision(snapshot)))

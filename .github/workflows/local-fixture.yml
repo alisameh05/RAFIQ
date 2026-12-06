@@ -137,7 +137,7 @@ jobs:
           curl --fail --silent --show-error http://127.0.0.1:3000/healthz
           curl --fail --silent --show-error http://127.0.0.1:8000/internal/livez
           curl --fail --silent --show-error http://127.0.0.1:8000/internal/readyz
-      - name: Verify loopback MCP consent, report review and private PDF and Word delivery
+      - name: Verify loopback MCP consent, report review, delivery and withdrawal
         env:
           RAFIQ_MCP_ORIGIN: 'http://127.0.0.1:8765'
           RAFIQ_MCP_PYTHON: python3
@@ -146,7 +146,8 @@ jobs:
           trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
           docker build --target mcp-render-test --tag rafiq-mcp-render-test:local server
           docker run --rm --cap-drop ALL rafiq-mcp-render-test:local \
-            -m pytest -q -p no:cacheprovider tests/test_mcp_report_pdf.py tests/test_mcp_report_docx.py
+            -m pytest -q -p no:cacheprovider tests/test_mcp_local.py tests/test_mcp_report_pdf.py \
+            tests/test_mcp_report_docx.py tests/test_mcp_report_lifecycle.py
           docker run --detach --name "$container" --network host --read-only --tmpfs /tmp \
             --cap-drop ALL --security-opt no-new-privileges \
             rafiq-mcp-render-test:local -m fixture.mcp_local --database /tmp/qualification.sqlite3
