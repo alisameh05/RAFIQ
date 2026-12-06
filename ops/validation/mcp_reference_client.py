@@ -6,10 +6,11 @@ from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from secrets import token_urlsafe
-from time import monotonic
+from time import monotonic, sleep
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
+from uuid import UUID, uuid4
 import webbrowser
 
 
@@ -80,12 +81,40 @@ def exercise_reads(resource, access_token):
     print(f"Driving reads: {len(sessions)} sessions, {analytics_count} with metrics, {event_count} events")
 
 
+def exercise_report(resource, access_token, session_id, request_id):
+    def tool(name, **arguments):
+        result = call(resource, access_token, "tools/call", name=name, arguments=arguments)
+        if result.get("isError"):
+            error = json.loads(result["content"][0]["text"])
+            raise SystemExit(f"{name} failed during reference-client qualification ({error['code']}).")
+        return result["structuredContent"]
+
+    start = {"requestId": str(request_id), "kind": "session", "sessionId": str(session_id)}
+    job = tool("start_report", **start)
+    query = {"jobId": job["jobId"]}
+    if tool("start_report", **start)["jobId"] != job["jobId"]:
+        raise SystemExit("Retry selected a different report job.")
+    deadline = monotonic() + 10
+    while job["state"] in ("queued", "processing") and monotonic() < deadline:
+        sleep(0.2)
+        job = tool("get_report_status", **query)
+    if job["state"] != "ready":
+        raise SystemExit(f"Report evidence is unavailable ({job['state']}).")
+    inputs = tool("get_report_inputs", **query)
+    if inputs["jobId"] != query["jobId"] or inputs["scopeSessionIds"] != [str(session_id)]:
+        raise SystemExit("Report inputs refer to a different job or source.")
+    print(f"Report evidence: {inputs['template']['version']}, {len(inputs['evidence'])} figures")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", default="http://127.0.0.1:8765/mcp")
     parser.add_argument("--scope", action="append", choices=SCOPES)
     parser.add_argument("--print-url", action="store_true", help="Open the browser manually")
     parser.add_argument("--exercise-reads", action="store_true", help="Verify the four synthetic driving read tools")
+    parser.add_argument("--exercise-report", type=UUID, metavar="SESSION_ID",
+                        help="Prepare evidence for a synthetic session reference supplied by the driver")
+    parser.add_argument("--report-request-id", type=UUID, help="Reuse a request ID to reopen an existing evidence job")
     args = parser.parse_args()
     target = urlsplit(args.endpoint)
     if target.hostname != "127.0.0.1" or not target.port or args.endpoint != f"http://127.0.0.1:{target.port}/mcp":
@@ -168,6 +197,11 @@ def main():
         if "driving:read" not in refreshed["scope"].split():
             raise SystemExit("The exercise requires driving:read.")
         exercise_reads(args.endpoint, refreshed["access_token"])
+    if args.exercise_report:
+        if "reports:author" not in refreshed["scope"].split():
+            raise SystemExit("The exercise requires reports:author.")
+        exercise_report(args.endpoint, refreshed["access_token"], args.exercise_report,
+                        args.report_request_id or uuid4())
 
 
 if __name__ == "__main__":

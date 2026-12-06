@@ -16,6 +16,7 @@ test('reference client completes keyboard consent and Connections revokes one pe
 
   const client = spawn(process.env.RAFIQ_MCP_PYTHON ?? 'python', [
     path.resolve('../ops/validation/mcp_reference_client.py'), '--endpoint', origin + '/mcp', '--print-url', '--exercise-reads',
+    '--exercise-report', '10000000-0000-4000-8000-000000000003',
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
   const finished = once(client, 'exit');
   let output = '';
@@ -82,8 +83,10 @@ test('reference client completes keyboard consent and Connections revokes one pe
     const evidence = output.split(/\r?\n/).filter(line => !line.startsWith('Open this one-time'));
     expect(evidence).toContain('RAFIQ Reference Client 1.1.0 | Streamable HTTP 2026-07-28');
     expect(evidence).toContain('Granted: driving:read reports:author | refreshed: driving:read reports:author | tools: ' +
-      "['list_sessions', 'get_session_summary', 'get_session_analytics', 'list_session_events']");
+      "['list_sessions', 'get_session_summary', 'get_session_analytics', 'list_session_events', " +
+      "'start_report', 'get_report_status', 'get_report_inputs']");
     expect(evidence).toContain('Driving reads: 3 sessions, 2 with metrics, 2 events');
+    expect(evidence).toContain('Report evidence: session-1, 3 figures');
 
     await page.goto(origin + '/account/connections');
     await expect(page.getByRole('heading', { name: 'Connections' })).toBeFocused();

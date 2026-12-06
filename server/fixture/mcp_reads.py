@@ -93,7 +93,8 @@ class ReadTool:
 
     def definition(self, name):
         return {"name": name, "description": self.description,
-                "inputSchema": self.inputs.json_schema(), "outputSchema": self.output.json_schema()}
+                "inputSchema": {"type": "object", **self.inputs.json_schema()},
+                "outputSchema": self.output.json_schema()}
 
 
 READ_TOOLS = {
@@ -114,6 +115,7 @@ METRICS = {
 VERSIONS = {"catalog": "baseline-1", "model": "fixture-1", "policy": "stationary-1"}
 ERRORS = {
     "invalidInput": ("The tool arguments are invalid.", False),
+    "conflict": ("The request ID has already been used for different inputs.", False),
     "resourceUnavailable": ("The requested item is unavailable.", False),
     "notReady": ("Validated metrics are unavailable.", False),
     "temporarilyUnavailable": ("The tool result is unavailable.", True),
@@ -254,13 +256,17 @@ def tool_error(code):
 
 
 def call_read(db, now, cursor_key, authority, name, arguments):
-    tool = READ_TOOLS[name]
+    return call_tool(READ_TOOLS[name], arguments,
+                     lambda args: read_data(db, now, cursor_key, authority, name, args))
+
+
+def call_tool(tool, arguments, execute):
     try:
         arguments = tool.inputs.validate_python(arguments)
     except ValidationError:
         return tool_error("invalidInput")
     try:
-        data = read_data(db, now, cursor_key, authority, name, arguments)
+        data = execute(arguments)
         validated = tool.output.validate_python(data)
         structured = tool.output.dump_python(validated, mode="json")
     except ReadProblem as problem:
