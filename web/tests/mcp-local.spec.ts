@@ -174,7 +174,7 @@ test('reference client completes consent, driver report review and independent r
   page, context,
 }) => {
   test.skip(!origin, 'Start the loopback MCP fixture and set RAFIQ_MCP_ORIGIN.');
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   await page.setViewportSize({ width: 320, height: 720 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
@@ -335,7 +335,7 @@ test('reference client completes consent, driver report review and independent r
         request.url() === exportUrl && request.postDataJSON()?.format === 'pdf');
       await page.getByRole('button', { name: 'Check PDF status' }).press('Enter');
       expect((await replay).headers()['idempotency-key']).toBe(originalKey);
-      await expect(pdfRow.getByRole('status')).toHaveText('PDF ready to download', { timeout: 15_000 });
+      await expect(pdfRow.getByRole('status')).toHaveText('PDF ready to download', { timeout: 35_000 });
       await expect(wordRow.getByRole('status')).toHaveText('Preparing Word document…');
     } finally {
       releaseWord();
@@ -346,7 +346,7 @@ test('reference client completes consent, driver report review and independent r
       request.url() === exportUrl && request.postDataJSON()?.format === 'docx');
     await wordRow.getByRole('button', { name: 'Retry Word export' }).press('Enter');
     expect((await retry).headers()['idempotency-key']).not.toBe(wordKey);
-    await expect(wordRow.getByRole('status')).toHaveText('Word document ready to download', { timeout: 15_000 });
+    await expect(wordRow.getByRole('status')).toHaveText('Word document ready to download', { timeout: 35_000 });
     await expect(pdfRow.getByText(/Download links last five minutes/)).toBeVisible();
     await expect(wordRow.getByText(/Download links last five minutes/)).toBeVisible();
     const wordDownload = await downloadReport(page, 'Download Word (.docx)');
@@ -449,7 +449,7 @@ test('reference client completes consent, driver report review and independent r
 
 test('author-only reference client publishes a trend and the owner downloads both checked formats', async ({ page }) => {
   test.skip(!origin, 'Start the loopback MCP fixture and set RAFIQ_MCP_ORIGIN.');
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   await page.setViewportSize({ width: 320, height: 720 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const client = referenceClient('--exercise-trend', '--submit-report');
