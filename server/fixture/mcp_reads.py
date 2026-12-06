@@ -22,7 +22,9 @@ Timestamp = Annotated[AwareDatetime, Field(strict=False)]
 Cursor = Annotated[str, Field(min_length=1, max_length=512)]
 Count = Annotated[int, Field(ge=0)]
 Ratio = Annotated[float, Field(ge=0, le=1)]
-Code = Annotated[str, Field(pattern=r"^[a-z][a-zA-Z0-9]{0,39}$")]
+# The local fixture models the drowsiness-only catalog and its initial warning.
+Behavior = Literal["drowsiness"]
+Severity = Literal["initial"]
 
 
 class PageInput(Object):
@@ -39,7 +41,7 @@ class EventInput(PageInput, SessionInput):
 
 
 class BehaviorCount(Object):
-    behavior: Code
+    behavior: Behavior
     count: Count
 
 
@@ -55,10 +57,10 @@ class Summary(Object):
 
 class Event(Object):
     eventId: WireUuid
-    behavior: Code
+    behavior: Behavior
     startMs: Count
     durationMs: Count
-    severity: Code
+    severity: Severity
 
 
 class SummaryPage(Object):
@@ -109,6 +111,7 @@ METRICS = {
     "incidentCount": ("count", "distinctIncidents", TypeAdapter(Count)),
     "behaviorDurationMs": ("ms", "observableIntervalUnion", TypeAdapter(Count)),
 }
+VERSIONS = {"catalog": "baseline-1", "model": "fixture-1", "policy": "stationary-1"}
 ERRORS = {
     "invalidInput": ("The tool arguments are invalid.", False),
     "resourceUnavailable": ("The requested item is unavailable.", False),
@@ -130,7 +133,7 @@ def seed_reads(db, now):
 
     path = Path(__file__).with_name("mcp_read_metrics.tsv")
     with path.open(encoding="utf-8", newline="") as source:
-        metrics = {row["scenario"]: row for row in DictReader(source, delimiter="\t")}
+        metrics = {row["sessionId"]: row for row in DictReader(source, delimiter="\t")}
     fixtures = (
         (1, "driver-a", "ended", "paused"),
         (2, "driver-a", "ended", "lost"),
@@ -147,7 +150,7 @@ def seed_reads(db, now):
                 events.append({"eventId": f"20000000-0000-4000-8000-{ordinal:012d}", "behavior": "drowsiness",
                                "startMs": offset, "durationMs": 1000, "severity": "initial"})
         payload = {"endedAt": (start + timedelta(seconds=8)).isoformat(), "durationMs": 8000,
-                   "events": events, "rResult": metrics[scenario]}
+                   "events": events, "rResult": metrics[session_id] if state == "ended" else None}
         db.execute("INSERT INTO driving_sessions VALUES (?, ?, ?, ?, ?, ?)",
                    (session_id, driver, state, now + 30 * 86400, start.isoformat(), json.dumps(payload)))
     key = token_bytes(32)
@@ -155,9 +158,14 @@ def seed_reads(db, now):
     return key
 
 
-def validated_metrics(source):
-    if source["methodVersion"] != "session-summary-v1":
-        raise ValueError("Unsupported local R method version")
+def check_r_result(source, session_id):
+    if (source["sessionId"] != session_id or source["methodVersion"] != "session-summary-v1"
+            or any(source[field] != revision for field, revision in VERSIONS.items())):
+        raise ValueError("Local R result does not match the session fixture")
+
+
+def validated_metrics(source, session_id):
+    check_r_result(source, session_id)
     result = []
     for code, (unit, method, validator) in METRICS.items():
         value = source[code]
@@ -169,15 +177,16 @@ def validated_metrics(source):
 
 def session_summary(row):
     source = json.loads(row["payload"])
-    values = {metric["metricCode"]: metric["value"] for metric in validated_metrics(source["rResult"])}
+    result = source["rResult"]
+    check_r_result(result, row["id"])
+    raw_coverage = result["usableCoverage"]
+    coverage = METRICS["usableCoverage"][2].validate_json(raw_coverage) if raw_coverage != "NA" else None
     counts = []
-    if values.get("usableCoverage"):
-        drowsiness_count = sum(event["behavior"] == "drowsiness" for event in source["events"])
-        counts.append({"behavior": "drowsiness", "count": drowsiness_count})
+    if coverage:
+        counts.append({"behavior": "drowsiness", "count": int(result["recordedDrowsinessCount"])})
     return {"sessionId": row["id"], "startedAt": row["started_at"], "endedAt": source["endedAt"],
-            "durationMs": source["durationMs"], "coverage": values.get("usableCoverage"),
-            "behaviorCounts": counts,
-            "incidentCount": values.get("incidentCount", 0)}
+            "durationMs": source["durationMs"], "coverage": coverage, "behaviorCounts": counts,
+            "incidentCount": int(result["recordedIncidentCount"])}
 
 
 class ReadProblem(Exception):
@@ -212,8 +221,9 @@ def read_data(db, now, cursor_key, authority, name, arguments):
     session_id = str(arguments["sessionId"]) if "sessionId" in arguments else None
     context = (driver, client, grant, name, session_id)
     if name == "list_sessions":
-        rows = db.execute(eligible + " ORDER BY started_at DESC, id DESC", (driver, now))
-        return page([session_summary(row) for row in rows], "sessionId", arguments, cursor_key, context)
+        rows = db.execute(eligible + " ORDER BY started_at DESC, id DESC", (driver, now)).fetchall()
+        result = page(rows, "id", arguments, cursor_key, context)
+        return {"items": [session_summary(row) for row in result["items"]], "nextCursor": result["nextCursor"]}
 
     row = db.execute(eligible + " AND id=?", (driver, now, session_id)).fetchone()
     if row is None:
@@ -222,14 +232,19 @@ def read_data(db, now, cursor_key, authority, name, arguments):
         return session_summary(row)
     source = json.loads(row["payload"])
     if name == "get_session_analytics":
-        metrics = validated_metrics(source["rResult"])
+        metrics = validated_metrics(source["rResult"], session_id)
         if not metrics:
             raise ReadProblem("notReady")
         return {"sessionId": session_id, "metrics": metrics}
     events = sorted(source["events"], key=lambda event: (event["startMs"], event["eventId"]))
+    result = page(events, "eventId", arguments, cursor_key, context)
     fields = ("eventId", "behavior", "startMs", "durationMs", "severity")
-    projected = [{field: event[field] for field in fields} for event in events]
-    return page(projected, "eventId", arguments, cursor_key, context)
+    projected = []
+    for event in result["items"]:
+        if event["startMs"] + event["durationMs"] > source["durationMs"]:
+            raise ValueError("Event is outside the recorded session")
+        projected.append({field: event[field] for field in fields})
+    return {"items": projected, "nextCursor": result["nextCursor"]}
 
 
 def tool_error(code):

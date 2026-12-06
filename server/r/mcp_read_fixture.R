@@ -20,12 +20,19 @@ sources <- list(
   paused = record(list(interval(0, 8000, "deliberatePause"))),
   clear = record(list(interval(0, 8000, "usable", "drowsiness")))
 )
+sessionNumbers <- c(paused = 1L, lost = 2L, observed = 3L, clear = 4L)
 number <- function(metric) if (identical(metric$status, "available")) metric$value else NA_real_
 results <- lapply(names(sources), function(name) {
-  kpis <- summarize_session(sources[[name]], 8000, "drowsiness")$kpis
-  data.frame(scenario = name, methodVersion = "session-summary-v1",
+  source <- sources[[name]]
+  source$sessionId <- sprintf("10000000-0000-4000-8000-%012d", sessionNumbers[[name]])
+  summary <- summarize_session(source, 8000, "drowsiness")
+  kpis <- summary$kpis
+  data.frame(sessionId = summary$sessionId, methodVersion = "session-summary-v1",
+             catalog = summary$versions$catalog, model = summary$versions$model, policy = summary$versions$policy,
              usableCoverage = number(kpis$coverage$overall), incidentCount = number(kpis$incidents),
-             behaviorDurationMs = number(kpis$behaviorDurationMs))
+             behaviorDurationMs = number(kpis$behaviorDurationMs),
+             recordedDrowsinessCount = length(source$detections),
+             recordedIncidentCount = length(source$incidents))
 })
 paths <- commandArgs(trailingOnly = TRUE)
 output <- if (length(paths)) paths[[1]] else "fixture/mcp_read_metrics.tsv"

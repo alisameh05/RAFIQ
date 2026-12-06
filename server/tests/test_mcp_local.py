@@ -266,12 +266,13 @@ def test_reads_project_only_current_eligible_records(local, tmp_path):
     def data(connection, name, **arguments):
         result = invoke(connection, name, **arguments)
         assert not result.get("isError")
+        assert result["resultType"] == "complete"
         assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
         return result["structuredContent"]
 
     def error(connection, name, **arguments):
         result = invoke(connection, name, **arguments)
-        assert set(result) == {"content", "isError", "_meta"}
+        assert set(result) == {"content", "isError", "resultType", "_meta"}
         assert result["isError"]
         return json.loads(result["content"][0]["text"])
 
@@ -336,6 +337,17 @@ def test_reads_project_only_current_eligible_records(local, tmp_path):
     assert error(own, "list_sessions", cursor="changed" + cursor) == invalid
 
     with sqlite3.connect(tmp_path / "mcp.sqlite3") as db:
+        source["events"][0]["severity"] = "unknownPolicyCode"
+        db.execute("UPDATE driving_sessions SET payload=? WHERE id=?", (json.dumps(source), session))
+    rejected = error(own, "list_session_events", sessionId=session)
+    assert rejected == {"code": "temporarilyUnavailable", "message": "The tool result is unavailable.",
+                        "retryable": True}
+    with sqlite3.connect(tmp_path / "mcp.sqlite3") as db:
+        source["events"][0].update(severity="initial", startMs=9000)
+        db.execute("UPDATE driving_sessions SET payload=? WHERE id=?", (json.dumps(source), session))
+    assert error(own, "list_session_events", sessionId=session) == rejected
+
+    with sqlite3.connect(tmp_path / "mcp.sqlite3") as db:
         open_id, = db.execute("SELECT id FROM driving_sessions WHERE state='open'").fetchone()
         db.execute("UPDATE driving_sessions SET expires=0 WHERE id=?", (session,))
     assert error(own, "get_session_summary", sessionId=open_id) == absent
@@ -358,7 +370,12 @@ def test_reads_project_only_current_eligible_records(local, tmp_path):
     assert error(reauthorized, "list_sessions", cursor=still_eligible_cursor) == invalid
 
 
-def test_unvalidated_metrics_fail_without_source_details(local, tmp_path):
+@pytest.mark.parametrize(("field", "invalid"), [
+    ("methodVersion", "unreviewed-synthetic-method"),
+    ("sessionId", "10000000-0000-4000-8000-000000000003"),
+    ("catalog", "incompatible-catalog"),
+])
+def test_unvalidated_metrics_fail_without_source_details(local, tmp_path, field, invalid):
     browser = Browser(local)
     browser.sign_in("driver-b")
     ticket = browser.authorize().headers["Location"]
@@ -367,11 +384,11 @@ def test_unvalidated_metrics_fail_without_source_details(local, tmp_path):
     with sqlite3.connect(tmp_path / "mcp.sqlite3") as db:
         session, payload = db.execute("SELECT id, payload FROM driving_sessions WHERE driver='driver-b'").fetchone()
         source = json.loads(payload)
-        source["rResult"]["methodVersion"] = "unreviewed-synthetic-method"
+        source["rResult"][field] = invalid
         db.execute("UPDATE driving_sessions SET payload=? WHERE id=?", (json.dumps(source), session))
 
     result = json.load(browser.rpc(token, "tools/call", "get_session_analytics", {"sessionId": session}))["result"]
-    assert set(result) == {"content", "isError", "_meta"}
+    assert set(result) == {"content", "isError", "resultType", "_meta"}
     assert result["isError"]
     assert json.loads(result["content"][0]["text"]) == {
         "code": "temporarilyUnavailable", "message": "The tool result is unavailable.", "retryable": True,

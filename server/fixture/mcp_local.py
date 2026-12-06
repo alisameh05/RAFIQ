@@ -505,6 +505,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 result = {}
             else:
                 return rpc_error(identifier, -32601, "Method not found", 404)
+            result["resultType"] = "complete"
             result["_meta"] = {"io.modelcontextprotocol/serverInfo": {"name": "rafiq-local-mcp", "version": "0.1.0"}}
             return JSONResponse({"jsonrpc": "2.0", "id": identifier, "result": result})
 

@@ -25,7 +25,12 @@ test('reference client completes keyboard consent and Connections revokes one pe
 
   try {
     const authorization = () => output.match(/https?:\/\/[^\s]+/)?.[0];
-    await expect.poll(authorization).toBeTruthy();
+    await expect.poll(() => {
+      if (client.exitCode !== null) {
+        throw new Error(`Reference client exited before authorization (${client.exitCode}).\n${errors}`);
+      }
+      return authorization();
+    }, { timeout: 15_000 }).toBeTruthy();
     await page.goto(authorization()!);
     await page.getByRole('button', { name: 'Sign in as Driver A' }).press('Enter');
     await expect(page.getByText('RAFIQ Reference Client · reference-client.example')).toBeVisible();
