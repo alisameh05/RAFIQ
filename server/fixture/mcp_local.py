@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from fixture.mcp_local_pages import connections_page, consent_page, sign_in_page
 from fixture.mcp_reads import READ_TOOLS, ReadProblem, call_read, seed_reads
-from fixture.mcp_report_exports import download_pdf, read_export, request_export, seed_exports
+from fixture.mcp_report_exports import download_export, read_export, request_export, seed_exports
 from fixture.mcp_report_pages import report_list_page, report_page, unavailable_page
 from fixture.mcp_report_review import owner_job, owner_reports, owner_snapshot
 from fixture.mcp_reports import AUTHOR, REPORT_TOOLS, WRITE_TOOLS, active_driver, call_report, has_authority, seed_reports
@@ -44,7 +44,7 @@ class Client:
 class ExportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    format: Literal["pdf"]
+    format: Literal["pdf", "docx"]
 
 
 CLIENTS = {
@@ -494,7 +494,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
         with transaction() as db:
             try:
                 active = report_session(db, request)
-                return download_pdf(db, active, report_id, export_id, download_id,
+                return download_export(db, active, report_id, export_id, download_id,
                                     request.headers.getlist("range"), time)
             except HTTPException as error:
                 return Response(status_code=error.status_code)

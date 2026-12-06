@@ -1,4 +1,4 @@
-"""Private PDF artifacts, durable request receipts and delivery for the loopback fixture."""
+"""Private report artifacts, durable request receipts and delivery for the loopback fixture."""
 
 from datetime import datetime
 from logging import getLogger
@@ -16,7 +16,11 @@ from fixture.mcp_reports import MAX_ATTEMPTS, active_driver, revision, transacti
 
 LINK_SECONDS = 300
 RENDER_LEASE_SECONDS = 60
-MAX_PDF_BYTES = 8 * 1024 * 1024
+MAX_EXPORT_BYTES = 8 * 1024 * 1024
+FORMATS = {
+    "pdf": ("application/pdf", b"%PDF-"),
+    "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", b"PK\x03\x04"),
+}
 LOGGER = getLogger(__name__)
 
 SELECT_RECEIPT = """
@@ -111,15 +115,15 @@ def read_export(db, active, report_id, export_id, now, key=None):
     return export_status(row, now)
 
 
-def download_pdf(db, active, report_id, export_id, download_id, ranges, clock):
+def download_export(db, active, report_id, export_id, download_id, ranges, clock):
     snapshot = approved_snapshot(db, active["driver"], clock(), report_id)
-    row = db.execute("""SELECT length(e.content) AS length, r.expires
+    row = db.execute("""SELECT length(e.content) AS length, e.format, r.expires
                         FROM report_exports e JOIN report_export_requests r ON r.export_id=e.id
                         WHERE e.id=? AND e.report_id=? AND e.driver=? AND e.fingerprint=?
-                          AND e.format='pdf' AND e.state='ready'
+                          AND e.state='ready'
                           AND r.session_id=? AND r.download_id=?""",
                      (export_id, report_id, active["driver"], revision(snapshot), active["id"], download_id)).fetchone()
-    if row is None or not (0 < (row["length"] or 0) <= MAX_PDF_BYTES):
+    if row is None or not (0 < (row["length"] or 0) <= MAX_EXPORT_BYTES):
         return Response(status_code=404)
     length = row["length"]
     deadline = min(row["expires"], active["expires"], datetime.fromisoformat(snapshot["expiresAt"]).timestamp())
@@ -134,10 +138,11 @@ def download_pdf(db, active, report_id, export_id, download_id, ranges, clock):
                          (start + 1, end - start + 1, export_id)).fetchone()[0]
     if clock() >= deadline:
         return Response(status_code=404)
-    headers["Content-Disposition"] = 'attachment; filename="rafiq-report.pdf"'
+    media_type, _ = FORMATS[row["format"]]
+    headers["Content-Disposition"] = f'attachment; filename="rafiq-report.{row["format"]}"'
     if ranges:
         headers["Content-Range"] = f"bytes {start}-{end}/{length}"
-    return Response(content, 206 if ranges else 200, headers=headers, media_type="application/pdf")
+    return Response(content, 206 if ranges else 200, headers=headers, media_type=media_type)
 
 
 def eligible_export(db, export, now):
@@ -171,7 +176,7 @@ def cleanup_exports(database, now):
 def claim_export(database, clock):
     with transaction(database, write=True) as db:
         now = clock()
-        pending = db.execute("""SELECT id, report_id, driver, fingerprint, state, generation
+        pending = db.execute("""SELECT id, report_id, driver, format, fingerprint, generation
                                 FROM report_exports WHERE state='queued'
                                    OR (state='processing' AND lease_until<=?)
                                 ORDER BY updated_at""", (now,)).fetchall()
@@ -190,21 +195,31 @@ def claim_export(database, clock):
     return None
 
 
-def process_export(database, clock=time):
-    from fixture.mcp_report_pdf import render_report_pdf
+def render_export(format_name, snapshot):
+    if format_name == "pdf":
+        from fixture.mcp_report_pdf import render_report_pdf
 
+        return render_report_pdf(snapshot)
+
+    from fixture.mcp_report_docx import render_report_docx
+
+    return render_report_docx(snapshot)
+
+
+def process_export(database, clock=time):
     lease = claim_export(database, clock)
     if lease is None:
         return False
     row, generation, snapshot = lease
     content = None
     try:
-        rendered = render_report_pdf(snapshot)
-        if rendered.startswith(b"%PDF-") and 0 < len(rendered) <= MAX_PDF_BYTES:
+        _, signature = FORMATS[row["format"]]
+        rendered = render_export(row["format"], snapshot)
+        if rendered.startswith(signature) and len(rendered) <= MAX_EXPORT_BYTES:
             content = rendered
     except Exception as error:
         # The fixture records the failure without sending report text or paths to the driver.
-        LOGGER.warning("PDF render failed (%s)", type(error).__name__)
+        LOGGER.warning("Report %s render failed (%s)", row["format"], type(error).__name__)
     with transaction(database, write=True) as db:
         now = clock()
         if eligible_export(db, row, now) is not None:
