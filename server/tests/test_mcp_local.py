@@ -1,5 +1,6 @@
 """Exercise the loopback OAuth and MCP HTTP boundaries with synthetic drivers."""
 
+import asyncio
 from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -10,14 +11,18 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPCookieProcessor, Request, build_opener, urlopen
 from uuid import UUID, uuid4
 import json
+from pathlib import Path
 import socket
 import sqlite3
 import subprocess
 import sys
 
+import httpx
 import pytest
 import uvicorn
+from sqlalchemy import create_engine
 
+from fixture.accounts import AccountSettings, create_account_app
 from fixture.mcp_local import create_app
 from fixture.mcp_reports import LEASE_SECONDS, claim_report, complete_report
 
@@ -483,6 +488,74 @@ def test_author_reopens_frozen_session_inputs_after_worker_lease_recovery(local,
         {"metricCode": "behaviorDurationMs", "value": 2000, "unit": "ms", "method": "observableIntervalUnion"},
     ]
     assert report_result(reopened, current, "get_report_inputs", job) == inputs
+
+
+@pytest.mark.parametrize("benchmark", [None, '{"datasetVersion":"synthetic-controlled-v1"}'])
+def test_trend_with_missing_or_incomplete_benchmark_cannot_start(local, monkeypatch, benchmark):
+    browser = Browser(local)
+    browser.sign_in("driver-a")
+    access = browser.approve("reports:author")["access_token"]
+    read_text = Path.read_text
+
+    def without_benchmark(path, *args, **kwargs):
+        if path.name == "mcp_synthetic_benchmark.json":
+            if benchmark is None:
+                raise FileNotFoundError(path.name)
+            return benchmark
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", without_benchmark)
+    request = {"requestId": str(uuid4()), "kind": "personalTrend",
+               "scope": {"range": {"kind": "allHistory"}, "timeZone": "UTC", "behaviors": []}}
+    assert report_result(browser, access, "start_report", request)["code"] == "notReady"
+    assert json.load(browser.request("/api/v1/reports"))["items"] == []
+
+
+def test_legacy_trend_without_frozen_benchmark_cannot_publish(local, tmp_path):
+    owner = Browser(local)
+    owner.sign_in("driver-a")
+    access = owner.approve("reports:author")["access_token"]
+    request = {"requestId": str(uuid4()), "kind": "personalTrend",
+               "scope": {"range": {"kind": "allHistory"}, "timeZone": "UTC", "behaviors": []}}
+    job = report_result(owner, access, "start_report", request)
+    database = tmp_path / "mcp.sqlite3"
+    assert complete_report(database, claim_report(database))
+    query = {"jobId": job["jobId"]}
+    inputs = report_result(owner, access, "get_report_inputs", query)
+    with sqlite3.connect(database) as db:
+        frozen, = db.execute("SELECT plan FROM report_jobs WHERE id=?", (job["jobId"],)).fetchone()
+        plan = json.loads(frozen)
+        del plan["benchmark"]
+        db.execute("UPDATE report_jobs SET plan=? WHERE id=?", (json.dumps(plan), job["jobId"]))
+    assert report_result(owner, access, "submit_report_draft", draft_for(inputs, *inputs["claimOptions"]))[
+        "outcome"] == "accepted"
+    assert not complete_report(database, claim_report(database))
+    assert report_result(owner, access, "get_report_status", query)["state"] == "failed"
+    item, = json.load(owner.request("/api/v1/reports"))["items"]
+    assert item["reportId"] is None
+
+
+def test_hosted_account_surface_cannot_ingest_loopback_evidence(local):
+    fixture_browser = Browser(local)
+    fixture_browser.sign_in("driver-a")
+    token = fixture_browser.approve("reports:author")["access_token"]
+    settings = AccountSettings("https://web.example", "https://identity.example", "", "sk_test_fixture",
+                               "controlled-use-1")
+    engine = create_engine("sqlite://")
+    try:
+        app = create_account_app(settings, engine)
+        evidence = json.loads((Path(__file__).resolve().parents[1] / "fixture/mcp_synthetic_benchmark.json").read_text(encoding="utf-8"))
+
+        async def verify_closed_routes():
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="https://hosted.example") as client:
+                for path in ("/mcp", "/api/v1/reports", "/api/v1/reports/synthetic/exports"):
+                    response = await client.post(path, json=evidence, headers={"Authorization": f"Bearer {token}"})
+                    assert response.status_code == 404 and response.json() == {"detail": "Not Found"}
+
+        asyncio.run(verify_closed_routes())
+    finally:
+        engine.dispose()
 
 
 def test_author_scopes_synthetic_trend_and_worker_validates_frozen_result(local, tmp_path):

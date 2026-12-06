@@ -14,10 +14,12 @@ from uuid import UUID, uuid4, uuid5
 import webbrowser
 
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 REVISION = "2026-07-28"
 CLIENT_ID = "https://reference-client.example/metadata.json"
 REDIRECT = "http://127.0.0.1:8766/callback"
+SECOND_CLIENT_ID = "https://second-client.example/metadata.json"
+SECOND_REDIRECT = "http://127.0.0.1:8767/callback"
 SCOPES = ("driving:read", "reports:author")
 
 
@@ -81,7 +83,7 @@ def exercise_reads(resource, access_token):
     print(f"Driving reads: {len(sessions)} sessions, {analytics_count} with metrics, {event_count} events")
 
 
-def exercise_report(resource, access_token, session_id, request_id, submit):
+def exercise_report(resource, access_token, selection, request_id, submit):
     def tool(name, **arguments):
         result = call(resource, access_token, "tools/call", name=name, arguments=arguments)
         if result.get("isError"):
@@ -89,7 +91,7 @@ def exercise_report(resource, access_token, session_id, request_id, submit):
             raise SystemExit(f"{name} failed during reference-client qualification ({error['code']}).")
         return result["structuredContent"]
 
-    start = {"requestId": str(request_id), "kind": "session", "sessionId": str(session_id)}
+    start = {"requestId": str(request_id), **selection}
     job = tool("start_report", **start)
     query = {"jobId": job["jobId"]}
     if tool("start_report", **start)["jobId"] != job["jobId"]:
@@ -105,7 +107,9 @@ def exercise_report(resource, access_token, session_id, request_id, submit):
     if job["state"] not in {"ready", "revisionRequired"}:
         raise SystemExit(f"Report evidence is unavailable ({job['state']}).")
     inputs = tool("get_report_inputs", **query)
-    if inputs["jobId"] != query["jobId"] or inputs["scopeSessionIds"] != [str(session_id)]:
+    sources = inputs["scopeSessionIds"]
+    valid_scope = (sources == [selection["sessionId"]] if selection["kind"] == "session" else len(sources) >= 2)
+    if inputs["jobId"] != query["jobId"] or inputs["template"]["kind"] != selection["kind"] or not valid_scope:
         raise SystemExit("Report inputs refer to a different job or source.")
     print(f"Report evidence: {inputs['template']['version']}, {len(inputs['evidence'])} figures")
     if not submit:
@@ -127,6 +131,19 @@ def exercise_report(resource, access_token, session_id, request_id, submit):
             or settled(repeated["job"]) != query | {"state": "ready"}):
         raise SystemExit("The corrected submission did not reach the ready state.")
     print("Report draft: stale template rejected, corrected draft published for driver review")
+    print(f"Published job: {job['jobId']}")
+
+
+def check_unavailable_job(resource, access_token, job_id):
+    for name in ("get_report_status", "get_report_inputs"):
+        result = call(resource, access_token, "tools/call", name=name, arguments={"jobId": job_id})
+        expected = {"code": "resourceUnavailable", "message": "The requested item is unavailable.", "retryable": False}
+        if not result.get("isError") or "structuredContent" in result:
+            raise SystemExit(f"{name} released information about another job.")
+        content, = result["content"]
+        if json.loads(content["text"]) != expected:
+            raise SystemExit(f"{name} did not return the generic unavailable response.")
+    print("Report job unavailable to this account or client")
 
 
 def main():
@@ -135,13 +152,19 @@ def main():
     parser.add_argument("--scope", action="append", choices=SCOPES)
     parser.add_argument("--print-url", action="store_true", help="Open the browser manually")
     parser.add_argument("--exercise-reads", action="store_true", help="Verify the four synthetic driving read tools")
-    parser.add_argument("--exercise-report", type=UUID, metavar="SESSION_ID",
+    selection_args = parser.add_mutually_exclusive_group()
+    selection_args.add_argument("--exercise-report", type=UUID, metavar="SESSION_ID",
                         help="Prepare evidence for a synthetic session reference supplied by the driver")
+    selection_args.add_argument("--exercise-trend", action="store_true", help="Prepare an all-history UTC trend")
+    selection_args.add_argument("--check-unavailable-job", help="Verify a synthetic job is unavailable to this grant")
+    parser.add_argument("--second-client", action="store_true", help="Use the second registered local client")
     parser.add_argument("--report-request-id", type=UUID, help="Reuse a request ID to reopen an existing evidence job")
     parser.add_argument("--submit-report", action="store_true", help="Exercise draft rejection and publication")
     args = parser.parse_args()
-    if args.submit_report and not args.exercise_report:
-        parser.error("--submit-report requires --exercise-report")
+    if args.submit_report and not (args.exercise_report or args.exercise_trend):
+        parser.error("--submit-report requires --exercise-report or --exercise-trend")
+    client_id, redirect = (SECOND_CLIENT_ID, SECOND_REDIRECT) if args.second_client else (CLIENT_ID, REDIRECT)
+    callback = urlsplit(redirect)
     target = urlsplit(args.endpoint)
     if target.hostname != "127.0.0.1" or not target.port or args.endpoint != f"http://127.0.0.1:{target.port}/mcp":
         parser.error("Enter the configured loopback MCP endpoint")
@@ -166,7 +189,7 @@ def main():
     state, verifier = token_urlsafe(32), token_urlsafe(48)
     challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
     authorization = provider["authorization_endpoint"] + "?" + urlencode({
-        "response_type": "code", "client_id": CLIENT_ID, "redirect_uri": REDIRECT, "state": state,
+        "response_type": "code", "client_id": client_id, "redirect_uri": redirect, "state": state,
         "code_challenge": challenge, "code_challenge_method": "S256", "resource": args.endpoint,
         "scope": " ".join(args.scope or SCOPES),
     })
@@ -180,7 +203,7 @@ def main():
             address = urlsplit(self.path)
             values = parse_qs(address.query)
             valid = (
-                address.path == "/callback" and self.headers.get("Host") == "127.0.0.1:8766"
+                address.path == callback.path and self.headers.get("Host") == callback.netloc
                 and values.get("iss") == [origin] and values.get("state") == [state]
             )
             if valid:
@@ -191,7 +214,7 @@ def main():
             self.end_headers()
             self.wfile.write(b"Return to the reference client terminal." if valid else b"Invalid callback.")
 
-    with HTTPServer(("127.0.0.1", 8766), Callback) as listener:
+    with HTTPServer((callback.hostname, callback.port), Callback) as listener:
         listener.timeout = 1
         if args.print_url or not webbrowser.open(authorization):
             print("Open this one-time authorization URL in your browser:", authorization, flush=True)
@@ -208,10 +231,10 @@ def main():
 
     def token(**fields):
         return read_json(provider["token_endpoint"], headers={"Content-Type": "application/x-www-form-urlencoded"},
-                         data=urlencode({"client_id": CLIENT_ID, "resource": args.endpoint, **fields}).encode())
+                         data=urlencode({"client_id": client_id, "resource": args.endpoint, **fields}).encode())
 
     issued = token(grant_type="authorization_code", code=outcome["code"][0], code_verifier=verifier,
-                   redirect_uri=REDIRECT)
+                   redirect_uri=redirect)
     discovery = call(args.endpoint, issued["access_token"], "server/discover")
     if REVISION not in discovery["supportedVersions"] or "tools" not in discovery["capabilities"]:
         raise SystemExit("The fixture did not negotiate tool discovery.")
@@ -223,11 +246,17 @@ def main():
         if "driving:read" not in refreshed["scope"].split():
             raise SystemExit("The exercise requires driving:read.")
         exercise_reads(args.endpoint, refreshed["access_token"])
-    if args.exercise_report:
+    if args.exercise_report or args.exercise_trend or args.check_unavailable_job:
         if "reports:author" not in refreshed["scope"].split():
             raise SystemExit("The exercise requires reports:author.")
-        exercise_report(args.endpoint, refreshed["access_token"], args.exercise_report,
-                        args.report_request_id or uuid4(), args.submit_report)
+        if args.check_unavailable_job:
+            check_unavailable_job(args.endpoint, refreshed["access_token"], args.check_unavailable_job)
+        else:
+            selection = ({"kind": "session", "sessionId": str(args.exercise_report)} if args.exercise_report else {
+                "kind": "personalTrend", "scope": {"range": {"kind": "allHistory"}, "timeZone": "UTC", "behaviors": []},
+            })
+            exercise_report(args.endpoint, refreshed["access_token"], selection,
+                            args.report_request_id or uuid4(), args.submit_report)
 
 
 if __name__ == "__main__":
