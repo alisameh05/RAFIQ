@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 import json
+from logging import getLogger
 from pathlib import Path
 from statistics import mean
 from time import monotonic, sleep, time
@@ -623,7 +624,10 @@ def main():
     next_cleanup = monotonic()
     while True:
         if monotonic() >= next_cleanup:
-            purge(args.database)
+            try:
+                purge(args.database)
+            except OSError as error:
+                getLogger(__name__).warning("Backup purge will retry (%s)", type(error).__name__)
             next_cleanup = monotonic() + 30
         lease = claim_report(args.database)
         if lease:

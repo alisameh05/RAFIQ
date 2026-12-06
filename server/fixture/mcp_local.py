@@ -22,8 +22,8 @@ from starlette.concurrency import run_in_threadpool
 
 from fixture.mcp_local_pages import connections_page, consent_page, sign_in_page
 from fixture.mcp_recovery import (
-    APPLICATION_ID, RecoveryUnavailable, connection, control_transaction, initialize_control, mark_application,
-    open_epoch, record_withdrawal, recovery_state, require_rollback_journal, transaction as open_transaction,
+    APPLICATION_ID, RecoveryGate, RecoveryUnavailable, connection, control_transaction, initialize_control,
+    mark_application, record_withdrawal, recovery_state, require_rollback_journal, transaction as open_transaction,
 )
 from fixture.mcp_reads import READ_TOOLS, ReadProblem, call_read, seed_reads
 from fixture.mcp_report_drafts import timestamp
@@ -187,12 +187,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
         origins = request.headers.getlist("origin")
         if origins and origins != [origin]:
             return Response(status_code=403)
-        epoch = await run_in_threadpool(open_epoch, database)
-        if epoch is None:
-            return Response(status_code=503, headers={"Cache-Control": "no-store"})
         response = await call_next(request)
-        if epoch != await run_in_threadpool(open_epoch, database):
-            return Response(status_code=503, headers={"Cache-Control": "no-store"})
         response.headers.update({
             "Cache-Control": "no-store",
             "Referrer-Policy": "same-origin",
@@ -273,9 +268,13 @@ def create_app(origin: str, database: Path) -> FastAPI:
             with transaction(write=True) as db:
                 if not active_driver(db, driver):
                     raise HTTPException(403)
-                db.execute("DELETE FROM sessions WHERE id=? OR expires<=?",
-                           (digest(request.cookies.get(COOKIE, "")), time()))
-                db.execute("INSERT INTO sessions VALUES (?,?,?)", (digest(cookie), driver, time() + 3600))
+                now = time()
+                previous = db.execute("DELETE FROM sessions WHERE id=? AND expires>? RETURNING id, driver",
+                                      (digest(request.cookies.get(COOKIE, "")), now)).fetchone()
+                if previous:
+                    record_withdrawal(db, "browser-session", previous["driver"], previous["id"], now)
+                db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
+                db.execute("INSERT INTO sessions VALUES (?,?,?)", (digest(cookie), driver, now + 3600))
 
         await run_in_threadpool(persist)
         response = RedirectResponse(continuation, 303)
@@ -417,6 +416,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
                             return oauth_error("invalid_scope")
                         grants = {scope: grants[scope] for scope in narrowed}
                     db.execute("DELETE FROM tokens WHERE hash=?", (token_hash,))
+                    record_withdrawal(db, "refresh-token", row["driver"], token_hash, time())
                 else:
                     return oauth_error("unsupported_grant_type")
                 if not grants or not active_driver(db, row["driver"]):
@@ -679,7 +679,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
                     result = call_report(db, time, authority, name, arguments)
                 else:
                     result = call_read(db, now, cursor_key(db), authority, name, arguments)
-            elif not scopes:
+            elif not scopes or not active_driver(db, row["driver"]):
                 return rpc_error(identifier, -32000, "Permission required", 403, headers={
                     "WWW-Authenticate": challenge + ', error="insufficient_scope"',
                 })
@@ -701,6 +701,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
 
         return await run_in_threadpool(dispatch)
 
+    app.add_middleware(RecoveryGate, database=database)
     return app
 
 

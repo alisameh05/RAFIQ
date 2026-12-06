@@ -6,8 +6,8 @@ from time import time
 from uuid import UUID, uuid4
 
 from fixture.mcp_recovery import (
-    APPLICATION_ID, BACKUP_ID, connection, control_transaction, mark_application, record_withdrawal, recovery_state,
-    require_rollback_journal, transaction,
+    APPLICATION_ID, BACKUP_ID, connection, control_transaction, journal_position, mark_application,
+    record_withdrawal, recovery_state, require_rollback_journal, transaction,
 )
 from fixture.mcp_report_exports import cleanup_exports, dispose_exports
 from fixture.mcp_reports import AUTHOR, DAY, revoke_report_jobs
@@ -52,7 +52,8 @@ def create_backup(database, *, now=None):
             raise RuntimeError("Back up the fixture after recovery is open")
         path.parent.mkdir(exist_ok=True)
         copy_database(database, path, APPLICATION_ID)
-        db.execute("INSERT INTO recovery_backups VALUES (?, ?)", (identifier, now + BACKUP_RETENTION))
+        db.execute("INSERT INTO recovery_backups VALUES (?, ?, ?)",
+                   (identifier, now + BACKUP_RETENTION, journal_position(db)))
     return path
 
 
@@ -69,17 +70,29 @@ def restore_backup(database, backup_id, *, now=None):
     with control_transaction(database, write=True) as db:
         if recovery_state(db)["phase"] != "closed":
             raise RuntimeError("Close access before restoring a backup")
-        backup = db.execute("SELECT expires FROM recovery_backups WHERE id=?", (backup_id,)).fetchone()
+        backup = db.execute("SELECT expires, through_sequence FROM recovery_backups WHERE id=?", (backup_id,)).fetchone()
         if not backup or backup["expires"] <= now:
             raise RuntimeError("The backup is unavailable or past its deadline")
         copy_database(backup_file(database, backup_id), database, BACKUP_ID, restoring=True)
-        db.execute("UPDATE recovery_state SET phase='replaying' WHERE id=1")
+        db.execute("UPDATE recovery_state SET phase='replaying', replayed=? WHERE id=1",
+                   (backup["through_sequence"],))
+
+
+def remove_source(db, driver, source):
+    return db.execute("DELETE FROM driving_sessions WHERE id=? AND driver=?", (source, driver)).rowcount
+
+
+def restrict_driver(db, driver):
+    changed = db.execute("UPDATE report_accounts SET active=0 WHERE driver=? AND active=1", (driver,)).rowcount
+    for table in ("sessions", "requests", "grants", "tokens"):
+        db.execute(f"DELETE FROM {table} WHERE driver=?", (driver,))
+    return changed
 
 
 def delete_source(database, driver, source, *, now=None):
     now = time() if now is None else now
     with transaction(database, write=True) as db:
-        if db.execute("DELETE FROM driving_sessions WHERE id=? AND driver=?", (source, driver)).rowcount:
+        if remove_source(db, driver, source):
             record_withdrawal(db, "source", driver, source, now)
             dispose_exports(db, now)
 
@@ -87,7 +100,7 @@ def delete_source(database, driver, source, *, now=None):
 def suspend_driver(database, driver, *, now=None):
     now = time() if now is None else now
     with transaction(database, write=True) as db:
-        if db.execute("UPDATE report_accounts SET active=0 WHERE driver=? AND active=1", (driver,)).rowcount:
+        if restrict_driver(db, driver):
             record_withdrawal(db, "suspension", driver, "", now)
             dispose_exports(db, now)
 
@@ -95,9 +108,13 @@ def suspend_driver(database, driver, *, now=None):
 def replay_withdrawal(db, event):
     driver, reference = event["driver"], event["reference"]
     if event["kind"] == "source":
-        db.execute("DELETE FROM driving_sessions WHERE id=? AND driver=?", (reference, driver))
+        remove_source(db, driver, reference)
     elif event["kind"] == "suspension":
-        db.execute("UPDATE report_accounts SET active=0 WHERE driver=?", (driver,))
+        restrict_driver(db, driver)
+    elif event["kind"] == "browser-session":
+        db.execute("DELETE FROM sessions WHERE id=? AND driver=?", (reference, driver))
+    elif event["kind"] == "refresh-token":
+        db.execute("DELETE FROM tokens WHERE hash=? AND driver=? AND kind='refresh'", (reference, driver))
     elif event["kind"] == "grant":
         deleted = db.execute("DELETE FROM grants WHERE id=? AND driver=? RETURNING scope",
                              (reference, driver)).fetchone()
@@ -114,13 +131,17 @@ def replay_batch(database, *, limit=100):
         state = recovery_state(db)
         if state["phase"] != "replaying":
             raise RuntimeError("Restore a backup before replay")
-        events = db.execute("SELECT * FROM recovery_events WHERE sequence>? ORDER BY sequence LIMIT ?",
-                            (state["replayed"], limit)).fetchall()
-        for event in events:
-            replay_withdrawal(db, event)
-        if events:
-            db.execute("UPDATE recovery_state SET replayed=? WHERE id=1", (events[-1]["sequence"],))
-        return len(events)
+        return replay_pending(db, state["replayed"], journal_position(db), limit)
+
+
+def replay_pending(db, cursor, through, limit=-1):
+    events = db.execute("""SELECT * FROM recovery_events WHERE sequence>? AND sequence<=?
+                           ORDER BY sequence LIMIT ?""", (cursor, through, limit)).fetchall()
+    for event in events:
+        replay_withdrawal(db, event)
+    if events:
+        db.execute("UPDATE recovery_state SET replayed=? WHERE id=1", (events[-1]["sequence"],))
+    return len(events)
 
 
 def reopen_reads(database, *, now=None):
@@ -142,14 +163,28 @@ def reopen_reads(database, *, now=None):
 
 def purge(database, *, now=None):
     now = time() if now is None else now
-    cleanup_exports(database, now)
+    with transaction(database, write=True, recovering=True, worker=True) as store:
+        if store is not None:
+            state = recovery_state(store)
+            if state["phase"] == "replaying":
+                # A pause in operator replay cannot indefinitely retain withdrawn bytes.
+                due = store.execute("SELECT MAX(sequence) FROM recovery_events WHERE occurred<=?",
+                                    (now - BACKUP_RETENTION,)).fetchone()[0]
+                if due is not None:
+                    replay_pending(store, state["replayed"], due)
+            dispose_exports(store, now)
+    failure = None
     with control_transaction(database, write=True) as db:
         expired = db.execute("SELECT id FROM recovery_backups WHERE expires<=?", (now,)).fetchall()
         copies = 0
         for record in expired:
-            remove_backup(backup_file(database, record["id"]))
-            db.execute("DELETE FROM recovery_backups WHERE id=?", (record["id"],))
-            copies += 1
+            try:
+                remove_backup(backup_file(database, record["id"]))
+            except OSError as error:
+                failure = error
+            else:
+                db.execute("DELETE FROM recovery_backups WHERE id=?", (record["id"],))
+                copies += 1
         registered = {backup_file(database, row["id"]) for row in db.execute("SELECT id FROM recovery_backups")}
         # A process may exit after writing a backup and before registering it.
         remnants = {
@@ -162,9 +197,21 @@ def purge(database, *, now=None):
             except ValueError:
                 continue
             if managed:
-                remove_backup(path)
-                copies += 1
-        return copies
+                try:
+                    remove_backup(path)
+                except OSError as error:
+                    failure = error
+                else:
+                    copies += 1
+        state = recovery_state(db)
+        needed = db.execute("SELECT MIN(through_sequence) FROM recovery_backups").fetchone()[0]
+        through = journal_position(db) if needed is None else needed
+        if state["phase"] != "open":
+            through = min(through, state["replayed"])
+        db.execute("DELETE FROM recovery_events WHERE sequence<=?", (through,))
+    if failure is not None:
+        raise OSError("One or more backup copies could not be removed") from failure
+    return copies
 
 
 def main():

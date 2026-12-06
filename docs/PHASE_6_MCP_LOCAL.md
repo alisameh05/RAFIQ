@@ -159,20 +159,29 @@ uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb de
 uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb suspend driver-a
 uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb close
 uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb restore $backupId
-uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb replay --batch-size 1
+do {
+    $result = uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb replay --batch-size 1
+    if ($LASTEXITCODE -ne 0) { throw 'Replay failed. Keep the fixture closed.' }
+} until ($result -eq "{'replayed': 0}")
 uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb reopen
 uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb purge
 ```
 
 Run `replay` until it reports that it processed zero events. An interrupted run resumes after the last committed batch.
 `reopen` rejects incomplete replay and reconciles retained reports, artifacts, links and stale leases before
-opening access. Keep the fixture closed if any restore or reconciliation step fails.
+opening access. Replayed session invalidation and token rotation keep old browser links and consumed
+refresh tokens unusable. The local journal carries withdrawal and authorization changes, and the fixture
+recovers positive report and export state from the selected snapshot. Keep the fixture closed if any
+restore or reconciliation step fails.
 
 The worker runs purge during normal operation. The operator can also run it directly. Active cleanup removes
 ineligible report and export data and orphaned export records. Each registered backup is eligible for disposal
 at 29 days from capture, allowing a day for retries before the 30-day deadline. Purge can recover from an
-interrupted local backup write or removal. The journal contains synthetic resource identifiers and event times.
-The local drill uses temporary SQLite files and an advanced fixture clock. Hosted encrypted backup storage,
+interrupted local backup write or removal and retires journal entries once all remaining backups have
+incorporated them. If replay stays paused until a withdrawal approaches its deadline, purge applies the
+overdue replay prefix and disposes its artifacts while access stays closed. The journal contains synthetic
+identifiers, credential hashes and event times. The local drill uses temporary SQLite files and an advanced
+fixture clock. Hosted encrypted backup storage,
 independent failure domains, key recovery and provider purge remain release qualification under
 [TRD §7](TRD.md#7-infrastructure-deployment-and-recovery).
 
@@ -182,8 +191,8 @@ local-fixture CI job prints the tested candidate SHA.
 | Boundary | Expected and observed in the synthetic drill |
 | --- | --- |
 | Pre-withdrawal snapshot and interrupted replay | The backup held both report formats. The operator exited after one committed event and resumed the other two. Reopen rejected incomplete replay and direct requests stayed closed across startup. |
-| Retry old work and access | Direct review, accepted work, old PDF and Word links, full and range requests released zero unauthorized bytes. The unaffected driver regained review and both eligible downloads. Previous report and render workers stayed fenced even when a fresh lease reused the same generation. |
-| Retained copies, orphan outputs and repeat purge | The invalidated active exports and drafts were absent. The stale render never became downloadable. Purge removed the synthetic orphan output and interrupted backup remnant, removed the managed backup at simulated day 29, and returned zero on a repeat. |
+| Retry old work and access | Direct review, accepted work, old PDF and Word links, full and range requests released zero unauthorized bytes. The unaffected driver regained review and both eligible downloads, including the original export receipts. Previous workers stayed fenced, invalidated browser access stayed denied, and an in-flight range response released zero bytes after a withdrawal committed. |
+| Retained copies, orphan outputs and repeat purge | The invalidated active exports and drafts were absent. The stale render never became downloadable. Purge removed the synthetic orphan output and interrupted backup remnant, removed the managed backup at simulated day 29, and returned zero on a repeat. A paused replay reached the purge deadline with access closed and the withdrawn bytes disposed. |
 
 ## Verification
 

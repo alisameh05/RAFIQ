@@ -629,7 +629,7 @@ def test_report_authority_is_checked_before_release(local, tmp_path, loss):
         for name in ("get_report_status", "get_report_inputs"):
             assert report_result(browser, access, name, ready) == missing
         if loss == "account":
-            assert json.load(browser.rpc(access, "tools/list"))["result"]["tools"] == []
+            assert browser.rpc(access, "tools/list").code == 403
     assert not complete_report(database, lease)
 
 

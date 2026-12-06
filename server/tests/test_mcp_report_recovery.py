@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 
-from fixture import mcp_recovery_operator as recovery
+from fixture import mcp_recovery, mcp_recovery_operator as recovery
 from fixture.mcp_local import create_app
 from fixture.mcp_report_exports import process_export
 from fixture.mcp_reports import claim_report, complete_report
@@ -100,7 +100,7 @@ def test_rep04_restores_two_drivers_and_purges_withdrawn_copies(local, tmp_path,
                 assert denied.code == status and denied.read() == b""
                 assert "Content-Range" not in denied.headers
 
-    check_denials(403)
+    check_denials(401)
     recovery.close_reads(database)
     recovery.restore_backup(database, backup.stem, now=clock())
     check_denials(503)
@@ -123,17 +123,22 @@ def test_rep04_restores_two_drivers_and_purges_withdrawn_copies(local, tmp_path,
     check_denials(503)
     # Each call uses a fresh database connection, as it would after an operator restart.
     assert recovery.replay_batch(database, limit=1) == 1
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT scope FROM grants WHERE driver='driver-a'").fetchall() == [("driving:read",)]
     assert recovery.replay_batch(database, limit=1) == 1
     assert recovery.replay_batch(database, limit=1) == 0
     recovery.reopen_reads(database, now=clock())
-    check_denials(403)
-    assert owner.rpc(access, "tools/call", "list_sessions").code == 403
-    assert owner.rpc(access, "tools/call", "start_report", request).code == 403
-    assert owner.rpc(access, "tools/call", "submit_report_draft", draft).code == 403
+    check_denials(401)
+    assert owner.rpc(access, "server/discover").code == 401
+    assert owner.rpc(access, "tools/call", "list_sessions").code == 401
+    assert owner.rpc(access, "tools/call", "start_report", request).code == 401
+    assert owner.rpc(access, "tools/call", "submit_report_draft", draft).code == 401
     assert not complete_report(database, stale_report, clock)
     assert other.request(other_report).code == 200
     assert other.request(report).code == 404
-    for format_name, (_, _, link) in other_exports.items():
+    for format_name, (key, _, link) in other_exports.items():
+        receipt = prepare_export(other, other_report, key, format_name)
+        assert receipt.code == 200 and json.load(receipt)["download"]["path"] == link
         response = other.request(link, headers={"Range": "bytes=0-4"})
         assert response.code == 206 and response.read() == ARTIFACTS[format_name][:5]
 
@@ -229,3 +234,74 @@ def test_stale_workers_cannot_publish_with_matching_recovered_generations(local,
     assert owner.request(link).read() == ARTIFACTS["pdf"]
     assert recovery.purge(database, now=now) == recovery.purge(database, now=now) == 0
     assert stale_artifact not in database.read_bytes()
+
+
+def test_restore_cannot_reactivate_old_sign_in_or_consumed_refresh(local, tmp_path, monkeypatch):
+    database = tmp_path / "mcp.sqlite3"
+    owner = Browser(local)
+    signed_in = owner.request("/sign-in", fields={"driver": "driver-a", "continue": "/account/connections"})
+    cookie = signed_in.headers["Set-Cookie"].split(";", 1)[0]
+    credentials = owner.approve("reports:author")
+    report = publish(owner, credentials["access_token"], database, OBSERVED, time)
+    monkeypatch.setattr("fixture.mcp_report_exports.render_export", lambda name, _: ARTIFACTS[name])
+    _, _, link = ready_exports(owner, report, database, time)["pdf"]
+    backup = recovery.create_backup(database)
+    owner.sign_in("driver-b")
+    refresh = {"grant_type": "refresh_token", "refresh_token": credentials["refresh_token"]}
+    assert owner.token(**refresh).code == 200
+
+    recovery.close_reads(database)
+    recovery.restore_backup(database, backup.stem)
+    assert recovery.replay_batch(database) == 2
+    recovery.reopen_reads(database)
+    old_session = Browser(local)
+    response = old_session.request(link, headers={"Cookie": cookie, "Range": "bytes=0-4"})
+    assert response.code == 401 and response.read() == b"" and "Content-Range" not in response.headers
+    assert owner.token(**refresh).code == 400
+
+
+@pytest.mark.parametrize("range_header", ["bytes=0-4", "bytes=999-"])
+def test_download_prepared_before_withdrawal_releases_no_bytes(local, tmp_path, monkeypatch, range_header):
+    database = tmp_path / "mcp.sqlite3"
+    owner = Browser(local)
+    owner.sign_in("driver-a")
+    access = owner.approve("reports:author")["access_token"]
+    report = publish(owner, access, database, OBSERVED, time)
+    monkeypatch.setattr("fixture.mcp_report_exports.render_export", lambda name, _: ARTIFACTS[name])
+    _, _, link = ready_exports(owner, report, database, time)["pdf"]
+    gate = mcp_recovery.acquire_response_gate
+
+    def withdraw_before_send(*args, **kwargs):
+        recovery.delete_source(database, "driver-a", OBSERVED)
+        return gate(*args, **kwargs)
+
+    monkeypatch.setattr(mcp_recovery, "acquire_response_gate", withdraw_before_send)
+    response = owner.request(link, headers={"Range": range_header})
+    assert response.code == 503 and response.read() == b"" and "Content-Range" not in response.headers
+
+
+@pytest.mark.parametrize("restore", [False, True], ids=["before-copy", "during-replay"])
+def test_purge_converges_when_recovery_is_paused(local, tmp_path, monkeypatch, restore):
+    database = tmp_path / "mcp.sqlite3"
+    captured = time()
+    owner = Browser(local)
+    owner.sign_in("driver-a")
+    access = owner.approve("reports:author")["access_token"]
+    report = publish(owner, access, database, OBSERVED, time)
+    monkeypatch.setattr("fixture.mcp_report_exports.render_export", lambda name, _: ARTIFACTS[name])
+    ready_exports(owner, report, database, time)
+    backup = recovery.create_backup(database, now=captured)
+    if restore:
+        recovery.delete_source(database, "driver-a", OBSERVED, now=captured + 1)
+    recovery.close_reads(database)
+    if restore:
+        recovery.restore_backup(database, backup.stem, now=captured + 2)
+    assert ARTIFACTS["pdf"] in database.read_bytes()
+
+    deadline = captured + 30 * 86400 + 5
+    assert recovery.purge(database, now=deadline) == 1
+    assert owner.request(report).code == 503
+    assert not backup.exists() and ARTIFACTS["pdf"] not in database.read_bytes()
+    if restore:
+        assert recovery.replay_batch(database) == 0
+    assert recovery.purge(database, now=deadline) == 0
