@@ -88,6 +88,7 @@ a { color: inherit; }
 }
 .report-export { margin-block: 1rem; }
 .report-export p { margin-block: 0.5rem; }
+.report-export [data-export-status]:empty { margin: 0; }
 .report-export-menu { position: relative; width: fit-content; }
 .report-export-menu [role="menu"] {
   position: absolute;

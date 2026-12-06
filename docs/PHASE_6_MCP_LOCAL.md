@@ -77,21 +77,39 @@ For [#105](https://github.com/alisameh05/RAFIQ/issues/105), add `--submit-report
 
 The table records the implementation proposed for Reports, Analytics, Identity and Product UI review. Hosted approval of the versioned draft, mapping, lifecycle projection and display fields remains an explicit Phase 6 decision. The loopback test uses checked synthetic fixtures and does not exercise hosted Clerk, ANA-01 or export infrastructure.
 
-## Prepare and download the reviewed PDF
+## Prepare and download the reviewed report
 
-Issue [#106](https://github.com/alisameh05/RAFIQ/issues/106) covers the PDF part of REP-03 and AC-19 on D18. Start the evidence worker with the render dependency group and the WeasyPrint native dependencies for the platform. The `mcp-render-test` Docker target inherits the pinned Linux renderer and DejaVu Sans. [WeasyPrint installation](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html)
+Issues [#106](https://github.com/alisameh05/RAFIQ/issues/106) and [#107](https://github.com/alisameh05/RAFIQ/issues/107)
+cover REP-03 and AC-19 on D18. Start the evidence worker with the render dependency group and the WeasyPrint native
+dependencies for the platform. The `mcp-render-test` Docker target inherits the pinned Linux renderer and DejaVu Sans.
+[WeasyPrint installation](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html)
 
 ```powershell
 uv run --locked --group render python -m fixture.mcp_reports --database .venv/mcp-qualification.sqlite3
 ```
 
-Open a reviewed report and choose **Export PDF**. Once it is ready, **Download PDF** saves the attachment through the current authenticated browser session. Select **Check export status** to reconcile an interrupted response. After expiry, **Get new PDF link** checks current eligibility and reuses eligible bytes. Downloaded copies remain under the driver's control.
+Open a reviewed report and choose **Export PDF** or **Export Word (.docx)**. Both formats can prepare at the same time.
+Each format shows its own preparation, readiness, retry and link expiry. Use **Check PDF status** or **Check
+Word status** after an interrupted response. When a link expires, **Get new PDF link** or **Get new Word link**
+rechecks eligibility and reuses the eligible artifact. Both downloads require the current authorized browser session,
+including when requesting a byte range. Download links last five minutes or until the report expires, whichever is
+earlier. Downloaded files stay under the driver's control. RAFIQ can withdraw future access to its copy, and the
+driver manages any file already saved outside RAFIQ.
 
-The durable worker renders the same frozen document shown in D18, with each finding's evidence expanded in the PDF. New synthetic personal-trend snapshots freeze the [versioned synthetic benchmark](../server/fixture/mcp_synthetic_benchmark.json) at job creation. Previously published snapshots preserve their original benchmark field. The benchmark summarizes controlled fixture values and is labeled synthetic. Hosted reports must use the approved ANA-06 aggregate where applicable.
+The worker uses the same frozen document shown in D18 for both formats and includes evidence from closed panels.
+New synthetic personal-trend snapshots freeze the [versioned synthetic benchmark](../server/fixture/mcp_synthetic_benchmark.json)
+at job creation. Previously published snapshots preserve their original benchmark field. The benchmark summarizes
+controlled fixture values and is labeled synthetic. Applicable hosted reports require the approved ANA-06 aggregate.
 
-SQLite retains the private PDF by report, snapshot fingerprint and format. Preparation uses a caller-generated request key. Polling returns the existing session-bound link and its original deadline. Every attachment request checks the browser session, owner, snapshot and current source eligibility before returning bytes or range metadata. The worker clears expired link credentials and removes artifacts and receipts when their parent snapshot becomes ineligible.
+SQLite retains private artifacts by report, snapshot fingerprint and format. Preparation uses a caller-generated
+request key. Polling returns the existing session-bound link and its original deadline. Every attachment request
+checks current account, report ownership and source eligibility before returning bytes or range metadata. The
+worker clears expired link credentials and removes artifacts and receipts when their parent snapshot becomes
+ineligible.
 
-Run `uv run --locked --group render pytest -q tests/test_mcp_local.py tests/test_mcp_report_pdf.py` from `server` to cover PDF preparation, delivery and cleanup. Hosted storage, capacity, project cost and approved benchmark verification remain in [#101](https://github.com/alisameh05/RAFIQ/issues/101).
+From `server`, run `uv run --locked --group render pytest -q tests/test_mcp_local.py tests/test_mcp_report_pdf.py tests/test_mcp_report_docx.py`
+to verify both formats, their independent outcomes and private delivery. Hosted storage, capacity, project cost and
+approved benchmark verification remain in [#101](https://github.com/alisameh05/RAFIQ/issues/101).
 
 ## Verification
 

@@ -911,8 +911,8 @@ def published_export_report(origin, database, selection=None):
     return owner, f"/api/v1/reports/{report_id}"
 
 
-def prepare_pdf(owner, report, key):
-    return owner.request(report + "/exports", payload=b'{"format":"pdf"}', headers={
+def prepare_export(owner, report, key, format_name="pdf"):
+    return owner.request(report + "/exports", payload=json.dumps({"format": format_name}).encode(), headers={
         "Content-Type": "application/json", "Origin": owner.origin, "Idempotency-Key": key,
     })
 
@@ -920,18 +920,18 @@ def prepare_pdf(owner, report, key):
 def test_pdf_preparation_is_durable_and_replays_the_same_request(local, tmp_path):
     owner, report = published_export_report(local, tmp_path / "mcp.sqlite3")
     key = str(uuid4())
-    response = prepare_pdf(owner, report, key)
+    response = prepare_export(owner, report, key)
     assert response.code == 202
     receipt = json.load(response)
     assert receipt["job"]["state"] == "queued"
     assert response.headers["Retry-After"] == "1"
-    assert json.load(prepare_pdf(owner, report, key)) == receipt
+    assert json.load(prepare_export(owner, report, key)) == receipt
     status = json.load(owner.request(receipt["statusPath"]))
     assert status["format"] == "pdf" and status["download"] is None
-    concurrent = json.load(prepare_pdf(owner, report, str(uuid4())))
+    concurrent = json.load(prepare_export(owner, report, str(uuid4())))
     assert concurrent["job"] == receipt["job"]
     assert concurrent["statusPath"] != receipt["statusPath"]
     other = Browser(local)
     other.sign_in("driver-b")
     assert other.request(receipt["statusPath"]).code == 404
-    assert prepare_pdf(other, report, key).code == 404
+    assert prepare_export(other, report, key).code == 404

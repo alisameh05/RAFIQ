@@ -10,7 +10,7 @@ test('reference client completes consent, driver report review and independent r
   page, context,
 }) => {
   test.skip(!origin, 'Start the loopback MCP fixture and set RAFIQ_MCP_ORIGIN.');
-  test.setTimeout(45_000);
+  test.setTimeout(60_000);
   await page.setViewportSize({ width: 320, height: 720 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
@@ -153,11 +153,69 @@ test('reference client completes consent, driver report review and independent r
     await pdf.press('Enter');
     await expect(exportMenu).toBeFocused();
     await expect(page.getByText('PDF status could not be confirmed.')).toBeVisible();
-    const replay = page.waitForRequest(request => request.url() === exportUrl && request.method() === 'POST');
-    await page.getByRole('button', { name: 'Check export status' }).press('Enter');
-    expect((await replay).headers()['idempotency-key']).toBe(originalKey);
-    await expect(page.getByText('PDF ready to download')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText(/Download links last five minutes/)).toBeVisible();
+    // Let Word start while the PDF request is being recovered. Route the first Word
+    // status to a renderer failure so the browser retry path is exercised deterministically.
+    let releaseWord!: () => void;
+    const holdWord = new Promise<void>(resolve => { releaseWord = resolve; });
+    let interceptWord = true;
+    await page.route(exportUrl, async route => {
+      if (!interceptWord || route.request().postDataJSON().format !== 'docx') {
+        await route.continue();
+        return;
+      }
+      interceptWord = false;
+      const queued = await route.fetch();
+      expect(queued.status()).toBe(202);
+      const receipt = await queued.json();
+      await page.route(origin + receipt.statusPath, statusRoute => statusRoute.fulfill({
+        json: { format: 'docx', job: { state: 'failed' }, download: null },
+      }), { times: 1 });
+      await holdWord;
+      await route.fulfill({ response: queued });
+    });
+    const wordRow = page.getByRole('region', { name: 'Word export' });
+    const pdfRow = page.getByRole('region', { name: 'PDF export' });
+    const word = page.getByRole('menuitem', { name: 'Export Word (.docx)' });
+    let wordKey: string | undefined;
+    try {
+      await exportMenu.press('ArrowDown');
+      await pdf.press('ArrowDown');
+      await expect(word).toBeFocused();
+      const preparingWord = page.waitForRequest(request =>
+        request.url() === exportUrl && request.postDataJSON()?.format === 'docx');
+      await word.press('Enter');
+      wordKey = (await preparingWord).headers()['idempotency-key'];
+      await expect(wordRow.getByRole('status')).toHaveText('Preparing Word document…');
+      const replay = page.waitForRequest(request =>
+        request.url() === exportUrl && request.postDataJSON()?.format === 'pdf');
+      await page.getByRole('button', { name: 'Check PDF status' }).press('Enter');
+      expect((await replay).headers()['idempotency-key']).toBe(originalKey);
+      await expect(pdfRow.getByRole('status')).toHaveText('PDF ready to download', { timeout: 15_000 });
+      await expect(wordRow.getByRole('status')).toHaveText('Preparing Word document…');
+    } finally {
+      releaseWord();
+    }
+    await expect(wordRow.getByRole('status')).toHaveText('Word preparation failed.');
+    await expect(pdfRow.getByRole('link', { name: 'Download PDF' })).toBeVisible();
+    const retry = page.waitForRequest(request =>
+      request.url() === exportUrl && request.postDataJSON()?.format === 'docx');
+    await wordRow.getByRole('button', { name: 'Retry Word export' }).press('Enter');
+    expect((await retry).headers()['idempotency-key']).not.toBe(wordKey);
+    await expect(wordRow.getByRole('status')).toHaveText('Word document ready to download', { timeout: 15_000 });
+    await expect(pdfRow.getByText(/Download links last five minutes/)).toBeVisible();
+    await expect(wordRow.getByText(/Download links last five minutes/)).toBeVisible();
+    const downloadingWord = page.waitForEvent('download');
+    await wordRow.getByRole('link', { name: 'Download Word (.docx)' }).press('Enter');
+    const wordDownload = await downloadingWord;
+    expect(wordDownload.suggestedFilename()).toBe('rafiq-report.docx');
+    const wordFile = await open((await wordDownload.path())!, 'r');
+    try {
+      const signature = Buffer.alloc(4);
+      await wordFile.read(signature, 0, signature.length, 0);
+      expect(signature).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    } finally {
+      await wordFile.close();
+    }
     const downloadLink = page.getByRole('link', { name: 'Download PDF' });
     const downloadUrl = await downloadLink.getAttribute('href');
     await page.route(origin + downloadUrl!, route => route.abort(), { times: 1 });
