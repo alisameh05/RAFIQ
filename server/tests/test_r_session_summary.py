@@ -1,5 +1,7 @@
 """Exercise the Phase 2 calculation in the R runtime without a worker or database."""
 
+from csv import DictReader
+import json
 import shutil
 import subprocess
 import unittest
@@ -51,13 +53,28 @@ class RSessionSummaryTests(unittest.TestCase):
     def test_loopback_mcp_metrics_match_the_versioned_r_fixture(self):
         with TemporaryDirectory() as directory:
             output = Path(directory) / "metrics.tsv"
+            trend_output = Path(directory) / "trends.tsv"
             process = subprocess.run(
-                [RSCRIPT, "--vanilla", "r/mcp_read_fixture.R", str(output)],
+                [RSCRIPT, "--vanilla", "r/mcp_read_fixture.R", str(output), str(trend_output)],
                 cwd=R_DIRECTORY.parent, capture_output=True, text=True, check=False, timeout=30,
             )
             self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
             committed = R_DIRECTORY.parent / "fixture" / "mcp_read_metrics.tsv"
             self.assertEqual(output.read_text(encoding="utf-8"), committed.read_text(encoding="utf-8"))
+            committed_trends = committed.with_name("mcp_trend_results.json")
+            bundled = json.loads(committed_trends.read_text(encoding="utf-8"))
+            with trend_output.open(encoding="utf-8", newline="") as source:
+                regenerated = list(DictReader(source, delimiter="\t"))
+            self.assertEqual(len(regenerated), len(bundled))
+            for actual, expected in zip(regenerated, bundled, strict=True):
+                self.assertEqual(actual["analysisVersion"], expected["analysisVersion"])
+                self.assertEqual(actual["scopeSessionIds"].split(","), expected["scopeSessionIds"])
+                coverage = [None if value == "NA" else float(value) for value in actual["sourceCoverage"].split(",")]
+                self.assertEqual(coverage, expected["sourceCoverage"])
+                self.assertEqual(int(actual["sampleSize"]), 2)
+                self.assertEqual({"metricCode": actual["metricCode"], "value": float(actual["value"]),
+                                  "unit": actual["unit"], "method": actual["method"]},
+                                 expected["evidence"][0]["figure"])
 
     def run_r(self, assertions: str) -> None:
         process = subprocess.run(

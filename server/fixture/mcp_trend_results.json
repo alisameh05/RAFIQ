@@ -1,0 +1,50 @@
+[
+  {
+    "analysisVersion": "synthetic-trend-1",
+    "scopeSessionIds": [
+      "10000000-0000-4000-8000-000000000001",
+      "10000000-0000-4000-8000-000000000002",
+      "10000000-0000-4000-8000-000000000003"
+    ],
+    "sourceCoverage": [null, 0, 0.75],
+    "evidence": [
+      {
+        "evidenceId": "fixture-coverage",
+        "sessionId": null,
+        "figure": {
+          "metricCode": "usableCoverage",
+          "value": 0.375,
+          "unit": "ratio",
+          "method": "meanSessionCoverage"
+        }
+      }
+    ],
+    "limitations": [
+      "This synthetic trend is descriptive and uses two sessions with measurable coverage.",
+      "Coverage is unavailable for the fully paused session."
+    ]
+  },
+  {
+    "analysisVersion": "synthetic-trend-1",
+    "scopeSessionIds": [
+      "10000000-0000-4000-8000-000000000002",
+      "10000000-0000-4000-8000-000000000003"
+    ],
+    "sourceCoverage": [0, 0.75],
+    "evidence": [
+      {
+        "evidenceId": "fixture-coverage",
+        "sessionId": null,
+        "figure": {
+          "metricCode": "usableCoverage",
+          "value": 0.375,
+          "unit": "ratio",
+          "method": "meanSessionCoverage"
+        }
+      }
+    ],
+    "limitations": [
+      "This synthetic trend is descriptive and uses two sessions with measurable coverage."
+    ]
+  }
+]

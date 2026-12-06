@@ -2,7 +2,6 @@
 
 import argparse
 from base64 import urlsafe_b64encode
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -11,7 +10,6 @@ import json
 from pathlib import Path
 import re
 from secrets import token_urlsafe
-import sqlite3
 from time import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
@@ -22,10 +20,12 @@ from starlette.concurrency import run_in_threadpool
 
 from fixture.mcp_local_pages import connections_page, consent_page, sign_in_page
 from fixture.mcp_reads import READ_TOOLS, call_read, seed_reads
+from fixture.mcp_reports import AUTHOR, REPORT_TOOLS, call_report, has_authority, seed_reports
+from fixture.mcp_reports import transaction as open_transaction
 
 
 REVISION = "2026-07-28"
-READ, AUTHOR = "driving:read", "reports:author"
+READ = "driving:read"
 SCOPES = (READ, AUTHOR)
 DRIVERS = {"driver-a": "Driver A", "driver-b": "Driver B"}
 
@@ -42,11 +42,9 @@ CLIENTS = {
     "https://second-client.example/metadata.json": Client(
         "Second Reference Client", "http://127.0.0.1:8767/callback"),
 }
-TOOL_SCOPES = {
-    **dict.fromkeys(READ_TOOLS, READ),
-    "start_report": AUTHOR, "get_report_status": AUTHOR,
-    "get_report_inputs": AUTHOR, "submit_report_draft": AUTHOR,
-}
+TOOLS = READ_TOOLS | REPORT_TOOLS
+TOOL_SCOPES = dict.fromkeys(READ_TOOLS, READ) | dict.fromkeys(REPORT_TOOLS, AUTHOR)
+TOOL_SCOPES["submit_report_draft"] = AUTHOR
 REQUEST_LIFETIME = 600
 COOKIE = "rafiq_local_mcp_session"
 PKCE = re.compile(r"[A-Za-z0-9._~-]{43,128}")
@@ -121,19 +119,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
     challenge = f'Bearer resource_metadata="{origin}{metadata_path}"'
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-    @contextmanager
     def transaction(write=False):
-        db = sqlite3.connect(database, isolation_level=None)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield db
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+        return open_transaction(database, write=write)
 
     with transaction(write=True) as db:
         db.executescript("""
@@ -154,6 +141,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
         """)
     with transaction(write=True) as db:
         cursor_key = seed_reads(db, time())
+        seed_reports(db, DRIVERS)
 
     @app.middleware("http")
     async def protect_loopback(request: Request, call_next):
@@ -469,7 +457,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
                              data={"supported": [REVISION]})
 
         def dispatch():
-            with transaction() as db:
+            write = method == "tools/call" and params.get("name") == "start_report"
+            with transaction(write=write) as db:
                 now = time()
                 row = db.execute("""SELECT * FROM tokens WHERE hash=? AND kind='access'
                                  AND issuer=? AND resource=? AND expires>?""",
@@ -489,10 +478,14 @@ def create_app(origin: str, database: Path) -> FastAPI:
                     return rpc_error(identifier, -32000, "Permission required", 403, headers={
                         "WWW-Authenticate": challenge + f', error="insufficient_scope", scope="{required}"',
                     })
-                if name not in READ_TOOLS:
+                if name not in TOOLS:
                     return rpc_error(identifier, -32602, "Tool unavailable", 400)
-                authority = (row["driver"], row["client"], scopes[READ])
-                result = call_read(db, now, cursor_key, authority, name, params.get("arguments", {}))
+                authority = (row["driver"], row["client"], scopes[required])
+                arguments = params.get("arguments", {})
+                if required == AUTHOR:
+                    result = call_report(db, now, authority, name, arguments)
+                else:
+                    result = call_read(db, now, cursor_key, authority, name, arguments)
             elif not scopes:
                 return rpc_error(identifier, -32000, "Permission required", 403, headers={
                     "WWW-Authenticate": challenge + ', error="insufficient_scope"',
@@ -500,7 +493,11 @@ def create_app(origin: str, database: Path) -> FastAPI:
             elif method == "server/discover":
                 result = {"supportedVersions": [REVISION], "capabilities": {"tools": {}}}
             elif method == "tools/list":
-                result = {"tools": [tool.definition(name) for name, tool in READ_TOOLS.items()] if READ in scopes else []}
+                permitted = set(scopes)
+                if AUTHOR in permitted and not has_authority(db, (row["driver"], row["client"], scopes[AUTHOR])):
+                    permitted.remove(AUTHOR)
+                result = {"tools": [tool.definition(name) for name, tool in TOOLS.items()
+                                    if TOOL_SCOPES[name] in permitted]}
             elif method == "ping":
                 result = {}
             else:

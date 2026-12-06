@@ -93,7 +93,8 @@ class ReadTool:
 
     def definition(self, name):
         return {"name": name, "description": self.description,
-                "inputSchema": self.inputs.json_schema(), "outputSchema": self.output.json_schema()}
+                "inputSchema": {"type": "object", **self.inputs.json_schema()},
+                "outputSchema": self.output.json_schema()}
 
 
 READ_TOOLS = {
@@ -112,8 +113,11 @@ METRICS = {
     "behaviorDurationMs": ("ms", "observableIntervalUnion", TypeAdapter(Count)),
 }
 VERSIONS = {"catalog": "baseline-1", "model": "fixture-1", "policy": "stationary-1"}
+ELIGIBLE_SESSIONS = """SELECT id, started_at, payload FROM driving_sessions
+                       WHERE driver=? AND state='ended' AND expires>?"""
 ERRORS = {
     "invalidInput": ("The tool arguments are invalid.", False),
+    "conflict": ("The request ID has already been used for different inputs.", False),
     "resourceUnavailable": ("The requested item is unavailable.", False),
     "notReady": ("Validated metrics are unavailable.", False),
     "temporarilyUnavailable": ("The tool result is unavailable.", True),
@@ -216,16 +220,14 @@ def page(items, key_field, arguments, cursor_key, context):
 
 def read_data(db, now, cursor_key, authority, name, arguments):
     driver, client, grant = authority
-    eligible = """SELECT id, started_at, payload FROM driving_sessions
-                  WHERE driver=? AND state='ended' AND expires>?"""
     session_id = str(arguments["sessionId"]) if "sessionId" in arguments else None
     context = (driver, client, grant, name, session_id)
     if name == "list_sessions":
-        rows = db.execute(eligible + " ORDER BY started_at DESC, id DESC", (driver, now)).fetchall()
+        rows = db.execute(ELIGIBLE_SESSIONS + " ORDER BY started_at DESC, id DESC", (driver, now)).fetchall()
         result = page(rows, "id", arguments, cursor_key, context)
         return {"items": [session_summary(row) for row in result["items"]], "nextCursor": result["nextCursor"]}
 
-    row = db.execute(eligible + " AND id=?", (driver, now, session_id)).fetchone()
+    row = db.execute(ELIGIBLE_SESSIONS + " AND id=?", (driver, now, session_id)).fetchone()
     if row is None:
         raise ReadProblem("resourceUnavailable")
     if name == "get_session_summary":
@@ -254,13 +256,17 @@ def tool_error(code):
 
 
 def call_read(db, now, cursor_key, authority, name, arguments):
-    tool = READ_TOOLS[name]
+    return call_tool(READ_TOOLS[name], arguments,
+                     lambda args: read_data(db, now, cursor_key, authority, name, args))
+
+
+def call_tool(tool, arguments, execute):
     try:
         arguments = tool.inputs.validate_python(arguments)
     except ValidationError:
         return tool_error("invalidInput")
     try:
-        data = read_data(db, now, cursor_key, authority, name, arguments)
+        data = execute(arguments)
         validated = tool.output.validate_python(data)
         structured = tool.output.dump_python(validated, mode="json")
     except ReadProblem as problem:

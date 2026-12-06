@@ -37,11 +37,29 @@ D23 lists each active client’s grants independently. Reauthorization adds newl
 
 ## Exercise scoped driving reads
 
-Run the reference client with `--scope driving:read --exercise-reads` and authorize as Driver A. It uses page size one for `list_sessions` and `list_session_events`, reads each summary and requests its validated analytics. On a fresh fixture it reports three sessions, two with metrics, and two events. An author-only grant lists zero tools. The HTTP suite also checks direct calls, cursor context, source expiry and revocation.
+Run the reference client with `--scope driving:read --exercise-reads` and authorize as Driver A. It uses page size one for `list_sessions` and `list_session_events`, reads each summary and requests its validated analytics. On a fresh fixture it reports three sessions, two with metrics, and two events. The HTTP suite also checks direct calls, cursor context, source expiry and revocation.
 
 Session pages sort newest first. Event pages sort by relative start time. A cursor applies to its original driver, client, grant, tool and session, and depends on a still-eligible anchor. Start a fresh page sequence if the anchor becomes unavailable. A summary represents unavailable coverage as `null` and measured zero as `0`. Its incident count describes recorded incident IDs. Analytics omit unavailable figures and return `notReady` when a session has no validated figures. The summary, metrics and relative events follow the [PRD §8.8 allowlist](PRD.md#88-mcp-qualification-and-data-boundaries).
 
 From `server`, run `Rscript --vanilla r/mcp_read_fixture.R` to regenerate the bundled synthetic metrics with the versioned [R session summary calculation](../server/r/session_summary.R). The R test suite regenerates and compares the file. Hosted ANA-01 validation belongs to [#101](https://github.com/alisameh05/RAFIQ/issues/101).
+
+## Prepare evidence with an author-only grant
+
+Issue [#104](https://github.com/alisameh05/RAFIQ/issues/104) covers REP-02 evidence preparation for the external X02 client. With the loopback service already running, start the worker from `server` using the same database file.
+
+```powershell
+uv run --locked python -m fixture.mcp_reports --database .venv/mcp-qualification.sqlite3
+```
+
+For the local handoff, Driver A supplies the observed synthetic session reference `10000000-0000-4000-8000-000000000003` directly to the client. From the repository root, run the following and approve **Author reports**. This grant lists the three report job tools. The session reference does not grant access on its own, and the service still checks ownership and source eligibility.
+
+```powershell
+python ops/validation/mcp_reference_client.py --scope reports:author --exercise-report 10000000-0000-4000-8000-000000000003 --report-request-id 22a58e95-319b-4b68-8533-da0295bedcd1
+```
+
+The client retries the start request, polls the same opaque job and prints `Report evidence: session-1, 3 figures`. Rerun with the same request ID to reopen that job after reconnecting while the initiating grant and source are eligible. For personal-trend qualification, the test suite uses a custom inclusive UTC date range, the two supplied synthetic session references and the checked synthetic aggregate. The prepared-evidence job state `ready` allows retrieval of that job's template and figures. Draft submission and publication have separate acceptance criteria.
+
+The R fixture test regenerates both synthetic trend figures from the versioned session coverage and checks them against the bundled results. The HTTP suite exercises both report kinds, checks an interrupted lease and rejects publication by a stale generation. It also checks account suspension, source expiry, revoked grants, cross-driver and cross-client requests, and calls made with browser, chat-audience or read-only authority.
 
 ## Verification
 
@@ -51,7 +69,7 @@ Run the HTTP suite from `server`. It starts its own loopback service and uses a 
 uv run --locked pytest -q tests/test_mcp_local.py
 ```
 
-With the service running, run the browser check from `web`.
+With the service and report evidence worker running, run the browser check from `web`.
 
 ```powershell
 $env:RAFIQ_MCP_ORIGIN='http://127.0.0.1:8765'

@@ -149,6 +149,7 @@ jobs:
             rafiq-fixture-api:local python -m fixture.mcp_local --database /tmp/qualification.sqlite3
           curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 \
             "$RAFIQ_MCP_ORIGIN/.well-known/oauth-protected-resource/mcp"
+            docker exec --detach "$container" python -m fixture.mcp_reports --database /tmp/qualification.sqlite3
           npm --prefix web run test:e2e -- mcp-local.spec.ts --output=test-results/mcp-local
       - name: Verify synthetic Storage policy isolation
         run: |
