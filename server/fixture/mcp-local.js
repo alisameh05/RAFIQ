@@ -153,7 +153,14 @@ if (reportWorkspace) {
         ? (added.length ? 'More reports loaded.' : 'No additional reports.') : 'Reports refreshed.';
     } catch {
       if (loadMore) status.textContent = 'Couldn’t load more reports.';
-      else clearReports();
+      else {
+        const active = document.activeElement;
+        if (list.contains(active) || paging.contains(active)) refresh.focus();
+        list.replaceChildren();
+        paging.replaceChildren();
+        pages = 1;
+        status.textContent = 'Couldn’t refresh reports. Try again.';
+      }
     } finally {
       loading = false;
       list.removeAttribute('aria-busy');

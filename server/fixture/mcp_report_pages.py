@@ -139,7 +139,7 @@ def benchmark_section(benchmark):
 <ul>{limitations}</ul></section>"""
 
 
-def report_document(snapshot, *, printable=False):
+def report_document(snapshot, *, printable=False, expires_at=None):
     source_numbers = {source["sessionId"]: index for index, source in enumerate(snapshot["sources"], start=1)}
     findings = []
     for index, finding in enumerate(snapshot["findings"], start=1):
@@ -166,7 +166,7 @@ def report_document(snapshot, *, printable=False):
 {benchmark_link}</ul></details></nav>"""
     return f"""<dl class="report-identity"><dt>Report type</dt><dd>{KINDS[snapshot['kind']]}</dd>
 {scope_text}<dt>Created</dt><dd>{date_time(snapshot['createdAt'])}</dd>
-<dt>Expires</dt><dd>{date_time(snapshot['expiresAt'])}</dd>
+<dt>Expires</dt><dd>{date_time(expires_at or snapshot['expiresAt'])}</dd>
 <dt>Report version</dt><dd>{escape(snapshot['version'])}</dd></dl>
 <div class="report-document">
 {outline}
@@ -181,7 +181,7 @@ def report_document(snapshot, *, printable=False):
 </div></div>"""
 
 
-def report_page(snapshot, cursor, limit, session_marker):
+def report_page(snapshot, cursor, limit, session_marker, expires_at):
     report_id = escape(snapshot["reportId"])
     back = f'<p><a href="{url(REPORTS, cursor, limit, snapshot["reportId"])}">Back to reports</a></p>'
     formats = (("pdf", "PDF", "PDF"), ("docx", "Word", "Word (.docx)"))
@@ -194,7 +194,7 @@ def report_page(snapshot, cursor, limit, session_marker):
 <button type="button" data-export-recover hidden></button>
 </section>""" for key, name, label in formats)
     controls = f"""<section class="report-export" aria-label="Report export"
-data-report="{report_id}" data-session="{session_marker}" data-expires="{escape(snapshot['expiresAt'])}">
+data-report="{report_id}" data-session="{session_marker}" data-expires="{escape(expires_at)}">
 <div class="report-export-menu">
 <button type="button" data-export-menu aria-haspopup="menu" aria-expanded="false"
 aria-controls="report-export-formats">Export</button>
@@ -203,7 +203,7 @@ aria-controls="report-export-formats">Export</button>
 <p>Downloaded files stay under your control. You manage any copies you save.</p>
 {rows}
 </section><script src="/assets/report-export.js" defer></script>"""
-    content = controls + report_document(snapshot)
+    content = controls + report_document(snapshot, expires_at=expires_at)
     return page(snapshot["title"], content, workspace="Reports", before_heading=back)
 
 

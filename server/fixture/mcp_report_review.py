@@ -5,7 +5,7 @@ import json
 
 from fixture.mcp_reads import page
 from fixture.mcp_report_drafts import timestamp
-from fixture.mcp_reports import REPORT_RETENTION, eligible_sources, job_status, report_loss
+from fixture.mcp_reports import REPORT_RETENTION, eligible_sources, job_status, report_deadline, report_loss
 
 
 OWNER_JOBS = """SELECT report_jobs.*, report_snapshots.id AS report_id,
@@ -29,7 +29,7 @@ def owner_summary(db, row, sources, now):
     elif row["report_id"]:
         if intact(row) and row["state"] == "ready":
             report_id = row["report_id"]
-            expiry = json.loads(row["snapshot"])["expiresAt"]
+            expiry = timestamp(report_deadline(row, row["report_expiry"]))
         else:
             status["state"] = "failed"
             reason = "incomplete"
@@ -61,9 +61,7 @@ def owner_job(db, driver, now, job_id):
 
 
 def visible_history(row, now):
-    deadline = row["expires"]
-    if row["report_expiry"] is not None:
-        deadline = min(deadline, row["report_expiry"])
+    deadline = report_deadline(row, row["report_expiry"])
     if row["terminal_reason"]:
         deadline = min(deadline, row["updated_at"])
     return now < deadline + REPORT_RETENTION
@@ -72,10 +70,10 @@ def visible_history(row, now):
 def owner_snapshot(db, driver, now, report_id):
     row = db.execute(OWNER_JOBS + " AND report_snapshots.id=?", (driver, report_id)).fetchone()
     if not row or not visible_history(row, now):
-        return 404, None, None
+        return 404, None, None, None
     loss = report_loss(db, row, eligible_sources(db, driver, now), now, row["report_expiry"])
     if loss:
-        return 404, None, loss[0]
+        return 404, None, loss[0], None
     if row["state"] != "ready" or not intact(row):
-        return 503, None, None
-    return 200, json.loads(row["snapshot"]), None
+        return 503, None, None, None
+    return 200, json.loads(row["snapshot"]), None, report_deadline(row, row["report_expiry"])

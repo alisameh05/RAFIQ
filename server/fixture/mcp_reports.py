@@ -301,21 +301,24 @@ def eligible_job(db, job, authority, now, rows=None):
         return False
     if rows is None:
         rows = eligible_sources(db, authority[0], now)
-    return eligible_plan(job, rows)
+    return eligible_plan(json.loads(job["plan"]), rows)
 
 
-def eligible_plan(job, rows):
+def eligible_plan(plan, rows):
     eligible_ids = {row["id"] for row in rows}
-    return all(source["id"] in eligible_ids for source in json.loads(job["plan"])["sources"])
+    return all(source["id"] in eligible_ids for source in plan["sources"])
+
+
+def report_deadline(job, report_expiry):
+    return min(job["expires"], report_expiry) if report_expiry is not None else job["expires"]
 
 
 def report_loss(db, job, sources, now, report_expiry=None):
-    deadline = min(job["expires"], report_expiry) if report_expiry is not None else job["expires"]
-    if deadline <= now:
+    if report_deadline(job, report_expiry) <= now:
         return "expired", "expired"
     if job["terminal_reason"]:
         return job["state"], job["terminal_reason"]
-    if not eligible_plan(job, sources):
+    if not eligible_plan(json.loads(job["plan"]), sources):
         return ("withdrawn" if report_expiry is not None else "blocked"), "sourceUnavailable"
     if report_expiry is None and not has_authority(db, (job["driver"], job["client"], job["grant_id"])):
         return "blocked", "revoked"
@@ -384,12 +387,16 @@ def report_operation(db, clock, authority, name, args):
         rows = eligible_sources(db, authority[0], now)
         if job is None:
             plan = freeze_plan(rows, args, now)
+            frozen = canonical(plan)
+            now = clock()
+            if not eligible_plan(plan, eligible_sources(db, authority[0], now)):
+                raise ReadProblem("resourceUnavailable")
             job_id = uuid4().hex
             db.execute("""INSERT INTO report_jobs
                           (id, driver, client, grant_id, request_id, request_body, plan, expires, state,
                            created_at, updated_at)
                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)""",
-                       (job_id, *authority, request_id, body, canonical(plan), now + REPORT_RETENTION, now, now))
+                       (job_id, *authority, request_id, body, frozen, now + REPORT_RETENTION, now, now))
             return {"jobId": job_id, "state": "queued"}
         if not eligible_job(db, job, authority, now, rows):
             raise ReadProblem("resourceUnavailable")
@@ -423,6 +430,8 @@ def submit_draft(db, job, authority, clock, args):
     earlier = db.execute("SELECT * FROM report_submissions WHERE job_id=? AND id=?",
                          (job_id, submission_id)).fetchone()
     if earlier:
+        if not eligible_job(db, job, authority, clock()):
+            raise ReadProblem("resourceUnavailable")
         if earlier["fingerprint"] != fingerprint:
             raise ReadProblem("conflict")
         if earlier["errors"]:
@@ -593,7 +602,14 @@ def complete_report(database: Path, lease: ReportLease, clock: Callable[[], floa
             placeholders = ",".join("?" for _ in source_ids)
             source_expiry = db.execute(f"SELECT MIN(expires) FROM driving_sessions WHERE id IN ({placeholders})",
                                        source_ids).fetchone()[0]
-            report_expiry = min(job["expires"], source_expiry)
+            report_expiry = report_deadline(job, source_expiry)
+            now = clock()
+            if now >= job["lease_until"]:
+                return False
+            if now >= report_expiry:
+                loss = report_loss(db, job, eligible_sources(db, job["driver"], now), now)
+                invalidate_report(db, job, loss, now)
+                return False
             snapshot |= {"reportId": report_id, "createdAt": timestamp(job["created_at"]),
                          "expiresAt": timestamp(report_expiry)}
             db.execute("INSERT INTO report_snapshots VALUES (?, ?, ?, ?, ?)",

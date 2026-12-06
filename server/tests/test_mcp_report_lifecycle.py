@@ -1,6 +1,7 @@
 """REP-04 checks through the loopback MCP, review and download boundaries."""
 
-from datetime import datetime
+from contextlib import contextmanager
+from datetime import UTC, datetime
 import json
 import sqlite3
 from time import time
@@ -8,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 
-from fixture import mcp_reports
+from fixture import mcp_local, mcp_reports
 from fixture.mcp_report_exports import cleanup_exports, process_export
 from fixture.mcp_reports import claim_report, complete_report
 from test_mcp_local import (
@@ -59,6 +60,49 @@ def test_source_expiry_during_an_mcp_call_releases_no_evidence_or_acceptance(loc
     assert claim_report(database, lambda: now) is None
     owner_status = json.load(owner.request("/api/v1/report-jobs/" + job["jobId"]))["job"]
     assert owner_status["state"] == "blocked" and owner_status["reasonCode"] == "sourceUnavailable"
+
+
+@pytest.mark.parametrize("boundary", ["evidence", "submission"])
+def test_revocation_committed_before_mcp_release_denies_the_in_flight_call(local, tmp_path, monkeypatch, boundary):
+    owner = Browser(local)
+    owner.sign_in("driver-a")
+    access = owner.approve("reports:author")["access_token"]
+    database = tmp_path / "mcp.sqlite3"
+    job = {"jobId": report_result(owner, access, "start_report", start_session())["jobId"]}
+    assert complete_report(database, claim_report(database))
+    revoke_before_release = False
+    transaction = mcp_local.open_transaction
+
+    @contextmanager
+    def revoke_after_commit(*args, **kwargs):
+        nonlocal revoke_before_release
+        with transaction(*args, **kwargs) as db:
+            yield db
+        if revoke_before_release:
+            revoke_before_release = False
+            # Revoke through the real owner route while the MCP response is still held.
+            revoke_author(owner)
+
+    def request_revocation(operation):
+        def wrapped(*args):
+            nonlocal revoke_before_release
+            result = operation(*args)
+            revoke_before_release = True
+            return result
+        return wrapped
+
+    monkeypatch.setattr(mcp_local, "open_transaction", revoke_after_commit)
+    if boundary == "evidence":
+        monkeypatch.setattr(mcp_reports, "authoring_options", request_revocation(mcp_reports.authoring_options))
+        response = owner.rpc(access, "tools/call", "get_report_inputs", job)
+    else:
+        inputs = report_result(owner, access, "get_report_inputs", job)
+        monkeypatch.setattr(mcp_reports, "validate_draft", request_revocation(mcp_reports.validate_draft))
+        response = owner.rpc(access, "tools/call", "submit_report_draft", draft_for(inputs, *inputs["claimOptions"]))
+    assert response.code == 403 and "result" not in json.load(response)
+    assert claim_report(database) is None
+    status = json.load(owner.request("/api/v1/report-jobs/" + job["jobId"]))["job"]
+    assert status["state"] == "blocked" and status["reasonCode"] == "revoked"
 
 
 def test_author_only_revocation_fences_publication_and_preserves_owner_exports(local, tmp_path, monkeypatch):
@@ -145,7 +189,8 @@ def test_lost_source_withdraws_both_links_and_allows_a_new_version(local, tmp_pa
     assert new_owner.request(report).code == 404
 
 
-def test_report_retention_starts_at_creation_even_when_publication_is_later(local, tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_report_retention_starts_at_creation_even_when_publication_is_later(local, tmp_path, monkeypatch, legacy):
     owner = Browser(local)
     owner.sign_in("driver-a")
     access = owner.approve("reports:author")["access_token"]
@@ -167,9 +212,22 @@ def test_report_retention_starts_at_creation_even_when_publication_is_later(loca
     assert complete_report(database, claim_report(database, lambda: now), lambda: now)
     [item] = json.load(owner.request("/api/v1/reports"))["items"]
     report = "/api/v1/reports/" + item["reportId"]
+    if legacy:
+        with sqlite3.connect(database) as db:
+            snapshot = json.loads(db.execute("SELECT snapshot FROM report_snapshots").fetchone()[0])
+            snapshot["createdAt"] = datetime.fromtimestamp(now, UTC).isoformat()
+            snapshot["expiresAt"] = datetime.fromtimestamp(deadline + 60, UTC).isoformat()
+            db.execute("UPDATE report_snapshots SET snapshot=?, fingerprint=?, expires=?",
+                       (mcp_reports.canonical(snapshot), mcp_reports.revision(snapshot), deadline + 60))
+            db.execute("ALTER TABLE report_jobs DROP COLUMN terminal_reason")
+        mcp_local.create_app(local, database)
     snapshot = json.load(owner.request(report))
-    assert datetime.fromisoformat(snapshot["createdAt"]).timestamp() == created
+    assert datetime.fromisoformat(snapshot["createdAt"]).timestamp() == (now if legacy else created)
     assert datetime.fromisoformat(snapshot["expiresAt"]).timestamp() == deadline
+    [item] = json.load(owner.request("/api/v1/reports"))["items"]
+    assert item["expiresAt"] == snapshot["expiresAt"]
+    html = owner.request(report.replace("/api/v1/", "/account/")).read().decode()
+    assert f'data-expires="{snapshot["expiresAt"]}"' in html
 
     now = deadline - 1
     owner.sign_in("driver-a")
