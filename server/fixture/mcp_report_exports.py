@@ -10,7 +10,8 @@ from fastapi import HTTPException, Response
 from fixture.clip_playback import byte_bounds
 from fixture.mcp_report_drafts import timestamp
 from fixture.mcp_report_review import owner_snapshot
-from fixture.mcp_reports import MAX_ATTEMPTS, active_driver, cleanup_reports, revision, transaction
+from fixture.mcp_recovery import recovery_state, transaction
+from fixture.mcp_reports import MAX_ATTEMPTS, active_driver, cleanup_reports, revision
 
 
 LINK_SECONDS = 300
@@ -157,27 +158,35 @@ def eligible_export(db, export, now):
 
 
 def remove_export(db, export_id):
-    db.execute("PRAGMA secure_delete=ON")
     db.execute("DELETE FROM report_export_requests WHERE export_id=?", (export_id,))
     db.execute("DELETE FROM report_exports WHERE id=?", (export_id,))
 
 
 def cleanup_exports(database, now):
-    with transaction(database, write=True) as db:
-        cleanup_reports(db, now)
-        # Clear private bytes and receipts once their parent snapshot becomes ineligible.
-        db.execute("PRAGMA secure_delete=ON")
-        db.execute("""UPDATE report_export_requests SET download_id=NULL, expires=NULL
-                      WHERE download_id IS NOT NULL AND (expires<=? OR NOT EXISTS
-                        (SELECT 1 FROM sessions s WHERE s.id=session_id AND s.expires>?))""", (now, now))
-        records = db.execute("SELECT id, report_id, driver, fingerprint FROM report_exports").fetchall()
-        for row in records:
-            if eligible_export(db, row, now) is None:
-                remove_export(db, row["id"])
+    with transaction(database, write=True, worker=True) as db:
+        if db is not None:
+            dispose_exports(db, now)
+
+
+def dispose_exports(db, now):
+    cleanup_reports(db, now)
+    # Clear private bytes and receipts once their parent snapshot becomes ineligible.
+    db.execute("""UPDATE report_export_requests SET download_id=NULL, expires=NULL
+                  WHERE download_id IS NOT NULL AND (expires<=? OR NOT EXISTS
+                    (SELECT 1 FROM sessions s WHERE s.id=session_id AND s.expires>?))""", (now, now))
+    db.execute("""DELETE FROM report_export_requests WHERE NOT EXISTS (
+                      SELECT 1 FROM report_exports WHERE id=export_id)""")
+    records = db.execute("SELECT id, report_id, driver, fingerprint FROM report_exports").fetchall()
+    for row in records:
+        if eligible_export(db, row, now) is None:
+            remove_export(db, row["id"])
 
 
 def claim_export(database, clock):
-    with transaction(database, write=True) as db:
+    with transaction(database, write=True, worker=True) as db:
+        if db is None:
+            return None
+        epoch = recovery_state(db)["epoch"]
         now = clock()
         pending = db.execute("""SELECT id, report_id, driver, format, fingerprint, generation
                                 FROM report_exports WHERE state='queued'
@@ -194,7 +203,7 @@ def claim_export(database, clock):
                 generation = row["generation"] + 1
                 db.execute("""UPDATE report_exports SET state='processing', generation=?, lease_until=?,
                               updated_at=? WHERE id=?""", (generation, now + RENDER_LEASE_SECONDS, now, row["id"]))
-                return row, generation, approved[0]
+                return row, generation, epoch, approved[0]
     return None
 
 
@@ -213,7 +222,7 @@ def process_export(database, clock=time):
     lease = claim_export(database, clock)
     if lease is None:
         return False
-    row, generation, snapshot = lease
+    row, generation, epoch, snapshot = lease
     content = None
     try:
         _, signature = FORMATS[row["format"]]
@@ -223,7 +232,9 @@ def process_export(database, clock=time):
     except Exception as error:
         # The fixture records the failure without sending report text or paths to the driver.
         LOGGER.warning("Report %s render failed (%s)", row["format"], type(error).__name__)
-    with transaction(database, write=True) as db:
+    with transaction(database, write=True, worker=True) as db:
+        if db is None or recovery_state(db)["epoch"] != epoch:
+            return False
         now = clock()
         approved = eligible_export(db, row, now)
         if approved is None:

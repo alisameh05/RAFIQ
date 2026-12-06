@@ -21,6 +21,10 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from fixture.mcp_local_pages import connections_page, consent_page, sign_in_page
+from fixture.mcp_recovery import (
+    APPLICATION_ID, RecoveryUnavailable, connection, control_transaction, initialize_control, mark_application,
+    open_epoch, record_withdrawal, recovery_state, require_rollback_journal, transaction as open_transaction,
+)
 from fixture.mcp_reads import READ_TOOLS, ReadProblem, call_read, seed_reads
 from fixture.mcp_report_drafts import timestamp
 from fixture.mcp_report_exports import download_export, read_export, request_export, seed_exports
@@ -29,7 +33,6 @@ from fixture.mcp_report_review import owner_job, owner_reports, owner_snapshot
 from fixture.mcp_reports import (
     AUTHOR, REPORT_TOOLS, WRITE_TOOLS, active_driver, call_report, has_authority, revoke_report_jobs, seed_reports,
 )
-from fixture.mcp_reports import transaction as open_transaction
 
 
 REVISION = "2026-07-28"
@@ -123,20 +126,13 @@ def issue_tokens(db, driver, client, issuer, resource, grants):
             "refresh_token": refresh, "scope": " ".join(scope for scope in SCOPES if scope in grants)}
 
 
-def create_app(origin: str, database: Path) -> FastAPI:
-    url = urlsplit(origin)
-    if url.hostname != "127.0.0.1" or not url.port or origin != f"http://127.0.0.1:{url.port}":
-        raise ValueError("The synthetic MCP fixture requires an explicit IPv4 loopback port")
-    resource = origin + "/mcp"
-    metadata_path = "/.well-known/oauth-protected-resource/mcp"
-    challenge = f'Bearer resource_metadata="{origin}{metadata_path}"'
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-
-    def transaction(write=False):
-        return open_transaction(database, write=write)
-
-    with transaction(write=True) as db:
+def initialize_application(database, initializing):
+    with connection(database, "rwc" if initializing else "rw") as db:
+        require_rollback_journal(db)
+        if not initializing and db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
+            raise RecoveryUnavailable("The active store requires an operator restore")
         db.executescript("""
+            BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, driver TEXT, expires INTEGER);
             CREATE TABLE IF NOT EXISTS requests (
                 id TEXT PRIMARY KEY, session TEXT, driver TEXT, client TEXT, redirect TEXT,
@@ -152,10 +148,37 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 resource TEXT, grants TEXT, expires INTEGER
             );
         """)
-    with transaction(write=True) as db:
-        cursor_key = seed_reads(db, time())
+        seed_reads(db, time())
         seed_reports(db, DRIVERS)
         seed_exports(db)
+        mark_application(db)
+
+
+def create_app(origin: str, database: Path) -> FastAPI:
+    url = urlsplit(origin)
+    if url.hostname != "127.0.0.1" or not url.port or origin != f"http://127.0.0.1:{url.port}":
+        raise ValueError("The synthetic MCP fixture requires an explicit IPv4 loopback port")
+    resource = origin + "/mcp"
+    metadata_path = "/.well-known/oauth-protected-resource/mcp"
+    challenge = f'Bearer resource_metadata="{origin}{metadata_path}"'
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    def transaction(write=False):
+        return open_transaction(database, write=write)
+
+    initialize_control(database)
+    with control_transaction(database, write=True) as control:
+        phase = recovery_state(control)["phase"]
+        if phase in {"initializing", "open"}:
+            initialize_application(database, phase == "initializing")
+            control.execute("UPDATE recovery_state SET phase='open' WHERE id=1")
+
+    @app.exception_handler(RecoveryUnavailable)
+    async def unavailable(_request, _error):
+        return Response(status_code=503)
+
+    def cursor_key(db):
+        return db.execute("SELECT cursor_key FROM read_configuration WHERE id=1").fetchone()[0]
 
     @app.middleware("http")
     async def protect_loopback(request: Request, call_next):
@@ -164,7 +187,12 @@ def create_app(origin: str, database: Path) -> FastAPI:
         origins = request.headers.getlist("origin")
         if origins and origins != [origin]:
             return Response(status_code=403)
+        epoch = await run_in_threadpool(open_epoch, database)
+        if epoch is None:
+            return Response(status_code=503, headers={"Cache-Control": "no-store"})
         response = await call_next(request)
+        if epoch != await run_in_threadpool(open_epoch, database):
+            return Response(status_code=503, headers={"Cache-Control": "no-store"})
         response.headers.update({
             "Cache-Control": "no-store",
             "Referrer-Policy": "same-origin",
@@ -190,6 +218,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
         row = db.execute("SELECT * FROM requests WHERE id=? AND issuer=? AND resource=? AND expires>?",
                          (ticket, origin, resource, time())).fetchone()
         if not active or not row or active["id"] != row["session"] or active["driver"] != row["driver"]:
+            return None
+        if not active_driver(db, active["driver"]):
             return None
         if row["client"] not in CLIENTS or CLIENTS[row["client"]].redirect != row["redirect"]:
             return None
@@ -241,6 +271,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
 
         def persist():
             with transaction(write=True) as db:
+                if not active_driver(db, driver):
+                    raise HTTPException(403)
                 db.execute("DELETE FROM sessions WHERE id=? OR expires<=?",
                            (digest(request.cookies.get(COOKIE, "")), time()))
                 db.execute("INSERT INTO sessions VALUES (?,?,?)", (digest(cookie), driver, time() + 3600))
@@ -387,7 +419,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
                     db.execute("DELETE FROM tokens WHERE hash=?", (token_hash,))
                 else:
                     return oauth_error("unsupported_grant_type")
-                if not grants:
+                if not grants or not active_driver(db, row["driver"]):
                     return oauth_error("invalid_grant")
                 return JSONResponse(issue_tokens(db, row["driver"], client, origin, resource, grants))
 
@@ -403,6 +435,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
             active = session(db, request)
             if not active:
                 raise HTTPException(401)
+            if not active_driver(db, active["driver"]):
+                raise HTTPException(403)
             return {"endpoint": resource, "availableScopes": list(SCOPES), "grants": [
                 {"grantId": row["id"], "clientId": row["client"], "clientName": CLIENTS[row["client"]].name,
                  "scope": row["scope"], "grantedAt": row["granted_at"]} for row in owned_grants(db, active)
@@ -414,6 +448,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
             active = session(db, request)
             if not active:
                 return sign_in_page("/account/connections")
+            if not active_driver(db, active["driver"]):
+                return unavailable_page(403)
             return connections_page(resource, DRIVERS[active["driver"]], DRIVERS, CLIENTS, owned_grants(db, active))
 
     def report_session(db, request):
@@ -434,7 +470,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
         args = {"limit": limit}
         if cursor:
             args["cursor"] = cursor
-        return owner_reports(db, driver, time(), cursor_key, args)
+        return owner_reports(db, driver, time(), cursor_key(db), args)
 
     @app.get("/api/v1/reports")
     def reports_api(request: Request, cursor: str | None = Query(default=None, max_length=512),
@@ -545,14 +581,18 @@ def create_app(origin: str, database: Path) -> FastAPI:
             if not active:
                 raise HTTPException(401)
             driver = active["driver"]
+            if not active_driver(db, driver):
+                raise HTTPException(403)
             row = db.execute("DELETE FROM grants WHERE id=? AND driver=? RETURNING client,scope",
                              (grant_id, driver)).fetchone()
             if not row:
                 if request.method == "POST":
                     return RedirectResponse("/account/connections", 303)
                 raise HTTPException(404)
+            now = time()
+            record_withdrawal(db, "grant", driver, grant_id, now)
             if row["scope"] == AUTHOR:
-                revoke_report_jobs(db, driver, grant_id, time())
+                revoke_report_jobs(db, driver, grant_id, now)
             if request.method == "DELETE":
                 return Response(status_code=204)
             return connections_page(resource, DRIVERS[driver], DRIVERS, CLIENTS, owned_grants(db, active),
@@ -629,6 +669,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 required = TOOL_SCOPES.get(name)
                 if required and required not in scopes:
                     return permission_required(required)
+                if required == READ and not active_driver(db, row["driver"]):
+                    return permission_required(READ)
                 if name not in TOOLS:
                     return rpc_error(identifier, -32602, "Tool unavailable", 400)
                 authority = (row["driver"], row["client"], scopes[required])
@@ -636,7 +678,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 if required == AUTHOR:
                     result = call_report(db, time, authority, name, arguments)
                 else:
-                    result = call_read(db, now, cursor_key, authority, name, arguments)
+                    result = call_read(db, now, cursor_key(db), authority, name, arguments)
             elif not scopes:
                 return rpc_error(identifier, -32000, "Permission required", 403, headers={
                     "WWW-Authenticate": challenge + ', error="insufficient_scope"',

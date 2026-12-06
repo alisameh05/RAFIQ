@@ -148,6 +148,9 @@ jobs:
           docker run --rm --cap-drop ALL rafiq-mcp-render-test:local \
             -m pytest -q -p no:cacheprovider tests/test_mcp_local.py tests/test_mcp_report_pdf.py \
             tests/test_mcp_report_docx.py tests/test_mcp_report_lifecycle.py
+          printf 'REP-04 recovery candidate %s\n' "$GITHUB_SHA"
+          docker run --rm --cap-drop ALL rafiq-mcp-render-test:local \
+            -m pytest -q -s -p no:cacheprovider tests/test_mcp_report_recovery.py
           docker run --detach --name "$container" --network host --read-only --tmpfs /tmp \
             --cap-drop ALL --security-opt no-new-privileges \
             rafiq-mcp-render-test:local -m fixture.mcp_local --database /tmp/qualification.sqlite3
