@@ -6,6 +6,7 @@ if (consent) {
   const allow = consent.querySelector('[value="allow"]');
   const decline = consent.querySelector('[value="decline"]');
   const fieldset = consent.querySelector('fieldset');
+  const attempt = consent.querySelector('[name="attempt"]');
   const status = consent.querySelector('#decision-status');
   const resolve = consent.querySelector('#resolve-decision');
   let submittedWith;
@@ -37,17 +38,17 @@ if (consent) {
     checking = true;
     status.textContent = 'Checking your decision…';
     try {
-      const response = await fetch(resolve.href, { redirect: 'error', signal: AbortSignal.timeout(8000) });
-      if (response.status === 404 || response.status === 409) {
+      const response = await fetch(resolve.href + '/resolve', {
+        method: 'POST', body: new URLSearchParams({ attempt: attempt.value }),
+        redirect: 'error', signal: AbortSignal.timeout(8000),
+      });
+      if ([204, 404, 409].includes(response.status)) {
         location.reload();
         return;
       }
       if (!response.ok) throw new Error('Decision status unavailable');
-      const current = new DOMParser().parseFromString(await response.text(), 'text/html');
-      if (!current.querySelector('#consent')) {
-        location.reload();
-        return;
-      }
+      const current = await response.json();
+      attempt.value = current.attempt;
       fieldset.disabled = decline.disabled = false;
       update();
       status.textContent = 'RAFIQ hasn’t recorded this decision. Review your selection and try again.';

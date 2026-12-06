@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from fixture.mcp_recovery import (
     APPLICATION_ID, BACKUP_ID, connection, control_transaction, journal_position, mark_application,
-    record_withdrawal, recovery_state, require_rollback_journal, transaction,
+    record_withdrawal, recovery_state, require_rollback_journal, transaction, upgrade_consent_requests,
 )
 from fixture.mcp_report_exports import cleanup_exports, dispose_exports
 from fixture.mcp_reports import AUTHOR, DAY, revoke_report_jobs
@@ -155,6 +155,7 @@ def reopen_reads(database, *, now=None):
         # Restored, unfinished authorizations must be started afresh. Release
         # surviving work for a new lease, whose epoch fences all old workers.
         db.execute("DELETE FROM requests")
+        upgrade_consent_requests(db)
         db.execute("UPDATE report_jobs SET lease_until=0 WHERE state IN ('processing', 'publishing')")
         db.execute("UPDATE report_exports SET lease_until=0 WHERE state='processing'")
         dispose_exports(db, now)

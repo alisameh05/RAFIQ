@@ -24,6 +24,7 @@ from fixture.mcp_local_pages import connections_page, consent_page, sign_in_page
 from fixture.mcp_recovery import (
     APPLICATION_ID, RecoveryGate, RecoveryUnavailable, connection, control_transaction, initialize_control,
     mark_application, record_withdrawal, recovery_state, require_rollback_journal, transaction as open_transaction,
+    upgrade_consent_requests,
 )
 from fixture.mcp_reads import READ_TOOLS, ReadProblem, call_read, seed_reads
 from fixture.mcp_report_drafts import timestamp
@@ -148,6 +149,7 @@ def initialize_application(database, initializing):
                 resource TEXT, grants TEXT, expires INTEGER
             );
         """)
+        upgrade_consent_requests(db)
         seed_reads(db, time())
         seed_reports(db, DRIVERS)
         seed_exports(db)
@@ -303,7 +305,9 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 return sign_in_page(request.url.path + "?" + request.url.query)
             db.execute("DELETE FROM requests WHERE expires<=?", (time(),))
             ticket = token_urlsafe(24)
-            db.execute("INSERT INTO requests VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)", (
+            db.execute("""INSERT INTO requests
+                (id,session,driver,client,redirect,state,challenge,requested,expires,issuer,resource)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (
                 ticket, active["id"], active["driver"], client, redirect, state,
                 code_challenge, " ".join(requested), time() + REQUEST_LIFETIME, origin, resource,
             ))
@@ -320,11 +324,35 @@ def create_app(origin: str, database: Path) -> FastAPI:
                                 error=404)
         return consent_page(row=row, client_name=CLIENTS[row["client"]].name, driver=DRIVERS[row["driver"]])
 
+    @app.post("/oauth/consent/{ticket}/resolve")
+    async def resolve_consent(request: Request, ticket: str):
+        require_browser_post(request)
+        attempt = scalar(await form(request), "attempt")
+
+        def resolve():
+            with transaction(write=True) as db:
+                row = request_for(db, request, ticket)
+                if not row:
+                    return Response(status_code=404)
+                if row["decision"]:
+                    return Response(status_code=204)
+                current = row["attempt"]
+                if attempt == str(current):
+                    # Either the decision already committed or this write supersedes its attempt.
+                    current += 1
+                    db.execute("UPDATE requests SET attempt=? WHERE id=?", (current, ticket))
+                elif current == 0 or attempt != str(current - 1):
+                    return Response(status_code=409)
+                return JSONResponse({"attempt": current})
+
+        return await run_in_threadpool(resolve)
+
     @app.post("/oauth/consent/{ticket}")
     async def decide(request: Request, ticket: str):
         require_browser_post(request)
         fields = await form(request)
         action = scalar(fields, "decision")
+        attempt = scalar(fields, "attempt")
         selected = fields.get("scope", []) if action == "allow" else []
 
         def persist():
@@ -334,6 +362,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
                     return consent_page(status="This request is no longer available. Start again in your client.", error=404)
                 if row["decision"]:
                     return RedirectResponse("/oauth/consent/" + ticket, 303)
+                if attempt != str(row["attempt"]):
+                    return Response(status_code=409)
                 if (action not in ("allow", "decline") or not set(selected) <= set(row["requested"].split())
                         or len(selected) != len(set(selected)) or (action == "allow" and not selected)):
                     return consent_page(row=row, client_name=CLIENTS[row["client"]].name, driver=DRIVERS[row["driver"]],

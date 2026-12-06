@@ -35,7 +35,9 @@ The synthetic server uses preconfigured client metadata and exact redirect match
 
 D23 lists each active client’s grants independently. Reauthorization adds newly approved permission to the active connection and issues a token for the scopes selected in that request. An existing token retains only its original scopes whose grant IDs are still active. Revoking and reauthorizing a permission creates a new grant ID.
 
-If saving is interrupted, use **Check decision status**. A saved choice opens its receipt. If the request is still open and RAFIQ has recorded no decision, the selected permissions stay checked and the driver can try again. If the status check is interrupted, the decision controls stay disabled until a check succeeds. After a failed return, reopen the same receipt and use **Return to client** again.
+If saving is interrupted, use **Check decision status**. A saved choice opens its receipt. If the request is still open, RAFIQ retires the earlier submission attempt before restoring the selected permissions for retry. If the status check is interrupted, the decision controls stay disabled until a check succeeds. After a failed return, reopen the same receipt and use **Return to client** again.
+
+The fixture adds the consent attempt field to an existing SQLite database at startup or when reopening after a backup restore. Existing confirmed grants remain available under their original eligibility rules.
 
 ## Exercise scoped driving reads
 
@@ -226,7 +228,7 @@ npm run test:e2e -- mcp-local.spec.ts
 | --- | --- |
 | Protected resource, S256, issuer, client, origin and resource | Discovery returned the configured resource and issuer. The HTTP checks rejected invalid client, redirect, resource, verifier and origin. |
 | Consent and refresh | The HTTP suite exercised read only, author only, both and decline. Code exchange and refresh matched the approved scope. Zero selections, invalid and expired requests, a switched driver, and duplicate decisions granted no additional access. |
-| Interrupted save | At 320 CSS px, Chrome kept the decision controls disabled through a failed status check. Once RAFIQ confirmed the request was open, the original read-only choice and keyboard focus were restored. Reference Client 1.2.0 negotiated `2026-07-28`, discovered the four read tools and refreshed with only `driving:read`. |
+| Interrupted save | The HTTP check rejected a late submission after status recovery and returned the same new attempt when the status response was lost. At 320 CSS px, Chrome kept the decision controls disabled through the lost response, then restored the original read-only choice and keyboard focus. Reference Client 1.2.0 negotiated `2026-07-28`, discovered the four read tools and refreshed with only `driving:read`. |
 | Return and revocation | The browser loses a committed consent response, reloads its receipt, retries an interrupted handoff and completes the return to the reference client. Revocation denies the removed scope immediately and preserves the other scope. Reauthorizing the removed scope leaves previously issued tokens denied for that permission. A revocation before the return invalidates the pending authorization. |
 | MCP client and tools | Reference Client 1.2.0 negotiates `2026-07-28`. The browser qualification exercises all four driving reads through the client. The HTTP qualification checks the exact data fields and safe failures for mismatched identities, cursors, expired sources and revoked grants. |
 | Keyboard and reflow | Chromium at 320 CSS px with reduced motion checked consent controls, receipt focus, endpoint copy, setup disclosure, cancel focus and both revocations. Focus moves to the surviving permission and then to the MCP clients heading. |

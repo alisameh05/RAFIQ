@@ -192,7 +192,11 @@ test('consent recovery keeps the chosen permissions when saving was interrupted'
     await expect(checkStatus).toBeFocused();
     await expect(allow).toBeDisabled();
     await page.unroute(consentUrl, dropSubmission);
-    await page.route(consentUrl, route => route.abort(), { times: 1 });
+    await page.route(consentUrl + '/resolve', async route => {
+      const resolved = await route.fetch();
+      expect(resolved.status()).toBe(200);
+      await route.abort();
+    }, { times: 1 });
     await checkStatus.press('Enter');
     await expect(page.getByRole('status')).toHaveText('Couldn’t check your decision. Check its status again.');
     await expect(allow).toBeDisabled();
