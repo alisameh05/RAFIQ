@@ -132,7 +132,67 @@ download links cannot resolve to the new version. [Driver Records lifecycle chec
 
 Run `uv run --locked pytest -q tests/test_mcp_report_lifecycle.py` for the deterministic expiry, revocation, range
 denial and regeneration checks. The Playwright check below also switches identities while D17 and D18 are open.
-Hosted replay and purge evidence and contributor confirmation of the matrix remain part of the Phase 6 review.
+Contributor confirmation of the matrix remains part of the Phase 6 review.
+
+### Isolated backup drill
+
+[#109](https://github.com/alisameh05/RAFIQ/issues/109) exercises the recovery sequence for the same loopback
+fixture using two synthetic drivers. The operator stores the access gate, worker epoch, replay cursor and
+withdrawal journal in the current `<database>.recovery` SQLite file. Preserve that file when restoring the
+application database. A withdrawal and its journal entry commit together. Replay applies each batch and advances
+its cursor in one transaction. Both SQLite files use rollback journals. [SQLite attached transactions](https://www.sqlite.org/lang_attach.html)
+
+From `server`, start the MCP service with a disposable database under `.venv`. Create a backup and keep the
+printed backup ID. Exercise source deletion and suspension through the operator and grant revocation through
+the driver’s MCP connections page. Use synthetic driver and session identifiers.
+
+```powershell
+$fixtureDb = '.venv/mcp-qualification.sqlite3'
+uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb backup
+$backupId = Read-Host 'Backup ID'
+```
+
+Revoke the authoring grant before running the remaining commands.
+
+```powershell
+uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb delete-source driver-a 10000000-0000-4000-8000-000000000003
+uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb suspend driver-a
+uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb close
+uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb restore $backupId
+do {
+    $result = uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb replay --batch-size 1
+    if ($LASTEXITCODE -ne 0) { throw 'Replay failed. Keep the fixture closed.' }
+} until ($result -eq "{'replayed': 0}")
+uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb reopen
+uv run --locked python -m fixture.mcp_recovery_operator --database $fixtureDb purge
+```
+
+Run `replay` until it reports that it processed zero events. An interrupted run resumes after the last committed batch.
+`reopen` rejects incomplete replay and reconciles retained reports, artifacts, links and stale leases before
+opening access. Replayed session invalidation and token rotation keep old browser links and consumed
+refresh tokens unusable. The local journal carries withdrawal and authorization changes, and the fixture
+recovers positive report and export state from the selected snapshot. Keep the fixture closed if any
+restore or reconciliation step fails.
+
+The worker runs purge during normal operation. The operator can also run it directly. Active cleanup removes
+ineligible report and export data and orphaned export records. Each registered backup is eligible for disposal
+at 29 days from capture, allowing a day for retries before the 30-day deadline. Purge can recover from an
+interrupted local backup write or removal and retires journal entries once all remaining backups have
+incorporated them. If replay stays paused until a withdrawal approaches its deadline, purge applies the
+overdue replay prefix and disposes its artifacts while access stays closed. The journal contains synthetic
+identifiers, credential hashes and event times. The local drill uses temporary SQLite files and an advanced
+fixture clock. Hosted encrypted backup storage,
+independent failure domains, key recovery and provider purge remain release qualification under
+[TRD §7](TRD.md#7-infrastructure-deployment-and-recovery).
+
+Run `uv run --locked pytest -q -s tests/test_mcp_report_recovery.py` to produce the sanitized evidence. The
+local-fixture CI job prints the tested candidate SHA.
+
+| Boundary | Expected and observed in the synthetic drill |
+| --- | --- |
+| Pre-withdrawal snapshot and interrupted replay | The backup held both report formats. The operator exited after one committed event and resumed the other two. Reopen rejected incomplete replay and direct requests stayed closed across startup. |
+| Retry old work and access | Direct review, accepted work, old PDF and Word links, full and range requests released zero unauthorized bytes. The unaffected driver regained review and both eligible downloads, including the original export receipts. Previous workers stayed fenced, invalidated browser access stayed denied, and an in-flight range response released zero bytes after a withdrawal committed. |
+| Retained copies, orphan outputs and repeat purge | The invalidated active exports and drafts were absent. The stale render never became downloadable. Purge removed the synthetic orphan output and interrupted backup remnant, removed the managed backup at simulated day 29, and returned zero on a repeat. A paused replay reached the purge deadline with access closed and the withdrawn bytes disposed. |
 
 ## Verification
 

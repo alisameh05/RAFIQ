@@ -2,13 +2,12 @@
 
 import argparse
 from collections.abc import Callable
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 import json
+from logging import getLogger
 from pathlib import Path
-import sqlite3
 from statistics import mean
 from time import monotonic, sleep, time
 from typing import Annotated, Literal, NotRequired
@@ -23,6 +22,7 @@ from fixture.mcp_report_drafts import (
 from fixture.mcp_reads import (
     ELIGIBLE_SESSIONS, METRICS, Metric, Object, Ratio, ReadProblem, ReadTool, WireUuid, call_tool, validated_metrics,
 )
+from fixture.mcp_recovery import recovery_state, transaction
 
 
 AUTHOR = "reports:author"
@@ -145,18 +145,6 @@ REPORT_TOOLS = {
 }
 WRITE_TOOLS = {"start_report", "submit_report_draft"}
 FROZEN_INPUTS = TypeAdapter(Inputs)
-
-
-@contextmanager
-def transaction(database: Path, *, write=False):
-    db = sqlite3.connect(database, isolation_level=None)
-    db.row_factory = sqlite3.Row
-    try:
-        with db:
-            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield db
-    finally:
-        db.close()
 
 
 def seed_reports(db, drivers):
@@ -329,7 +317,6 @@ def invalidate_report(db, job, loss, now):
     state, reason = loss
     job_id = job["id"]
     kind = json.loads(job["plan"])["template"]["kind"]
-    db.execute("PRAGMA secure_delete=ON")
     db.execute("""UPDATE report_jobs SET state=?, terminal_reason=?, lease_until=NULL, result=NULL,
                   plan=?, request_body='', updated_at=? WHERE id=? AND terminal_reason IS NULL""",
                (state, reason, canonical({"template": {"kind": kind}}), now, job_id))
@@ -349,7 +336,6 @@ def revoke_report_jobs(db, driver, grant_id, now):
 
 
 def cleanup_reports(db, now):
-    db.execute("PRAGMA secure_delete=ON")
     jobs = db.execute("""SELECT j.*, s.expires AS report_expiry FROM report_jobs j
                          LEFT JOIN report_snapshots s ON s.job_id=j.id
                          WHERE j.terminal_reason IS NULL ORDER BY j.driver""").fetchall()
@@ -484,13 +470,17 @@ TREND_RESULT = TypeAdapter(TrendResult)
 class ReportLease:
     job_id: str
     generation: int
+    epoch: int
     plan: str
     draft: str | None = None
     inputs: str | None = None
 
 
 def claim_report(database: Path, clock: Callable[[], float] = time):
-    with transaction(database, write=True) as db:
+    with transaction(database, write=True, worker=True) as db:
+        if db is None:
+            return None
+        epoch = recovery_state(db)["epoch"]
         now = clock()
         while job := db.execute("""SELECT report_jobs.*, report_submissions.draft FROM report_jobs
                                    LEFT JOIN report_submissions ON job_id=report_jobs.id AND draft IS NOT NULL
@@ -510,7 +500,7 @@ def claim_report(database: Path, clock: Callable[[], float] = time):
                 state = "publishing" if publishing else "processing"
                 db.execute("""UPDATE report_jobs SET state=?, generation=?, lease_until=?, updated_at=? WHERE id=?""",
                            (state, generation, now + LEASE_SECONDS, now, job["id"]))
-                return ReportLease(job["id"], generation, job["plan"],
+                return ReportLease(job["id"], generation, epoch, job["plan"],
                                    job["draft"] if publishing else None, job["result"] if publishing else None)
     return None
 
@@ -572,7 +562,9 @@ def complete_report(database: Path, lease: ReportLease, clock: Callable[[], floa
             snapshot = checked_snapshot(json.loads(lease.draft), json.loads(result), json.loads(lease.plan))
     except (KeyError, TypeError, ValueError):
         result = None
-    with transaction(database, write=True) as db:
+    with transaction(database, write=True, worker=True) as db:
+        if db is None or recovery_state(db)["epoch"] != lease.epoch:
+            return False
         now = clock()
         expected_state = "publishing" if publishing else "processing"
         job = db.execute("""SELECT * FROM report_jobs WHERE id=? AND state=?
@@ -620,7 +612,8 @@ def complete_report(database: Path, lease: ReportLease, clock: Callable[[], floa
 
 
 def main():
-    from fixture.mcp_report_exports import cleanup_exports, process_export
+    from fixture.mcp_recovery_operator import purge
+    from fixture.mcp_report_exports import process_export
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, required=True)
@@ -631,7 +624,10 @@ def main():
     next_cleanup = monotonic()
     while True:
         if monotonic() >= next_cleanup:
-            cleanup_exports(args.database, time())
+            try:
+                purge(args.database)
+            except OSError as error:
+                getLogger(__name__).warning("Backup purge will retry (%s)", type(error).__name__)
             next_cleanup = monotonic() + 30
         lease = claim_report(args.database)
         if lease:
