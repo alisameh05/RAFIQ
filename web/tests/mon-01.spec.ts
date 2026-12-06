@@ -833,6 +833,7 @@ test('EME-02 withholds controls after revocation and stops countdowns through Ca
   await page.getByRole('dialog').getByRole('button', { name: 'End session' }).press('Enter');
   await expect(cancellation).toHaveCount(0);
   await page.clock.resume();
+  await expect.poll(() => ends.length, { timeout: 15_000 }).toBe(1);
   await expect(main.getByRole('heading', { name: 'Session ended' })).toBeVisible();
   expect(ends).toHaveLength(1);
   expect(deliveries).toEqual([]);
