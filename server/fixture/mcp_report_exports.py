@@ -11,7 +11,7 @@ from fastapi import HTTPException, Response
 from fixture.clip_playback import byte_bounds
 from fixture.mcp_report_drafts import timestamp
 from fixture.mcp_report_review import owner_snapshot
-from fixture.mcp_reports import MAX_ATTEMPTS, active_driver, revision, transaction
+from fixture.mcp_reports import MAX_ATTEMPTS, active_driver, cleanup_reports, revision, transaction
 
 
 LINK_SECONDS = 300
@@ -136,9 +136,11 @@ def download_export(db, active, report_id, export_id, download_id, ranges, clock
     start, end = bounds
     content = db.execute("SELECT substr(content, ?, ?) FROM report_exports WHERE id=?",
                          (start + 1, end - start + 1, export_id)).fetchone()[0]
-    if clock() >= deadline:
+    released_at = clock()
+    if released_at >= deadline:
         return Response(status_code=404)
     media_type, _ = FORMATS[row["format"]]
+    approved_snapshot(db, active["driver"], released_at, report_id)
     headers["Content-Disposition"] = f'attachment; filename="rafiq-report.{row["format"]}"'
     if ranges:
         headers["Content-Range"] = f"bytes {start}-{end}/{length}"
@@ -162,6 +164,7 @@ def remove_export(db, export_id):
 
 def cleanup_exports(database, now):
     with transaction(database, write=True) as db:
+        cleanup_reports(db, now)
         # Clear private bytes and receipts once their parent snapshot becomes ineligible.
         db.execute("PRAGMA secure_delete=ON")
         db.execute("""UPDATE report_export_requests SET download_id=NULL, expires=NULL
@@ -222,7 +225,9 @@ def process_export(database, clock=time):
         LOGGER.warning("Report %s render failed (%s)", row["format"], type(error).__name__)
     with transaction(database, write=True) as db:
         now = clock()
-        if eligible_export(db, row, now) is not None:
+        if eligible_export(db, row, now) is None:
+            remove_export(db, row["id"])
+        else:
             result = db.execute("""UPDATE report_exports SET state=?, lease_until=NULL, content=?, updated_at=?
                                    WHERE id=? AND state='processing' AND generation=? AND lease_until>?""",
                                 ("ready" if content else "failed", content, now, row["id"], generation, now))

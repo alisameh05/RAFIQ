@@ -9,7 +9,8 @@ const formats = {
   pdf: ['PDF', 'PDF', 'application/pdf'],
   docx: ['Word', 'Word document', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
 };
-let checking = false;
+const access = new AbortController();
+let checking;
 let invalidated = false;
 
 function closeMenu(restoreFocus) {
@@ -174,7 +175,7 @@ function bindExport(option) {
           },
           body: JSON.stringify({ format }),
         }),
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.any([access.signal, AbortSignal.timeout(8000)]),
       });
       if (invalidated) return;
       if (denial.has(response.status)) {
@@ -237,7 +238,9 @@ function bindExport(option) {
     if (downloading || invalidated || !download.hasAttribute('href')) return;
     downloading = true;
     try {
-      const response = await fetch(download.href, { signal: AbortSignal.timeout(20_000) });
+      const response = await fetch(download.href, {
+        signal: AbortSignal.any([access.signal, AbortSignal.timeout(20_000)]),
+      });
       if (denial.has(response.status)) {
         // The report may remain available when its download link has expired.
         await revalidate();
@@ -246,7 +249,9 @@ function bindExport(option) {
       }
       if (!response.ok || response.headers.get('Content-Type') !== mediaType) throw new Error('Download failed');
       const content = await response.blob();
-      if (invalidated) return;
+      // A response can have been authorized before an account switch or a source withdrawal.
+      if (checking) await checking;
+      if (!await revalidate() || invalidated) return;
       const address = URL.createObjectURL(content);
       const save = document.createElement('a');
       save.href = address;
@@ -287,24 +292,43 @@ const exportsByFormat = options.map(bindExport);
 function invalidate(forgetRequest = true) {
   if (invalidated) return;
   invalidated = true;
+  access.abort();
   for (const format of exportsByFormat) format.invalidate(forgetRequest);
-  workspace.hidden = true;
+  workspace.replaceChildren();
   location.reload();
 }
 
-async function revalidate() {
-  if (checking || invalidated) return;
-  checking = true;
+async function checkAccess() {
   try {
-    const response = await fetch(reportPath, { signal: AbortSignal.timeout(8000) });
+    const response = await fetch(reportPath, {
+      signal: AbortSignal.any([access.signal, AbortSignal.timeout(8000)]),
+    });
     if (denial.has(response.status) ||
         (response.ok && response.headers.get('X-RAFIQ-Review') !== panel.dataset.session)) invalidate();
     else if (!response.ok) invalidate(false);
     else for (const format of exportsByFormat) format.resume();
+    return response.ok && !invalidated;
   } catch {
     if (!document.hidden) invalidate(false);
+    return false;
   } finally {
-    checking = false;
+    checking = undefined;
+  }
+}
+
+function revalidate() {
+  if (invalidated) return Promise.resolve(false);
+  checking ??= checkAccess();
+  return checking;
+}
+
+function watchExpiry() {
+  if (invalidated) return;
+  const remaining = Date.parse(panel.dataset.expires) - Date.now();
+  if (remaining <= 0) {
+    void revalidate();
+  } else {
+    setTimeout(watchExpiry, Math.min(remaining, 2_147_483_647));
   }
 }
 
@@ -320,3 +344,4 @@ setInterval(() => {
   if (!document.hidden) void revalidate();
 }, 10_000);
 for (const format of exportsByFormat) format.restore();
+watchExpiry();

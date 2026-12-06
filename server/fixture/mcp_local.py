@@ -25,7 +25,9 @@ from fixture.mcp_reads import READ_TOOLS, ReadProblem, call_read, seed_reads
 from fixture.mcp_report_exports import download_export, read_export, request_export, seed_exports
 from fixture.mcp_report_pages import report_list_page, report_page, unavailable_page
 from fixture.mcp_report_review import owner_job, owner_reports, owner_snapshot
-from fixture.mcp_reports import AUTHOR, REPORT_TOOLS, WRITE_TOOLS, active_driver, call_report, has_authority, seed_reports
+from fixture.mcp_reports import (
+    AUTHOR, REPORT_TOOLS, WRITE_TOOLS, active_driver, call_report, has_authority, revoke_report_jobs, seed_reports,
+)
 from fixture.mcp_reports import transaction as open_transaction
 
 
@@ -547,6 +549,8 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 if request.method == "POST":
                     return RedirectResponse("/account/connections", 303)
                 raise HTTPException(404)
+            if row["scope"] == AUTHOR:
+                revoke_report_jobs(db, driver, grant_id, time())
             if request.method == "DELETE":
                 return Response(status_code=204)
             return connections_page(resource, DRIVERS[driver], DRIVERS, CLIENTS, owned_grants(db, active),
@@ -614,7 +618,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
                 authority = (row["driver"], row["client"], scopes[required])
                 arguments = params.get("arguments", {})
                 if required == AUTHOR:
-                    result = call_report(db, now, authority, name, arguments)
+                    result = call_report(db, time, authority, name, arguments)
                 else:
                     result = call_read(db, now, cursor_key, authority, name, arguments)
             elif not scopes:

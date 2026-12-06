@@ -309,7 +309,7 @@ def test_concurrent_and_dropped_drafts_publish_once_under_the_current_lease(loca
     assert claim_report(database, reclaim_clock) is None
 
 
-@pytest.mark.parametrize("loss", ["grant", "source", "account"])
+@pytest.mark.parametrize("loss", ["grant", "sourceExpiry", "sourceDeletion", "account"])
 def test_publication_rechecks_current_grant_account_and_sources(local, tmp_path, loss):
     owner = Browser(local)
     owner.sign_in("driver-a")
@@ -327,9 +327,12 @@ def test_publication_rechecks_current_grant_account_and_sources(local, tmp_path,
         assert owner.request("/api/v1/connections/mcp/grants/" + grant, method="DELETE",
                              headers={"Origin": local}).code == 204
         assert owner.rpc(access, "tools/call", "submit_report_draft", draft).code == 403
-    elif loss == "source":
+    elif loss == "sourceExpiry":
         with sqlite3.connect(database) as db:
             db.execute("UPDATE driving_sessions SET expires=0 WHERE id=?", (OBSERVED,))
+    elif loss == "sourceDeletion":
+        with sqlite3.connect(database) as db:
+            db.execute("DELETE FROM driving_sessions WHERE id=?", (OBSERVED,))
     else:
         with sqlite3.connect(database) as db:
             db.execute("UPDATE report_accounts SET active=0 WHERE driver='driver-a'")

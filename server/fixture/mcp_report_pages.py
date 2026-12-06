@@ -165,7 +165,7 @@ def report_document(snapshot, *, printable=False):
 <li><a href="#sources">Sources</a></li><li><a href="#limitations">Limitations</a></li>
 {benchmark_link}</ul></details></nav>"""
     return f"""<dl class="report-identity"><dt>Report type</dt><dd>{KINDS[snapshot['kind']]}</dd>
-{scope_text}<dt>Generated</dt><dd>{date_time(snapshot['createdAt'])}</dd>
+{scope_text}<dt>Created</dt><dd>{date_time(snapshot['createdAt'])}</dd>
 <dt>Expires</dt><dd>{date_time(snapshot['expiresAt'])}</dd>
 <dt>Report version</dt><dd>{escape(snapshot['version'])}</dd></dl>
 <div class="report-document">
@@ -194,7 +194,7 @@ def report_page(snapshot, cursor, limit, session_marker):
 <button type="button" data-export-recover hidden></button>
 </section>""" for key, name, label in formats)
     controls = f"""<section class="report-export" aria-label="Report export"
-data-report="{report_id}" data-session="{session_marker}">
+data-report="{report_id}" data-session="{session_marker}" data-expires="{escape(snapshot['expiresAt'])}">
 <div class="report-export-menu">
 <button type="button" data-export-menu aria-haspopup="menu" aria-expanded="false"
 aria-controls="report-export-formats">Export</button>

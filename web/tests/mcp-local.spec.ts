@@ -253,17 +253,25 @@ test('reference client completes consent, driver report review and independent r
     }
 
     await page.goto(origin + '/account/reports?limit=1');
+    const staleReview = await context.newPage();
     const switched = await context.newPage();
     try {
+      await staleReview.goto(reportUrl);
+      await expect(staleReview.getByRole('heading', { name: 'Findings' })).toBeVisible();
       await switched.goto(origin + '/account/connections');
       await switched.getByRole('button', { name: 'Switch to Driver B' }).press('Enter');
       await expect(switched.getByText('Signed in as Driver B')).toBeVisible();
       if (await loadMore.isVisible()) await loadMore.press('Enter');
       await expect(page.getByRole('heading', { name: 'No reports available' })).toBeVisible();
+      await staleReview.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await expect(staleReview.getByRole('heading', { name: 'Report unavailable' })).toBeFocused();
+      await expect(staleReview.getByRole('heading', { name: 'Findings' })).toHaveCount(0);
+      await expect(staleReview.getByRole('button', { name: 'Export', exact: true })).toHaveCount(0);
       await switched.goto(origin + '/account/connections');
       await switched.getByRole('button', { name: 'Switch to Driver A' }).press('Enter');
       await expect(switched.getByText('Signed in as Driver A')).toBeVisible();
     } finally {
+      await staleReview.close();
       await switched.close();
     }
 
