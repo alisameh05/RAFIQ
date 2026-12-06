@@ -261,7 +261,12 @@ def freeze_plan(rows, request, now):
             raise ReadProblem("notReady")
         plan["trend"] = trend_fixture(ids)
         benchmark = Path(__file__).with_name("mcp_synthetic_benchmark.json")
-        plan["benchmark"] = json.loads(benchmark.read_text(encoding="utf-8"))
+        try:
+            plan["benchmark"] = json.loads(benchmark.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise ReadProblem("notReady") from None
+        if not plan["benchmark"]:
+            raise ReadProblem("notReady")
     else:
         plan["trend"] = None
     plan["analysisRevision"] = revision([plan["trend"], *(source["analysis"] for source in sources)])

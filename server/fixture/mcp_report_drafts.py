@@ -130,6 +130,8 @@ def checked_snapshot(draft, inputs, plan):
         raise ValueError("Submitted draft no longer maps to frozen evidence")
     kind = inputs["template"]["kind"]
     trend = plan["trend"]
+    if kind == "personalTrend" and not plan.get("benchmark"):
+        raise ValueError("A benchmark is required to publish a personal trend report")
     sources = {}
     for index, source in enumerate(plan["sources"], start=1):
         session_id = source["id"]
