@@ -59,7 +59,7 @@ python ops/validation/mcp_reference_client.py --scope reports:author --exercise-
 
 The client retries the start request, polls the same opaque job and prints `Report evidence: session-1, 3 figures`. Rerun with the same request ID to reopen that job after reconnecting while the initiating grant and source are eligible. For personal-trend qualification, the test suite uses a custom inclusive UTC date range, the two supplied synthetic session references and the checked synthetic aggregate. The prepared-evidence job state `ready` allows retrieval of that job's template and figures. Draft submission and publication have separate acceptance criteria.
 
-The HTTP suite exercises both report kinds, checks an interrupted lease and rejects publication by a stale generation. It also checks account suspension, source expiry, revoked grants, cross-driver and cross-client requests, and calls made with browser, chat-audience or read-only authority.
+The R fixture test regenerates both synthetic trend figures from the versioned session coverage and checks them against the bundled results. The HTTP suite exercises both report kinds, checks an interrupted lease and rejects publication by a stale generation. It also checks account suspension, source expiry, revoked grants, cross-driver and cross-client requests, and calls made with browser, chat-audience or read-only authority.
 
 ## Verification
 

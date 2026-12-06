@@ -20,7 +20,8 @@ from starlette.concurrency import run_in_threadpool
 
 from fixture.mcp_local_pages import connections_page, consent_page, sign_in_page
 from fixture.mcp_reads import READ_TOOLS, call_read, seed_reads
-from fixture.mcp_reports import AUTHOR, REPORT_TOOLS, call_report, seed_reports, transaction as open_transaction
+from fixture.mcp_reports import AUTHOR, REPORT_TOOLS, call_report, has_authority, seed_reports
+from fixture.mcp_reports import transaction as open_transaction
 
 
 REVISION = "2026-07-28"
@@ -492,8 +493,11 @@ def create_app(origin: str, database: Path) -> FastAPI:
             elif method == "server/discover":
                 result = {"supportedVersions": [REVISION], "capabilities": {"tools": {}}}
             elif method == "tools/list":
+                permitted = set(scopes)
+                if AUTHOR in permitted and not has_authority(db, (row["driver"], row["client"], scopes[AUTHOR])):
+                    permitted.remove(AUTHOR)
                 result = {"tools": [tool.definition(name) for name, tool in TOOLS.items()
-                                    if TOOL_SCOPES[name] in scopes]}
+                                    if TOOL_SCOPES[name] in permitted]}
             elif method == "ping":
                 result = {}
             else:

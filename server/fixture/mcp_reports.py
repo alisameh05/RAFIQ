@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BeforeValidator, Field, TypeAdapter
 
 from fixture.mcp_reads import (
-    METRICS, Metric, Object, ReadProblem, ReadTool, WireUuid, call_tool, validated_metrics,
+    ELIGIBLE_SESSIONS, METRICS, Metric, Object, Ratio, ReadProblem, ReadTool, WireUuid, call_tool, validated_metrics,
 )
 
 
@@ -152,9 +152,7 @@ def revision(value):
 
 
 def eligible_sources(db, driver, now):
-    return db.execute("""SELECT id, started_at, payload FROM driving_sessions
-                         WHERE driver=? AND state='ended' AND expires>? ORDER BY started_at, id""",
-                      (driver, now)).fetchall()
+    return db.execute(ELIGIBLE_SESSIONS + " ORDER BY started_at, id", (driver, now)).fetchall()
 
 
 def has_authority(db, authority):
@@ -280,6 +278,7 @@ def call_report(db, now, authority, name, arguments):
 
 class TrendResult(EvidenceResult):
     scopeSessionIds: list[WireUuid]
+    sourceCoverage: list[Ratio | None]
     analysisVersion: Literal["synthetic-trend-1"]
 
 
@@ -333,9 +332,14 @@ def build_inputs(lease: ReportLease):
         limitations = validated["limitations"]
         if len(evidence) != 1:
             raise ValueError("The synthetic trend requires one aggregate")
-        coverage = [figure["value"] for source in sources
-                    for figure in validated_metrics(source["analysis"], source["id"])
-                    if figure["metricCode"] == "usableCoverage"]
+        source_coverage = []
+        for source in sources:
+            figures = {figure["metricCode"]: figure["value"]
+                       for figure in validated_metrics(source["analysis"], source["id"])}
+            source_coverage.append(figures.get("usableCoverage"))
+        if source_coverage != validated["sourceCoverage"]:
+            raise ValueError("Trend contributors do not match the approved analysis")
+        coverage = [value for value in source_coverage if value is not None]
         if len(coverage) < 2 or evidence[0]["sessionId"] is not None or evidence[0]["figure"] != {
             "metricCode": "usableCoverage", "unit": "ratio", "method": "meanSessionCoverage",
             "value": mean(coverage),

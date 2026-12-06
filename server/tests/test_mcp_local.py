@@ -255,6 +255,16 @@ def test_author_scopes_synthetic_trend_and_worker_validates_frozen_result(local,
     }
     assert inputs["limitations"] == ["This synthetic trend is descriptive and uses two sessions with measurable coverage."]
 
+    all_sessions = {"range": {"kind": "allHistory"}, "timeZone": "UTC", "behaviors": []}
+    all_request = request | {"requestId": str(uuid4()), "scope": all_sessions}
+    all_pending = report_result(browser, access, "start_report", all_request)
+    lease = claim_report(database)
+    assert lease is not None and complete_report(database, lease)
+    all_inputs = report_result(browser, access, "get_report_inputs", {"jobId": all_pending["jobId"]})
+    assert all_inputs["scopeSessionIds"] == [PAUSED, LOST, OBSERVED]
+    assert all_inputs["evidence"][0]["figure"] == inputs["evidence"][0]["figure"]
+    assert "Coverage is unavailable for the fully paused session." in all_inputs["limitations"]
+
     for session_id, figures in (
         (PAUSED, []),
         (LOST, [{"metricCode": "usableCoverage", "value": 0, "unit": "ratio", "method": "usableOverMonitored"}]),
@@ -279,9 +289,12 @@ def test_author_scopes_synthetic_trend_and_worker_validates_frozen_result(local,
     assert report_result(browser, access, "get_report_inputs", invalid_job)["code"] == "notReady"
 
     payload["rResult"]["methodVersion"] = "session-summary-v1"
-    payload["rResult"]["usableCoverage"] = "0.4"
+    payload["rResult"]["usableCoverage"] = "0"
     with sqlite3.connect(database) as db:
         db.execute("UPDATE driving_sessions SET payload=? WHERE id=?", (json.dumps(payload), OBSERVED))
+        lost_payload = json.loads(db.execute("SELECT payload FROM driving_sessions WHERE id=?", (LOST,)).fetchone()[0])
+        lost_payload["rResult"]["usableCoverage"] = "0.75"
+        db.execute("UPDATE driving_sessions SET payload=? WHERE id=?", (json.dumps(lost_payload), LOST))
     mismatched = report_result(browser, access, "start_report", request | {"requestId": str(uuid4())})
     lease = claim_report(database)
     assert lease is not None and not complete_report(database, lease)
@@ -349,6 +362,8 @@ def test_report_authority_is_checked_before_release(local, tmp_path, loss):
         assert report_result(browser, access, "start_report", start_session()) == missing
         for name in ("get_report_status", "get_report_inputs"):
             assert report_result(browser, access, name, ready) == missing
+        if loss == "account":
+            assert json.load(browser.rpc(access, "tools/list"))["result"]["tools"] == []
     assert not complete_report(database, lease)
 
 

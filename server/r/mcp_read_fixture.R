@@ -36,5 +36,22 @@ results <- lapply(names(sources), function(name) {
 })
 paths <- commandArgs(trailingOnly = TRUE)
 output <- if (length(paths)) paths[[1]] else "fixture/mcp_read_metrics.tsv"
-write.table(do.call(rbind, results), output, quote = FALSE,
+session_results <- do.call(rbind, results)
+write.table(session_results, output, quote = FALSE,
             sep = "\t", row.names = FALSE, na = "NA")
+
+# Prepare the descriptive synthetic report result from the approved session coverage.
+# The fully paused session has no coverage. A monitored session with no usable
+# observations contributes its measured zero.
+if (length(paths) >= 2L) {
+  trend_scope <- function(scenarios) {
+    ids <- sprintf("10000000-0000-4000-8000-%012d", sessionNumbers[scenarios])
+    coverage <- session_results$usableCoverage[match(ids, session_results$sessionId)]
+    data.frame(analysisVersion = "synthetic-trend-1", scopeSessionIds = paste(ids, collapse = ","),
+               sourceCoverage = paste(coverage, collapse = ","),
+               metricCode = "usableCoverage", value = mean(coverage, na.rm = TRUE), unit = "ratio",
+               method = "meanSessionCoverage", sampleSize = sum(!is.na(coverage)))
+  }
+  trends <- rbind(trend_scope(c("paused", "lost", "observed")), trend_scope(c("lost", "observed")))
+  write.table(trends, paths[[2]], quote = FALSE, sep = "\t", row.names = FALSE, na = "NA")
+}
