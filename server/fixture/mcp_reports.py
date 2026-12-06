@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import sqlite3
 from statistics import mean
-from time import sleep, time
+from time import monotonic, sleep, time
 from typing import Annotated, Literal, NotRequired
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -268,6 +268,8 @@ def freeze_plan(rows, request, now):
         if request["scope"]["behaviors"] not in ([], ["drowsiness"]):
             raise ReadProblem("notReady")
         plan["trend"] = trend_fixture(ids)
+        benchmark = Path(__file__).with_name("mcp_synthetic_benchmark.json")
+        plan["benchmark"] = json.loads(benchmark.read_text(encoding="utf-8"))
     else:
         plan["trend"] = None
     plan["analysisRevision"] = revision([plan["trend"], *(source["analysis"] for source in sources)])
@@ -533,19 +535,26 @@ def complete_report(database: Path, lease: ReportLease, clock: Callable[[], floa
 
 
 def main():
+    from fixture.mcp_report_exports import cleanup_exports, process_export
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, required=True)
     parser.add_argument("--once", action="store_true", help="Process at most one available job and exit")
     args = parser.parse_args()
     if not args.database.is_file():
         parser.error("Start the loopback MCP service with this database first")
+    next_cleanup = monotonic()
     while True:
+        if monotonic() >= next_cleanup:
+            cleanup_exports(args.database, time())
+            next_cleanup = monotonic() + 30
         lease = claim_report(args.database)
         if lease:
             complete_report(args.database, lease)
+        exported = process_export(args.database) if not (args.once and lease) else False
         if args.once:
             return
-        if not lease:
+        if not lease and not exported:
             sleep(0.25)
 
 

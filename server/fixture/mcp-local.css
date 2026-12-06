@@ -86,3 +86,25 @@ a { color: inherit; }
 @media (max-width: 46rem) {
   .report-document, .report-row { grid-template-columns: minmax(0, 1fr); }
 }
+.report-export { margin-block: 1rem; }
+.report-export p { margin-block: 0.5rem; }
+.report-export-menu { position: relative; width: fit-content; }
+.report-export-menu [role="menu"] {
+  position: absolute;
+  inset-block-start: calc(100% + 0.25rem);
+  inset-inline-start: 0;
+  z-index: 2;
+  padding: 0.3rem;
+  background: #1b201d;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+  white-space: nowrap;
+}
+.report-export [hidden] { display: none; }
+.benchmark-chart { display: block; width: min(100%, 24rem); margin-block: 0.75rem; }
+.benchmark-figure { margin-inline: 0; }
+.benchmark-table { max-width: 100%; overflow-x: auto; }
+.report-document > div { min-width: 0; }
+.benchmark-table table { border-collapse: collapse; font-size: 0.875rem; }
+.benchmark-table caption { text-align: start; font-weight: bold; margin-block: 0.5rem; }
+.benchmark-table th, .benchmark-table td { padding: 0.4rem; text-align: start; border: 1px solid #cbd5cd; }

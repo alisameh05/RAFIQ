@@ -14,7 +14,10 @@ OWNER_JOBS = """SELECT report_jobs.*, report_snapshots.id AS report_id,
 
 
 def intact(row):
-    return sha256(row["snapshot"].encode()).hexdigest() == row["fingerprint"]
+    if sha256(row["snapshot"].encode()).hexdigest() != row["fingerprint"]:
+        return False
+    snapshot = json.loads(row["snapshot"])
+    return snapshot.get("benchmark") == json.loads(row["plan"]).get("benchmark")
 
 
 def owner_summary(db, row, sources, now):

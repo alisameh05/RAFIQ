@@ -1,0 +1,173 @@
+{
+  "datasetVersion": "synthetic-controlled-v1",
+  "annotationVersion": "synthetic-annotations-v1",
+  "scoringVersion": "synthetic-scoring-v1",
+  "versions": {
+    "catalog": "synthetic-catalog-v1",
+    "model": "synthetic-model-v1",
+    "policy": "synthetic-policy-v1"
+  },
+  "method": "synthetic-frame-classification-v1",
+  "classes": [
+    {
+      "behavior": "drowsiness",
+      "tp": 9,
+      "fp": 1,
+      "tn": 8,
+      "fn": 2,
+      "unusableFrameCount": 4,
+      "precision": {
+        "status": "available",
+        "value": 0.9,
+        "unit": "ratio",
+        "denominator": 10,
+        "sampleSize": 20,
+        "reason": null
+      },
+      "recall": {
+        "status": "available",
+        "value": 0.8181818181818182,
+        "unit": "ratio",
+        "denominator": 11,
+        "sampleSize": 20,
+        "reason": null
+      },
+      "f1": {
+        "status": "available",
+        "value": 0.8571428571428571,
+        "unit": "ratio",
+        "denominator": 21,
+        "sampleSize": 20,
+        "reason": null
+      },
+      "accuracy": {
+        "status": "available",
+        "value": 0.85,
+        "unit": "ratio",
+        "denominator": 20,
+        "sampleSize": 20,
+        "reason": null
+      },
+      "coverage": {
+        "status": "available",
+        "value": 0.8333333333333334,
+        "unit": "ratio",
+        "denominator": 24,
+        "sampleSize": 24,
+        "reason": null
+      }
+    },
+    {
+      "behavior": "distraction",
+      "tp": 6,
+      "fp": 2,
+      "tn": 10,
+      "fn": 2,
+      "unusableFrameCount": 4,
+      "precision": {
+        "status": "available",
+        "value": 0.75,
+        "unit": "ratio",
+        "denominator": 8,
+        "sampleSize": 20,
+        "reason": null
+      },
+      "recall": {
+        "status": "available",
+        "value": 0.75,
+        "unit": "ratio",
+        "denominator": 8,
+        "sampleSize": 20,
+        "reason": null
+      },
+      "f1": {
+        "status": "available",
+        "value": 0.75,
+        "unit": "ratio",
+        "denominator": 16,
+        "sampleSize": 20,
+        "reason": null
+      },
+      "accuracy": {
+        "status": "available",
+        "value": 0.8,
+        "unit": "ratio",
+        "denominator": 20,
+        "sampleSize": 20,
+        "reason": null
+      },
+      "coverage": {
+        "status": "available",
+        "value": 0.8333333333333334,
+        "unit": "ratio",
+        "denominator": 24,
+        "sampleSize": 24,
+        "reason": null
+      }
+    }
+  ],
+  "overallCoverage": {
+    "status": "available",
+    "value": 0.8333333333333334,
+    "unit": "ratio",
+    "denominator": 24,
+    "sampleSize": 24,
+    "reason": null
+  },
+  "monitoredHours": 2,
+  "falseWarningsPerHour": {
+    "status": "available",
+    "value": 0.5,
+    "unit": "perHour",
+    "denominator": 2,
+    "sampleSize": 1,
+    "reason": null
+  },
+  "warningDelayP95Ms": {
+    "status": "available",
+    "value": 950,
+    "unit": "ms",
+    "denominator": null,
+    "sampleSize": 8,
+    "reason": null
+  },
+  "warningDelay": [
+    {
+      "statistic": "p50",
+      "metric": {
+        "status": "available",
+        "value": 550,
+        "unit": "ms",
+        "denominator": null,
+        "sampleSize": 8,
+        "reason": null
+      }
+    },
+    {
+      "statistic": "p95",
+      "metric": {
+        "status": "available",
+        "value": 950,
+        "unit": "ms",
+        "denominator": null,
+        "sampleSize": 8,
+        "reason": null
+      }
+    },
+    {
+      "statistic": "maximum",
+      "metric": {
+        "status": "available",
+        "value": 1000,
+        "unit": "ms",
+        "denominator": null,
+        "sampleSize": 8,
+        "reason": null
+      }
+    }
+  ],
+  "limitations": [
+    "Synthetic controlled benchmark for the local fixture only.",
+    "These illustrative aggregates describe the synthetic dataset and do not establish on-road performance."
+  ]
+}
