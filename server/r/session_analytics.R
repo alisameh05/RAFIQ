@@ -8,19 +8,6 @@ stopifnot(identical(request$schemaVersion, 1L),
           identical(request$methodVersion, "session-summary-v1"))
 session <- request$inputs$session
 result <- summarize_session(session, session$elapsedMs, request$inputs$filter$behaviors)
-monitored <- result$kpis$monitoredMs
-ratio_metric <- function(value, denominator, unit) {
-  available <- denominator > 0 && !is.null(value)
-  list(status = if (available) "available" else "unavailable",
-       value = if (available) value / denominator, unit = unit,
-       denominator = if (available) denominator,
-       sampleSize = if (available) 1L, reason = if (!available) "insufficientData")
-}
-result$kpis$incidentsPerHour <- ratio_metric(result$kpis$incidents$value, monitored / 3600000, "incidents/hour")
-result$kpis$behaviorTimeShare <- ratio_metric(result$kpis$behaviorDurationMs$value, monitored, "ratio")
-result$kpis$usableMs <- sum(vapply(session$intervals, function(interval) {
-  if (interval$state == "usable") interval$endMs - interval$startMs else 0
-}, numeric(1)))
 warning_ids <- vapply(session$warnings, function(warning) warning$warningId, character(1))
 result$kpis$warnings <- list(status = "available", value = length(unique(warning_ids)),
                             unit = "count", denominator = NULL, sampleSize = 1L, reason = NULL)

@@ -133,6 +133,8 @@ def job_response(job):
     reason = "The calculation is queued." if job.state == "queued" else "The calculation is processing."
     if job.state == "ready":
         result = parse_validated_analytics(job.result).model_dump(mode="json")
+        if result["provenance"]["analysisVersion"] == RESULT_VERSION:
+            add_full_session_units(result["metrics"])
         reason = None
     if job.state == "failed":
         reason = "The fixture calculation is unavailable."
@@ -143,6 +145,32 @@ def job_response(job):
                 "updatedAt": job.updated_at.isoformat()},
         "statusPath": f"/api/v1/sessions/{job.session_id}/analytics",
     }
+
+
+def add_full_session_units(metrics: list[dict]) -> None:
+    """Project alternate units from validated v1 R values, including stored v1 jobs."""
+    by_code = {metric["code"]: metric for metric in metrics}
+    monitored = by_code.get("monitoredMs", {}).get("value")
+    if monitored is None:
+        return
+
+    def add(code, value, unit, denominator=None):
+        if code not in by_code:
+            metrics.append({"code": code, "value": value, "unit": unit, "denominator": denominator})
+
+    if monitored == 0:
+        add("usableMs", 0, "ms")
+        return
+    coverage = by_code.get("coverage")
+    if coverage and coverage["denominator"] == monitored:
+        usable = round(coverage["value"] * monitored)
+        if 0 <= usable <= monitored and abs(usable / monitored - coverage["value"]) <= 1e-12:
+            add("usableMs", usable, "ms")
+    if incidents := by_code.get("incidents"):
+        hours = monitored / 3_600_000
+        add("incidentsPerHour", incidents["value"] / hours, "incidents/hour", hours)
+    if behavior := by_code.get("behaviorDurationMs"):
+        add("behaviorTimeShare", behavior["value"] / monitored, "ratio", monitored)
 
 
 def read_analysis(connection: Connection, owner: UUID, session_id: UUID):

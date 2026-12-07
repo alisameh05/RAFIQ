@@ -1653,14 +1653,35 @@ test('ANA-02 keeps the validated Dashboard session and focus until the driver op
   const pending = { ...newer, analyticsState: 'pending', state: 'syncing', endedAt: null };
   let phase: 'syncing' | 'processing' | 'ready' = 'syncing';
   let expired = false;
+  let newerExpired = false;
+  let dashboardUnavailable = false;
+  let dashboardReadsWhileUnavailable = 0;
   let holdNext = false;
   let intercepted = false;
   const release = Promise.withResolvers<void>();
+  await page.addInitScript(() => {
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { get: () => hidden });
+    window.addEventListener('rafiq-dashboard-fixture-visibility', (event) => {
+      hidden = (event as CustomEvent<boolean>).detail;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+  });
+  const setHidden = (hidden: boolean) => page.evaluate((detail) =>
+    window.dispatchEvent(new CustomEvent('rafiq-dashboard-fixture-visibility', { detail })), hidden);
 
   await page.route(api + '/dashboard', async (route) => {
     if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
     if (route.request().headers().authorization === 'Bearer ' + other.token) {
       return route.fulfill({ json: { state: 'empty', latestReady: null, newestPending: null } });
+    }
+    if (dashboardUnavailable) {
+      dashboardReadsWhileUnavailable++;
+      return route.fulfill({ status: 503, headers: { 'retry-after': '60', 'access-control-expose-headers': 'retry-after' },
+        json: { code: 'request_failed' } });
+    }
+    if (newerExpired) {
+      return route.fulfill({ json: { state: 'ready', latestReady: older, newestPending: null } });
     }
     if (holdNext) {
       holdNext = false;
@@ -1686,7 +1707,8 @@ test('ANA-02 keeps the validated Dashboard session and focus until the driver op
       ])) }));
   await page.route(sessionsApi + '/' + newer.sessionId + '/analytics', (route) =>
     route.request().method() === 'OPTIONS' ? respondToPreflight(route)
-      : route.fulfill({ json: readyAnalytics(newer, metrics([['monitoredMs', 0, 'ms'], ['usableMs', 0, 'ms']])) }));
+      : newerExpired ? route.fulfill({ status: 503, json: { code: 'request_failed' } })
+        : route.fulfill({ json: readyAnalytics(newer, metrics([['monitoredMs', 0, 'ms'], ['usableMs', 0, 'ms']])) }));
 
   await page.goto(origin + '/account/dashboard');
   const cards = page.getByRole('region', { name: 'Full-session metrics' });
@@ -1703,8 +1725,10 @@ test('ANA-02 keeps the validated Dashboard session and focus until the driver op
   phase = 'processing';
   await page.clock.fastForward(5_001);
   await expect(page.getByText('Processing analytics')).toBeVisible();
+  await setHidden(true);
+  await expect(cards).toBeHidden();
   phase = 'ready';
-  await page.clock.fastForward(5_001);
+  await setHidden(false);
   const open = page.getByRole('button', { name: 'Open newer session' });
   await expect(open).toBeVisible();
   await expect(status).toBeFocused();
@@ -1714,7 +1738,6 @@ test('ANA-02 keeps the validated Dashboard session and focus until the driver op
   try {
     await page.clock.fastForward(5_001);
     await expect.poll(() => intercepted).toBe(true);
-    expired = true;
     await open.focus();
     await page.keyboard.press('Enter');
     await expect(detail).toHaveAttribute('href', '/account/detail?session=' + newer.sessionId);
@@ -1723,6 +1746,18 @@ test('ANA-02 keeps the validated Dashboard session and focus until the driver op
     await expect(cards.getByText('No monitored exposure', { exact: true }).first()).toBeVisible();
     await expect(cards.getByText('Missing data', { exact: true })).toBeVisible();
     await expect(page.getByText('Syncing session records')).toHaveCount(0);
+    newerExpired = true;
+    await page.clock.fastForward(5_001);
+    await expect(detail).toHaveAttribute('href', '/account/detail?session=' + older.sessionId);
+    await expect(cards.getByText('40000 ms', { exact: true })).toBeVisible();
+
+    dashboardUnavailable = true;
+    expired = true;
+    await page.clock.fastForward(5_001);
+    await expect(page.getByRole('button', { name: 'Retry Dashboard' })).toBeDisabled();
+    await expect(cards).toHaveCount(0);
+    await page.clock.fastForward(10_000);
+    expect(dashboardReadsWhileUnavailable).toBe(1);
     await page.evaluate((driver) => window.dispatchEvent(new CustomEvent('rafiq-fixture-switch', { detail: driver })), other);
     await expect(page.getByText('No sessions yet.')).toBeVisible();
     await expect(cards).toHaveCount(0);
@@ -1865,7 +1900,11 @@ test('D08 shows resolved incident evidence and returns a warning to the visible 
   ]);
   await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) =>
     route.request().method() === 'OPTIONS' ? respondToPreflight(route)
-      : route.fulfill({ json: readyAnalytics(record, []) }));
+      : route.fulfill({ json: readyAnalytics(record,
+        [{ code: 'monitoredMs', value: 12000, unit: 'ms', denominator: null }]) }));
+  await page.route(sessionsApi + '/' + record.sessionId + '/incidents/' + incidentId + '/clip', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+      : route.fulfill({ status: 503, json: { code: 'clip_unavailable' } }));
 
   await page.goto(origin + '/account/detail?session=' + record.sessionId);
   const main = page.getByRole('main');
@@ -1876,6 +1915,8 @@ test('D08 shows resolved incident evidence and returns a warning to the visible 
   await expect(panel).toContainText('Start: 0:00:03.000 · End: 0:00:08.000 · Duration: 5.000 s');
   await expect(panel).toContainText('Drowsiness: 0:00:03.000—0:00:06.000, duration 3.000 s, confidence 0.9');
   await expect(panel.getByText('Acknowledged at 0:00:06.500')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Retry clip status' })).toBeVisible();
+  await expect(main.getByRole('region', { name: 'Full-session metrics' }).getByText('12000 ms', { exact: true })).toBeVisible();
 
   await main.getByRole('button', { name: 'Zoom in' }).click();
   await main.getByRole('button', { name: 'Later' }).click();
@@ -2924,6 +2965,8 @@ test('ANA-01 starts, polls and reopens a private R result for two drivers', asyn
   await page.getByRole('link', { name: 'Open session detail' }).click();
   await expect(page).toHaveURL(detail(analytics.a));
   await expect(page.getByText(/Ready .*Catalog fixture-catalog-1/)).toBeVisible();
+  await expect(dashboardMetrics.getByText('36 incidents/hour', { exact: true })).toBeVisible();
+  await expect(dashboardMetrics.getByText('90000 usable ms / 100000 monitored ms', { exact: true })).toBeVisible();
 
   fixtureDriver = 'analytics-b';
   await signInFixture(page, 'analytics-driver-b');

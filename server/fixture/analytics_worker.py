@@ -152,10 +152,7 @@ def run_r(payload: bytes, timeout: float) -> object:
 
 def metric(value, unit, denominator, *, expected=None, maximum=None):
     require(type(value) is dict and set(value) == {"status", "value", "unit", "denominator", "sampleSize", "reason"})
-    actual_denominator = value["denominator"]
-    require(value["unit"] == unit and (actual_denominator == denominator
-            or (unit == "incidents/hour" and denominator is not None and type(actual_denominator) in (int, float)
-                and math.isclose(actual_denominator, denominator, rel_tol=1e-12))))
+    require(value["unit"] == unit and value["denominator"] == denominator)
     number = value["value"]
     if expected is None and maximum is None:
         require(value["status"] == "unavailable" and number is None
@@ -183,29 +180,19 @@ def validate_response(response, request, prepared):
     require(all(result[key] == session[key] for key in ("sessionId", "versions", "elapsedMs"))
             and result["behaviors"] == BEHAVIORS and bounded_int(result["elapsedMs"], session["elapsedMs"]))
     kpis = result["kpis"]
-    require(set(kpis) == {"monitoredMs", "usableMs", "incidents", "incidentsPerHour",
-                         "behaviorDurationMs", "behaviorTimeShare", "coverage", "warnings"}
+    require(set(kpis) == {"monitoredMs", "incidents", "behaviorDurationMs", "coverage", "warnings"}
             and bounded_int(kpis["monitoredMs"], monitored) and kpis["monitoredMs"] == monitored)
-    require(bounded_int(kpis["usableMs"], usable) and kpis["usableMs"] == usable)
     coverage = kpis["coverage"]
     require(set(coverage) == {"overall", "belowTarget", "byBehavior"})
     require(coverage["belowTarget"] is (usable / monitored < 0.9 if monitored else None))
     require([entry["behavior"] for entry in coverage["byBehavior"]] == BEHAVIORS)
     observed = any(exposed.values())
-    incidents = metric(kpis["incidents"], "count", None, expected=len(session["incidents"]) if observed else None)
-    behavior_ms = metric(kpis["behaviorDurationMs"], "ms", None, maximum=usable if observed else None)
-    hours = monitored / 3600000 if monitored and incidents is not None else None
-    exposure = monitored if monitored and behavior_ms is not None else None
     available = [
         ("monitoredMs", kpis["monitoredMs"], "ms", None),
-        ("usableMs", kpis["usableMs"], "ms", None),
-        ("incidents", incidents, "count", None),
-        ("incidentsPerHour", metric(kpis["incidentsPerHour"], "incidents/hour", hours,
-                                    expected=incidents / hours if hours else None), "incidents/hour", hours),
-        ("behaviorDurationMs", behavior_ms, "ms", None),
-        ("behaviorTimeShare", metric(kpis["behaviorTimeShare"], "ratio", exposure,
-                                     expected=behavior_ms / exposure if exposure else None,
-                                     maximum=1 if exposure else None), "ratio", exposure),
+        ("incidents", metric(kpis["incidents"], "count", None,
+                             expected=len(session["incidents"]) if observed else None), "count", None),
+        ("behaviorDurationMs", metric(kpis["behaviorDurationMs"], "ms", None,
+                                      maximum=usable if observed else None), "ms", None),
         ("warnings", metric(kpis["warnings"], "count", None, expected=len(session["warnings"])), "count", None),
         ("coverage", metric(coverage["overall"], "ratio", monitored or None,
                             expected=usable / monitored if monitored else None, maximum=1 if monitored else None),

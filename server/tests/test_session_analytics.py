@@ -21,7 +21,7 @@ from test_sessions import SESSIONS, VERSIONS, admitted_driver, start_body
 from test_sync import DEVICE_KEYS, registration, sync_item, token
 
 
-def finalized_fixture(client, headers, owner, *, versions=VERSIONS):
+def finalized_fixture(client, headers, owner, *, versions=VERSIONS, on_ending=None):
     session_id, device = str(uuid4()), str(uuid4())
     path = f"{SESSIONS}/{session_id}"
     finished = datetime.now(timezone.utc)
@@ -65,9 +65,14 @@ def finalized_fixture(client, headers, owner, *, versions=VERSIONS):
                  confidence=0.8, measurementRefs=[])
     incident = add("incident", startMs=20000, endMs=60000, detectionIds=[first, second])
     add("warning", incidentId=incident, detectionIds=[first, second], level=1, atMs=41000)
-    synced = client.put(path + "/sync", headers=headers, json={"keyId": key["keyId"], "items": records})
+    batch = {"keyId": key["keyId"], "items": records}
+    if on_ending:
+        batch["ending"] = True
+    synced = client.put(path + "/sync", headers=headers, json=batch)
     assert synced.status_code == 200, synced.json()
     assert all(row["status"] == "committed" for row in synced.json()["receipts"])
+    if on_ending:
+        on_ending(session_id)
     ended = client.put(path + "/finalization", headers=headers, json={
         "kind": "normal", "endedAt": finished.isoformat(), "elapsedMs": 120000,
         "requiredItemIds": [row["itemId"] for row in records],
@@ -129,8 +134,8 @@ def claim_for(worker, job_id):
         assert process_analysis_claim(worker, claim) == "ready"
 
 
-def queue_analysis(client, headers, owner):
-    path = finalized_fixture(client, headers, owner)
+def queue_analysis(client, headers, owner, **options):
+    path = finalized_fixture(client, headers, owner, **options)
     response = client.post(path, headers={**headers, "Idempotency-Key": str(uuid4())},
                            json={"schemaVersion": 1})
     assert response.status_code == 202, response.json()
@@ -410,7 +415,13 @@ def test_dashboard_uses_latest_validated_result_while_newer_work_is_pending(acco
     older, older_job = queue_analysis(client, driver, owner)
     assert client.get(dashboard, headers=driver).json()["state"] == "pending"
     assert process_analysis_claim(worker, claim_for(worker, older_job)) == "ready"
-    newer, newer_job = queue_analysis(client, driver, owner)
+    def during_end_upload(session_id):
+        syncing = client.get(dashboard, headers=driver).json()
+        assert syncing["latestReady"]["sessionId"] == older.split("/")[-2]
+        assert syncing["newestPending"]["sessionId"] == session_id
+        assert syncing["newestPending"]["state"] == "syncing"
+
+    newer, newer_job = queue_analysis(client, driver, owner, on_ending=during_end_upload)
     old_id, new_id = older.split("/")[-2], newer.split("/")[-2]
 
     pending = client.get(dashboard, headers=driver).json()

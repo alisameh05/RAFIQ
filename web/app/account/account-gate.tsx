@@ -151,6 +151,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const submit = useRef<HTMLButtonElement>(null);
   const startSessionLink = useRef<HTMLAnchorElement>(null);
   const restoreStartFocus = useRef(false);
+  const dashboardFocus = useRef<HTMLElement | null>(null);
   const requestScope = useRef<AbortController>(null);
   const inFlight = useRef(false);
   const scopedEntry = useRef<EntryContext>('account');
@@ -303,8 +304,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       const historyList = path === '/sessions' || path.startsWith('/sessions?');
       const unavailablePage = historyList && error instanceof GateProblem
         && error.status === 404 && error.code === 'resource_unavailable';
-      const unavailableDashboardSession = view === 'dashboard' && path.startsWith('/sessions/')
-        && path.endsWith('/analytics') && error instanceof GateProblem && error.status === 404;
+      const unavailableDashboardSession = view === 'dashboard' && /^\/sessions\/[^/?]+(?:\/analytics)?$/.test(path)
+        && error instanceof GateProblem && error.status === 404;
       const missingLocalKey = path === '/device-keys/unwrap' && error instanceof GateProblem
         && error.status === 404 && error.code === 'resource_unavailable';
       const optionalClipUnavailable = (path.startsWith('/clips/') || path.endsWith('/clip')) && error instanceof GateProblem
@@ -642,6 +643,12 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     }
   });
 
+  function restoreDashboardFocus() {
+    const previous = dashboardFocus.current;
+    dashboardFocus.current = null;
+    if (previous?.isConnected && document.activeElement === document.body) previous.focus({ preventScroll: true });
+  }
+
   const resumePage = useEffectEvent(async () => {
     if (document.hidden || !suspendedPage.current) return;
     suspendedPage.current = false;
@@ -649,14 +656,14 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       if (panel.current) panel.current.hidden = false;
       return;
     }
-    if (isSettingsEntry(view) || view === 'summary' || view === 'detail') {
+    if (isSettingsEntry(view) || view === 'summary' || view === 'detail' || view === 'dashboard') {
       const controller = new AbortController();
       requestScope.current = controller;
       const { signal } = controller;
       try {
         const accountId = currentAccount.current;
         await recheckSettings(view, accountId, signal);
-        if ((view === 'summary' || view === 'detail') && accountId) {
+        if ((view === 'summary' || view === 'detail' || view === 'dashboard') && accountId) {
           await openDestination(view, accountId, signal);
         }
         if (signal.aborted) return;
@@ -676,6 +683,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     const unsubscribe = listenForPrivateAccess((change) => onPrivateAccessChange(change));
     const conceal = () => {
       suspendedPage.current = true;
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && panel.current?.contains(focused)) dashboardFocus.current = focused;
       if (window.location.pathname === privatePath('readiness')) {
         window.dispatchEvent(new Event('rafiq:camera-cleanup'));
       }
@@ -1004,8 +1013,10 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       {view === 'dashboard' && <>
         <p><Link ref={startSessionLink} className="entry-action" href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
         {currentAccount.current && <DashboardReview key={currentAccount.current} accountId={currentAccount.current}
-          active={sessionReadsActive} request={requestSessionView} />}
-        <RecentSessions request={requestSessionView} />
+          active={sessionReadsActive} generation={privateReadGeneration} request={requestSessionView}
+          onRevalidated={restoreDashboardFocus} />}
+        {sessionReadsActive && currentAccount.current && <RecentSessions key={privateReadGeneration}
+          accountId={currentAccount.current} request={requestSessionView} />}
       </>}
       {view === 'readiness' && <>
         <p>Your account and controlled-use acceptance are current. Set up the camera while stationary.</p>

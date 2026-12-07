@@ -67,7 +67,7 @@ export class PrivateEvidenceReadError extends Error {
 export type StoreCallbacks = {
   registerKey: (registration: KeyRegistration) => Promise<KeyRegistration>;
   unwrapKey: (registration: KeyRegistration) => Promise<{ dataKey: string }>;
-  syncItems: (batch: { keyId: string; items: Array<{
+  syncItems: (batch: { keyId: string; ending?: boolean; items: Array<{
     itemId: string;
     kind: LocalItem['kind'];
     schemaVersion: string;
@@ -414,7 +414,7 @@ function createStore(callbacks: StoreCallbacks, adapter: StoreAdapter) {
     return items.filter((item) => item.status === 'pending' || item.status === 'retryable');
   }
 
-  async function flush(ownerId: string, sessionId: string, deviceId: string) {
+  async function flush(ownerId: string, sessionId: string, deviceId: string, ending = false) {
     let queued = await pendingItems(ownerId, sessionId);
     if (queued.length === 0) return { sent: 0, committed: 0, remaining: 0 };
     const registration = await adapter.loadKey(ownerId, deviceId);
@@ -430,6 +430,7 @@ function createStore(callbacks: StoreCallbacks, adapter: StoreAdapter) {
       try {
         response = await callbacks.syncItems({
           keyId: handle.keyId,
+          ...(ending && { ending }),
           items: chunk.map((item) => ({
             itemId: item.itemId, kind: item.kind, schemaVersion: item.schemaVersion,
             versions: item.versions, payload: item.payload, endMs: item.endMs,
