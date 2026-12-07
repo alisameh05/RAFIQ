@@ -1908,15 +1908,17 @@ test('D08 shows resolved incident evidence and returns a warning to the visible 
 
   await page.goto(origin + '/account/detail?session=' + record.sessionId);
   const main = page.getByRole('main');
-  await main.locator('.timeline-event-lane .timeline-marker-warning').click();
   const panel = main.locator('.incident-evidence');
+  await main.locator('.timeline-event-lane .timeline-marker-incident').click();
+  await expect(panel.getByRole('button', { name: 'Retry clip status' })).toBeVisible();
+  await expect(main.getByRole('region', { name: 'Full-session metrics' }).getByText('12000 ms', { exact: true })).toBeVisible();
+  await panel.getByRole('button', { name: 'Close details' }).click();
+  await main.locator('.timeline-event-lane .timeline-marker-warning').click();
   await expect(panel.getByRole('heading', { name: 'Warning details' })).toBeVisible();
   await expect(panel.getByRole('heading', { name: 'Related incident' })).toBeVisible();
   await expect(panel).toContainText('Start: 0:00:03.000 · End: 0:00:08.000 · Duration: 5.000 s');
   await expect(panel).toContainText('Drowsiness: 0:00:03.000—0:00:06.000, duration 3.000 s, confidence 0.9');
   await expect(panel.getByText('Acknowledged at 0:00:06.500')).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Retry clip status' })).toBeVisible();
-  await expect(main.getByRole('region', { name: 'Full-session metrics' }).getByText('12000 ms', { exact: true })).toBeVisible();
 
   await main.getByRole('button', { name: 'Zoom in' }).click();
   await main.getByRole('button', { name: 'Later' }).click();
