@@ -147,7 +147,7 @@ For isolated HTTPS validation, follow the [zero-cost Phase 0 hosting runbook](PH
 
 **Days 2–13 · Analytics and R with browser vision and driver records.** Give drivers reproducible figures from eligible evidence. Starts early with versioned synthetic fixtures. Modules M03/M06/M10. Requirements FR-14–FR-18, SM-02–SM-05 and J4/J5. Pen D01, D07–D09 and D12–D16. [Statistical behavior](PRD.md#55-personal-analytics-simulation-and-controlled-experiments) · [TRD calculations](TRD.md#51-personal-dashboard-fr-14)
 
-Phase 5 local implementation starts with [the validated R calculation](https://github.com/alisameh05/RAFIQ/issues/123) after Analytics, Platform and Records approve the shared contract. Session and incident review uses EME-03 outcomes when available, including the distinction between provider acceptance and delivery. Live email and WhatsApp qualification proceed in parallel under EME-04, EME-05 and REL-04.
+Phase 5 local implementation starts with [the validated R calculation](https://github.com/alisameh05/RAFIQ/issues/123) under the shared contract approved by Analytics, Platform and Records. Session and incident review uses EME-03 outcomes when available, including the distinction between provider acceptance and delivery. Live email and WhatsApp qualification proceed in parallel under EME-04, EME-05 and REL-04.
 
 | Slice | Blocked by | End-to-end behavior and evidence |
 | --- | --- | --- |

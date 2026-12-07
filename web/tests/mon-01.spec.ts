@@ -2782,3 +2782,53 @@ async function makeLifecycleStorage(page: Page, ownerId: string): Promise<Eviden
     dataKey: Buffer.from(sample).toString('base64url'), wrappedKey: Buffer.from(sample).toString('base64url'),
   };
 }
+
+test('ANA-01 starts, polls and reopens a private R result for two drivers', async ({ page, request }) => {
+  test.skip(!durableReviewApi, 'Requires the authenticated PostgreSQL browser fixture and worker.');
+  test.setTimeout(120_000);
+  const { analytics } = await (await request.get(durableReviewApi + '/fixture')).json();
+  let fixtureDriver = 'analytics-a';
+  const acceptedJobs: string[] = [];
+  const calcHeaders = { ...corsHeaders, 'access-control-allow-headers': 'authorization, content-type, idempotency-key',
+    'access-control-expose-headers': 'retry-after' };
+  await page.route(api + '/**', async (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: calcHeaders });
+    const { pathname, search } = new URL(route.request().url());
+    const response = await route.fetch({ url: durableReviewApi + pathname + search, headers: {
+      'x-rafiq-fixture-driver': fixtureDriver, 'content-type': 'application/json',
+      ...(route.request().headers()['idempotency-key'] && {
+        'idempotency-key': route.request().headers()['idempotency-key'],
+      }),
+    } });
+    if (pathname.endsWith('/analytics') && route.request().method() === 'POST') {
+      expect([200, 202]).toContain(response.status());
+      acceptedJobs.push((await response.json()).job.jobId);
+      // The server commits the first start even though the browser loses its response.
+      if (acceptedJobs.length === 1) return route.abort('failed');
+    }
+    return route.fulfill({ response, headers: { ...response.headers(), ...calcHeaders } });
+  });
+
+  await signInFixture(page, 'analytics-driver-a');
+  const detail = (id: string) => origin + '/account/detail?session=' + id;
+  await page.goto(detail(analytics.a));
+  const start = page.getByRole('button', { name: 'Calculate fixture analytics' });
+  await start.click();
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect.poll(() => acceptedJobs.length).toBe(2);
+  expect(acceptedJobs[1]).toBe(acceptedJobs[0]);
+  await expect(page.getByText(/Ready .*Catalog fixture-catalog-1/)).toBeVisible({ timeout: 40_000 });
+  await page.reload();
+  await expect(page.getByText(/Ready .*Catalog fixture-catalog-1/)).toBeVisible({ timeout: 40_000 });
+
+  fixtureDriver = 'analytics-b';
+  await signInFixture(page, 'analytics-driver-b');
+  const privateA = await request.get(durableReviewApi + sessionsPath + '/' + analytics.a + '/analytics',
+    { headers: { 'x-rafiq-fixture-driver': fixtureDriver } });
+  expect(privateA.status()).toBe(404);
+  await page.goto(detail(analytics.b));
+  await start.click();
+  await expect(page.getByText(/Ready .*Catalog fixture-catalog-1/)).toBeVisible({ timeout: 40_000 });
+  expect(acceptedJobs[2]).not.toBe(acceptedJobs[0]);
+});

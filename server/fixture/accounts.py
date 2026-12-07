@@ -24,6 +24,7 @@ from fixture.account_lifecycle import (
     SUBJECT, ClerkCallback, LifecycleUnavailable, identity_lifecycle, lock_identity, valid_revision,
 )
 from fixture.analytics import analytics_status
+from fixture.analytics_jobs import AnalyticsStart, MAX_START_BYTES, job_response, read_analysis, start_analysis
 from fixture import emergency_dispatch, emergency_dispatch_routes
 from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
 from fixture.disposition import reaching_disposition
@@ -34,10 +35,11 @@ from fixture.clips import (
     upload_clip,
 )
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_OUTCOMES_SCHEMA_REVISIONS,
+    ACCOUNT_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISION, DATA_LIFECYCLE_SCHEMA_REVISIONS,
+    EMERGENCY_OUTCOMES_SCHEMA_REVISIONS,
     EMERGENCY_SCHEMA_REVISIONS,
     PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
-    RECORDING_SCHEMA_REVISIONS, RESEND_SCHEMA_REVISION, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
+    RECORDING_SCHEMA_REVISIONS, RESEND_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
     engine_for, schema_revision,
 )
 from fixture.data_lifecycle import record_denial, recovery_open, terminal_receipt
@@ -311,7 +313,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                        synthetic_receipts: SyntheticReceipts | None = None,
                        resend_channel: ResendChannel | None = None):
     dispatch_fixture = synthetic_recipient if settings.local_fixture else None
-    dispatch_revisions = ((RESEND_SCHEMA_REVISION,) if resend_channel is not None
+    dispatch_revisions = (RESEND_SCHEMA_REVISIONS if resend_channel is not None
                           else EMERGENCY_OUTCOMES_SCHEMA_REVISIONS)
 
     @asynccontextmanager
@@ -326,7 +328,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(CORSMiddleware, allow_origins=[settings.web_origin], allow_methods=["GET", "PATCH", "PUT", "POST", "DELETE"],
-                       allow_headers=["Authorization", "Content-Type", "Range"],
+                       allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Range"],
                        expose_headers=["X-Request-Id", "Retry-After", "Accept-Ranges", "Content-Range"])
 
     @app.middleware("http")
@@ -889,6 +891,11 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             require_account_conditions(row, conditions)
             return session_sync_state(connection, row["id"], session_reference(session_id))
 
+    def analytics_response(value: dict, *, started=False):
+        pending = value.get("state") == "pending" and value.get("job") is not None
+        return JSONResponse(value, status_code=202 if started and pending else 200,
+                            headers={"Retry-After": "2"} if pending else None)
+
     @app.get("/api/v1/sessions/{session_id}/analytics", operation_id="getSessionAnalytics")
     def get_session_analytics(session_id: str, request: Request,
                               authorization: Annotated[str | None, Header()] = None):
@@ -896,7 +903,37 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         with account_access(engine, identity, settings,
                             supported_revisions=SYNC_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            return analytics_status(connection, row["id"], session_reference(session_id))
+            reference = session_reference(session_id)
+            if settings.local_fixture and schema_revision(connection, "api") == ANALYTICS_SCHEMA_REVISION:
+                return analytics_response(read_analysis(connection, row["id"], reference))
+            return analytics_status(connection, row["id"], reference)
+
+    if settings.local_fixture:
+        def accept_analysis(request, authorization, session_id, key):
+            identity = verified_identity(authorization, settings, request.app.state.clerk)
+            with account_access(engine, identity, settings, exclusive=True,
+                                supported_revisions=(ANALYTICS_SCHEMA_REVISION,)) as (connection, row, conditions):
+                require_account_conditions(row, conditions)
+                reference = session_reference(session_id)
+                if analytics_status(connection, row["id"], reference)["state"] == "ready":
+                    raise SessionProblem(409, "analytics_already_reviewed", "Reviewed analytics already exist")
+                job = start_analysis(connection, row["id"], reference, key)
+                return analytics_response(job_response(job), started=True)
+
+        @app.post("/api/v1/sessions/{session_id}/analytics", operation_id="startSessionAnalytics")
+        async def post_session_analytics(session_id: str, request: Request,
+                                         idempotency_key: Annotated[UUID, Header()],
+                                         authorization: Annotated[str | None, Header()] = None):
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > MAX_START_BYTES:
+                    raise SessionProblem(413, "analytics_request_too_large", "Analytics request exceeds 4 KiB")
+                body.extend(chunk)
+            try:
+                AnalyticsStart.model_validate_json(body)
+            except ValidationError:
+                raise SessionProblem(422, "validation_failed", "Use analytics request schema version 1") from None
+            return await run_in_threadpool(accept_analysis, request, authorization, session_id, idempotency_key)
 
     @app.get("/api/v1/qualification/reaching", operation_id="getReachingDisposition")
     def get_reaching_disposition(request: Request, authorization: Annotated[str | None, Header()] = None):

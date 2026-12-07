@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import signal
 import subprocess
 import sys
@@ -7,14 +8,16 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from random import uniform
+from tempfile import gettempdir
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from fixture.database import engine_for, schema_ready
+from fixture.analytics_worker import claim_analysis, process_analysis_claim
+from fixture.database import ANALYTICS_SCHEMA_REVISION, FIXTURE_SCHEMA_REVISIONS, engine_for, schema_revision
 from fixture.result import SYNTHETIC_SAMPLES, MeanResult
 
-HEARTBEAT = Path("/tmp/rafiq-fixture-worker.heartbeat")
+HEARTBEAT = Path(gettempdir()) / "rafiq-fixture-worker.heartbeat"
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "synthetic_mean.R"
 LEASE_SECONDS = 30
 R_TIMEOUT_SECONDS = 10
@@ -63,15 +66,23 @@ def claim_loop(engine, is_stopping: Callable[[], bool]):
     while not is_stopping():
         try:
             with engine.begin() as connection:
-                if not schema_ready(connection, "worker"):
+                revision = schema_revision(connection, "worker")
+                if revision not in FIXTURE_SCHEMA_REVISIONS:
                     raise FixtureSchemaUnavailable
                 if is_stopping():
                     return
                 job = connection.execute(CLAIM, {"lease_seconds": LEASE_SECONDS}).mappings().first()
+                analytics_claim = None
+                if (job is None and revision == ANALYTICS_SCHEMA_REVISION
+                        and os.environ.get("RAFIQ_MODE") == "local-fixture" and not is_stopping()):
+                    analytics_claim = claim_analysis(connection)
             if backoff:
                 logging.info("Synthetic worker claim loop recovered")
                 backoff = 0
             HEARTBEAT.touch()
+            if analytics_claim is not None:
+                process_analysis_claim(engine, analytics_claim, is_stopping=is_stopping)
+                continue
             if job is None:
                 if not is_stopping():
                     time.sleep(IDLE_POLL_SECONDS)

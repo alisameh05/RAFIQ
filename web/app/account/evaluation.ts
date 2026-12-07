@@ -5,6 +5,8 @@ export type AnalyticsStatus = {
   state: AnalyticsState;
   reason: string | null;
   result: ValidatedAnalytics | null;
+  job?: { jobId: string; state: 'queued' | 'processing' | 'ready' | 'failed' };
+  statusPath?: string;
 };
 
 export type ValidatedAnalytics = {
@@ -88,7 +90,15 @@ export function parseAnalyticsStatus(value: unknown): AnalyticsStatus {
   if (value.reason !== null && value.reason !== undefined && !detail(value.reason)) throw new Error('Invalid analytics status');
   const result = value.result === null || value.result === undefined ? null : value.result;
   if (value.state === 'ready' && !isResult(result)) throw new Error('Analytics result is not validated');
+  let job: AnalyticsStatus['job'];
+  if (value.job !== undefined) {
+    if (!record(value.job) || !detail(value.job.jobId)
+      || !['queued', 'processing', 'ready', 'failed'].includes(value.job.state as string)
+      || !detail(value.statusPath)) throw new Error('Invalid analytics job status');
+    job = { jobId: value.job.jobId, state: value.job.state as NonNullable<AnalyticsStatus['job']>['state'] };
+  }
   return {
+    job, statusPath: job ? value.statusPath as string : undefined,
     state: value.state as AnalyticsState,
     reason: value.reason === undefined ? null : value.reason as string | null,
     result: result as ValidatedAnalytics | null,

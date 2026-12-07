@@ -1,0 +1,167 @@
+"""Durable requests and authorized reads for the local session summary."""
+
+from hashlib import sha256
+import json
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, ConfigDict, StrictInt, field_validator
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+
+from fixture.analytics import analytics_status, parse_validated_analytics
+from fixture.sessions import SessionProblem, owned_session
+
+FORMAT_VERSION = 1
+METHOD_VERSION = "session-summary-v1"
+RESULT_VERSION = "session-summary-result-v1"
+FIXTURE_VERSIONS = {"catalog": "fixture-catalog-1", "model": "fixture-model-1", "policy": "fixture-policy-1"}
+BEHAVIORS = ["drowsiness", "distraction", "phoneUse", "eating", "drinking"]
+MAX_START_BYTES = 4096
+MAX_R_BYTES = 1024 * 1024
+
+JOB_FIELDS = "id, session_id, input_revision, authority_revision, source_finalization, state, reason, result, updated_at"
+
+
+class AnalyticsStart(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    schemaVersion: StrictInt
+
+    @field_validator("schemaVersion")
+    @classmethod
+    def supported_version(cls, value):
+        if value != FORMAT_VERSION:
+            raise ValueError("Unsupported analytics request version")
+        return value
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def authority_revision(connection):
+    return connection.execute(text("""
+        SELECT restriction_revision FROM rafiq_fixture.driver_identity_lifecycle
+        WHERE clerk_subject = current_setting('rafiq.driver_subject', true)
+    """)).scalar_one_or_none() or 0
+
+
+def session_snapshot(connection, owner, session_id, source):
+    session = connection.execute(text("""
+        SELECT s.elapsed_ms, k.id AS key_id, k.wrapped_key
+        FROM rafiq_fixture.sessions s
+        JOIN rafiq_fixture.device_keys k ON k.device_id = s.device_id AND k.driver_id = s.driver_id
+        WHERE s.id = :session AND s.driver_id = :owner
+    """), {"session": session_id, "owner": owner}).mappings().one_or_none()
+    if session is None or session.elapsed_ms is None:
+        raise SessionProblem(409, "analytics_input_unavailable", "The fixture session evidence is incomplete")
+    items = connection.execute(text("""
+        SELECT i.item_id, i.kind, i.payload, i.end_ms
+        FROM rafiq_fixture.session_items i
+        JOIN rafiq_fixture.sync_receipts r USING (item_id, session_id, driver_id)
+        WHERE i.session_id = :session AND i.driver_id = :owner AND r.status = 'committed'
+          AND i.kind IN ('observationInterval','detection','incident','warning','warningAcknowledgment')
+        ORDER BY i.item_id LIMIT 1025
+    """), {"session": session_id, "owner": owner}).mappings().all()
+    if not any(item.kind == "observationInterval" for item in items):
+        raise SessionProblem(409, "analytics_input_unavailable", "The fixture session evidence is incomplete")
+    snapshot = {
+        "fixtureVersion": "session-fixture-v1", "sessionId": str(session_id), "ownerId": str(owner),
+        "deviceId": str(source["device_id"]), "keyId": str(session.key_id), "wrappedKey": session.wrapped_key,
+        "startedAt": source["started_at"].isoformat(), "endedAt": source["ended_at"].isoformat(),
+        "elapsedMs": session.elapsed_ms, "versions": source["versions"],
+        "finalization": source["finalization_fingerprint"],
+        "items": [{"id": str(item.item_id), "kind": item.kind, "payload": item.payload, "endMs": item.end_ms}
+                  for item in items],
+    }
+    encoded = canonical(snapshot)
+    if len(items) > 1024 or len(encoded.encode()) > MAX_R_BYTES:
+        raise SessionProblem(413, "analytics_input_too_large", "The fixture session exceeds the analytics input limit")
+    return encoded, "sha256:" + sha256(encoded.encode()).hexdigest()
+
+
+def start_analysis(connection: Connection, owner: UUID, session_id: UUID, key: UUID):
+    # The route holds the exclusive account authority lock. Sync, finalization
+    # and deletion share the session lock before changing the source.
+    source = owned_session(connection, owner, session_id, for_write=True)
+    if (source["state"] != "ended" or source["versions"] != FIXTURE_VERSIONS
+            or not source["finalization_fingerprint"]):
+        raise SessionProblem(409, "analytics_input_unavailable", "An eligible finalized fixture session is required")
+    authority = authority_revision(connection)
+    prior = connection.execute(text(f"""
+        SELECT {JOB_FIELDS} FROM rafiq_fixture.session_analysis_jobs
+        WHERE id = (SELECT job_id FROM rafiq_fixture.session_analysis_requests
+                    WHERE driver_id = :owner AND request_key = :key) AND driver_id = :owner
+    """), {"owner": owner, "key": key}).mappings().one_or_none()
+    if prior and prior.session_id != session_id:
+        raise SessionProblem(409, "idempotency_conflict", "The request identity belongs to different analytics inputs")
+    snapshot, revision = session_snapshot(connection, owner, session_id, source)
+    if prior:
+        if prior.authority_revision != authority:
+            raise SessionProblem(404, "resource_unavailable", "Analytics job unavailable")
+        if prior.input_revision != revision:
+            raise SessionProblem(409, "idempotency_conflict", "The request identity belongs to different analytics inputs")
+        return prior
+    params = {
+        "id": uuid4(), "session": session_id, "owner": owner, "input": revision, "authority": authority,
+        "finalization": source["finalization_fingerprint"], "method": METHOD_VERSION,
+        "scope": canonical({"behaviors": BEHAVIORS}), "snapshot": snapshot, "key": key,
+    }
+    job = connection.execute(text(f"""
+        SELECT {JOB_FIELDS} FROM rafiq_fixture.session_analysis_jobs
+        WHERE session_id = :session AND driver_id = :owner AND input_revision = :input
+          AND authority_revision = :authority
+    """), params).mappings().one_or_none()
+    if job is None:
+        job = connection.execute(text(f"""
+            INSERT INTO rafiq_fixture.session_analysis_jobs
+                (id, session_id, driver_id, input_revision, authority_revision, source_finalization,
+                 method_version, scope, snapshot)
+            VALUES (:id, :session, :owner, :input, :authority, :finalization,
+                    :method, CAST(:scope AS jsonb), CAST(:snapshot AS jsonb))
+            RETURNING {JOB_FIELDS}
+        """), params).mappings().one()
+    connection.execute(text("""
+        INSERT INTO rafiq_fixture.session_analysis_requests (driver_id, request_key, job_id)
+        VALUES (:owner, :key, :job)
+    """), {**params, "job": job.id})
+    return job
+
+
+def job_response(job):
+    result = None
+    pending = job.state in ("queued", "processing")
+    reason = "The calculation is queued." if job.state == "queued" else "The calculation is processing."
+    if job.state == "ready":
+        result = parse_validated_analytics(job.result).model_dump(mode="json")
+        reason = None
+    if job.state == "failed":
+        reason = "The fixture calculation is unavailable."
+    return {
+        "state": "pending" if pending else "ready" if result else "unavailable",
+        "reason": reason, "result": result,
+        "job": {"jobId": str(job.id), "state": job.state, "reasonCode": job.reason,
+                "updatedAt": job.updated_at.isoformat()},
+        "statusPath": f"/api/v1/sessions/{job.session_id}/analytics",
+    }
+
+
+def read_analysis(connection: Connection, owner: UUID, session_id: UUID):
+    session = owned_session(connection, owner, session_id)
+    job = connection.execute(text(f"""
+        SELECT {JOB_FIELDS} FROM rafiq_fixture.session_analysis_jobs
+        WHERE session_id = :session AND driver_id = :owner AND authority_revision = :authority
+          AND source_finalization = :finalization
+        ORDER BY updated_at DESC, id DESC LIMIT 1
+    """), {"session": session_id, "owner": owner, "authority": authority_revision(connection),
+           "finalization": session["finalization_fingerprint"]}).mappings().one_or_none()
+    if job is None:
+        return analytics_status(connection, owner, session_id)
+    try:
+        response = job_response(job)
+    except ValueError:
+        return {"state": "unavailable", "reason": "Stored analytics failed validation.", "result": None}
+    result = response["result"]
+    if result and (result["sessionId"] != str(session_id) or result["versions"] != session["versions"]
+                   or result["provenance"]["inputRevision"] != job.input_revision):
+        return {"state": "unavailable", "reason": "Stored analytics do not match this session.", "result": None}
+    return response
