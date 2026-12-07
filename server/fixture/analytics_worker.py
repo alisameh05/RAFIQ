@@ -1,5 +1,6 @@
 """Prepare encrypted fixture records, verify R output, and commit one fenced result."""
 
+from bisect import bisect_right
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -19,9 +20,10 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import text
 
-from fixture.analytics import parse_validated_analytics
+from fixture.analytics import BehaviorAnalysis, parse_validated_analytics
 from fixture.analytics_jobs import (
-    BEHAVIORS, FIXTURE_VERSIONS, FORMAT_VERSION, MAX_R_BYTES, METHOD_VERSION, RESULT_VERSION, canonical,
+    BEHAVIOR_ANALYSIS_VERSION, BEHAVIORS, FIXTURE_VERSIONS, FORMAT_VERSION, MAX_R_BYTES, METHOD_VERSION,
+    RESULT_VERSION, canonical,
 )
 from fixture.sync import FIXTURE_WRAP_KEY, decode_token
 
@@ -125,9 +127,9 @@ def prepare(snapshot, input_revision, scope):
     return session, monitored, usable, exposed
 
 
-def run_r(payload: bytes, timeout: float) -> object:
+def run_r(payload: bytes, timeout: float, *, script: Path | None = None) -> object:
     require(len(payload) <= MAX_R_BYTES)
-    command = ["Rscript", "--vanilla", str(R_SCRIPT)]
+    command = ["Rscript", "--vanilla", str(script if script is not None else R_SCRIPT)]
     deadline = monotonic() + timeout
     with TemporaryFile() as input_file:
         input_file.write(payload)
@@ -169,14 +171,48 @@ def metric(value, unit, denominator, *, expected=None, maximum=None):
     return number
 
 
-def validate_response(response, request, prepared):
+def validate_behavior_analysis(value, detections, exposed):
+    analysis = BehaviorAnalysis.model_validate(value)
+    require([row.behavior for row in analysis.breakdown] == BEHAVIORS)
+    durations = {behavior: [] for behavior in BEHAVIORS if exposed[behavior]}
+    for detection in detections:
+        behavior = detection["behavior"]
+        if behavior in durations:
+            durations[behavior].append(detection["endMs"] - detection["startMs"])
+    for row in analysis.breakdown:
+        if row.behavior not in durations:
+            require(row.count is None and row.durationMs is None)
+        else:
+            require(row.count == len(durations[row.behavior]) and row.durationMs is not None
+                    and row.durationMs <= min(exposed[row.behavior], sum(durations[row.behavior])))
+    distribution = analysis.distribution
+    sample_size = sum(map(len, durations.values()))
+    require(distribution.sampleSize == sample_size)
+    if distribution.kind == "individual":
+        require([(sample.behavior, sample.durationMs) for sample in distribution.samples] == [
+            (behavior, duration) for behavior, samples in durations.items() for duration in sorted(samples)
+        ])
+    else:
+        require([row.behavior for row in distribution.bins] == list(durations))
+        for row in distribution.bins:
+            counts = [0] * 5
+            for duration in durations[row.behavior]:
+                counts[bisect_right((2000, 5000, 10000, 30000), duration)] += 1
+            require(row.counts == counts)
+    return analysis.model_dump()
+
+
+def validate_response(response, request, prepared, *, require_behavior_analysis: bool):
     session, monitored, usable, exposed = prepared
     expected_envelope = {field: request[field] for field in ("schemaVersion", "kind", "lease", "methodVersion")}
     require(type(response) is dict and set(response) == {*expected_envelope, "state", "result"}
             and response["state"] == "computed"
             and canonical({key: response[key] for key in expected_envelope}) == canonical(expected_envelope))
     result = response["result"]
-    require(set(result) == {"sessionId", "versions", "behaviors", "elapsedMs", "kpis"})
+    fields = {"sessionId", "versions", "behaviors", "elapsedMs", "kpis"}
+    has_analysis = "behaviorAnalysis" in result
+    require(set(result) == (fields | {"behaviorAnalysis"} if has_analysis else fields)
+            and (has_analysis or not require_behavior_analysis))
     require(all(result[key] == session[key] for key in ("sessionId", "versions", "elapsedMs"))
             and result["behaviors"] == BEHAVIORS and bounded_int(result["elapsedMs"], session["elapsedMs"]))
     kpis = result["kpis"]
@@ -204,12 +240,18 @@ def validate_response(response, request, prepared):
         value = metric(entry["coverage"], "ratio", monitored or None,
                        expected=exposed[code] / monitored if monitored else None, maximum=1 if monitored else None)
         available.append((f"coverage.{code}", value, "ratio", monitored or None))
-    return [{"code": code, "value": value, "unit": unit, "denominator": denominator}
-            for code, value, unit, denominator in available if value is not None]
+    metrics = [{"code": code, "value": value, "unit": unit, "denominator": denominator}
+               for code, value, unit, denominator in available if value is not None]
+    return metrics, (validate_behavior_analysis(result["behaviorAnalysis"], session["detections"], exposed)
+                     if has_analysis else None)
 
 
 def calculate(claim, source, runner=run_r):
     require(source.method_version == METHOD_VERSION)
+    require_behavior_analysis = "behaviorAnalysisVersion" in source.snapshot
+    if require_behavior_analysis:
+        version = source.snapshot["behaviorAnalysisVersion"]
+        require(type(version) is int and version == BEHAVIOR_ANALYSIS_VERSION)
     prepared = prepare(source.snapshot, source.input_revision, source.scope)
     session, *_ = prepared
     request = {
@@ -221,12 +263,16 @@ def calculate(claim, source, runner=run_r):
     payload = canonical(request).encode()
     require(len(payload) <= MAX_R_BYTES)
     deadline = monotonic() + R_TIMEOUT_SECONDS
-    first = validate_response(runner(payload, R_TIMEOUT_SECONDS), request, prepared)
+    first, analysis = validate_response(
+        runner(payload, R_TIMEOUT_SECONDS), request, prepared, require_behavior_analysis=require_behavior_analysis,
+    )
     remaining = deadline - monotonic()
     if remaining <= 0:
         raise subprocess.TimeoutExpired("Rscript", R_TIMEOUT_SECONDS)
-    second = validate_response(runner(payload, remaining), request, prepared)
-    require(len(first) == len(second))
+    second, verified_analysis = validate_response(
+        runner(payload, remaining), request, prepared, require_behavior_analysis=require_behavior_analysis,
+    )
+    require(len(first) == len(second) and analysis == verified_analysis)
     max_error = 0.0
     for left, right in zip(first, second, strict=True):
         require({**left, "value": None} == {**right, "value": None})
@@ -236,7 +282,7 @@ def calculate(claim, source, runner=run_r):
 
     return parse_validated_analytics({
         "sessionId": session["sessionId"], "versions": session["versions"], "behaviors": BEHAVIORS,
-        "metrics": first, "limitations": ["Synthetic fixture session."],
+        "metrics": first, "behaviorAnalysis": analysis, "limitations": ["Synthetic fixture session."],
         "provenance": {
             "inputRevision": source.input_revision, "methodVersion": METHOD_VERSION,
             "analysisVersion": RESULT_VERSION, "observationUnit": "session", "seed": None,

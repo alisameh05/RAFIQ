@@ -3,8 +3,17 @@ import type { ReactNode, Ref } from 'react';
 import { privatePath, privateTitles } from '../account-entry/return';
 import './settings.css';
 
-type WorkspaceSection = 'sessions' | 'clips';
+type WorkspaceSection = 'sessions' | 'clips' | 'analysis';
 type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | WorkspaceSection;
+type AnalysisDestination = 'analysis' | 'what-if' | 'studio' | 'benchmark';
+
+export function AnalysisNavigation({ current }: { current: AnalysisDestination }) {
+  return <nav className="analysis-navigation" aria-label="Analysis">
+    {(['what-if', 'studio', 'benchmark'] as const).map(destination =>
+      <Link key={destination} href={privatePath(destination)} prefetch={false}
+        aria-current={current === destination ? 'page' : undefined}>{privateTitles[destination]}</Link>)}
+  </nav>;
+}
 
 export function DriverNavigation({ current }: { current: 'dashboard' | WorkspaceSection | 'settings' }) {
   return <nav className="driver-navigation" aria-label="Driver workspace">
@@ -14,6 +23,8 @@ export function DriverNavigation({ current }: { current: 'dashboard' | Workspace
       aria-current={current === 'sessions' ? 'page' : undefined}>Sessions</Link>
     <Link href={privatePath('clips')} prefetch={false}
       aria-current={current === 'clips' ? 'page' : undefined}>Clips</Link>
+    <Link href={privatePath('analysis')} prefetch={false}
+      aria-current={current === 'analysis' ? 'true' : undefined}>Analysis</Link>
     <Link href={privatePath('profile')} prefetch={false}
       aria-current={current === 'settings' ? 'true' : undefined}>Settings</Link>
   </nav>;
@@ -38,11 +49,12 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
   children: ReactNode;
   title?: string;
 }) {
+  const workspace = current === 'sessions' || current === 'clips' || current === 'analysis';
   return <>
     <a className="driver-skip" href="#driver-content">Skip to content</a>
-    <DriverNavigation current={current === 'sessions' || current === 'clips' ? current : 'settings'} />
-    <div className="driver-layout">
-      {current !== 'sessions' && current !== 'clips' && <>
+    <DriverNavigation current={workspace ? current : 'settings'} />
+    <div className={current === 'analysis' ? 'driver-layout driver-layout-analysis' : 'driver-layout'}>
+      {!workspace && <>
         <div className="settings-navigation"><SettingsLinks current={current} /></div>
         <details className="settings-selector">
           <summary>Settings · {privateTitles[current]}</summary>

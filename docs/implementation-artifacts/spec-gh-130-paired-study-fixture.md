@@ -1,0 +1,13 @@
+# Paired Experiment Studio fixture (#130)
+
+ANA-05 · FR-15 and FR-17 · AC-15 and AC-17 · J5 · D14 and D15
+
+The paired catalog runs in the local fixture and CI. Dataset revisions contain generated synthetic observations only. The signed-in driver can choose a revision and two distinct ordered conditions. The server resolves the paired method and observation unit from the selected revision. The saved run stores display-safe accepted inputs and a digest of the method, source rows, and order. Reopening checks the driver, current account authority, and fixture revision. A removed or modified revision makes its prior run unavailable.
+
+The local method `paired-exact-sign-flip-v1` computes the second condition minus the first for each complete participant pair. The observation for a condition is incidents per monitored hour, and the paired estimate is the mean of the within-participant differences. The two-sided test enumerates all `2^n` within-pair sign assignments and includes ties at the observed absolute mean. The current fixture bounds enumeration to at most 16 pairs. The 95% paired percentile interval uses 10,000 resamples of complete pairs, seed 20261120, R's Mersenne-Twister, inversion and rejection RNG settings, and type-7 quantiles. The interface labels the result exploratory at α = 0.05.
+
+The worker releases a condition mean and its sample size only when that condition has at least 10 distinct participants with eligible exposure. The API omits pair-related values, inference and complete-pair sample size below 10 pairs. It exposes neither participant overlap nor union counts, and its plots and tables consume the same validated aggregate. A confirmed zero is an available numeric value. Aggregate download qualification is pending.
+
+The fixture extends the proposed Studio responses with condition labels, observation unit and comparison order in the catalog. Run responses include immutable `acceptedInputs`, `createdAt`, `statusPath` and `retryable`, including during processing. Repeating a start request with the same idempotency key and inputs reopens the same job. A conflicting reuse returns 409. A transient execution failure can be retried once through `POST /api/v1/analysis/studio/runs/{jobId}/retry` with the original snapshot and a new fenced generation.
+
+Analytics and Product/UX approval of the direction, labels and procedure remains a hosted qualification dependency. Institutional approval applies to any additional predefined participant dataset. See [D14](../design/screens/D14-SHAPE.md), [D15](../design/screens/D15-SHAPE.md) and the [statistical method requirements](../PRD.md#87-statistical-methods-and-data-access).

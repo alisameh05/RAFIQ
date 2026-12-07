@@ -1,11 +1,16 @@
 {
+  "releaseId": "synthetic-controlled-release-v1",
+  "scope": "Synthetic controlled stationary evaluation",
+  "sample": 8,
+  "sampleUnit": "episodes",
   "datasetVersion": "synthetic-controlled-v1",
   "annotationVersion": "synthetic-annotations-v1",
   "scoringVersion": "synthetic-scoring-v1",
   "versions": {
     "catalog": "synthetic-catalog-v1",
     "model": "synthetic-model-v1",
-    "policy": "synthetic-policy-v1"
+    "policy": "synthetic-policy-v1",
+    "runtime": "synthetic-browser-runtime-v1"
   },
   "method": "synthetic-frame-classification-v1",
   "classes": [

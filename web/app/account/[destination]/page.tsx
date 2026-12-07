@@ -6,12 +6,17 @@ import { AccountEntry } from '../account-entry';
 
 type DestinationPage = {
   params: Promise<{ destination: string }>;
-  searchParams: Promise<{ appleLink?: string | string[]; from?: string | string[] }>;
+  searchParams: Promise<{ appleLink?: string | string[]; from?: string | string[]; sessionId?: string | string[]; releaseId?: string | string[] }>;
 };
 
 export async function generateMetadata({ params }: DestinationPage) {
   const destination = privateDestination((await params).destination);
   return { title: (destination ? privateTitles[destination] : 'Private workspace') + ' | RAFIQ' };
+}
+
+function singleReference(value: string | string[] | undefined) {
+  if (value === undefined) return undefined;
+  return typeof value === 'string' && /^[a-z0-9-]{1,64}$/i.test(value) ? value : 'invalid-reference';
 }
 
 export default async function PrivatePage({ params, searchParams }: DestinationPage) {
@@ -21,5 +26,7 @@ export default async function PrivatePage({ params, searchParams }: DestinationP
   const query = await searchParams;
   const result = destination === 'profile' ? appleLinkResult(query.appleLink) : undefined;
   return <AccountEntry entry={destination} destination={destination} appleLinkResult={result}
+    whatIfSourceId={destination === 'what-if' ? singleReference(query.sessionId) : undefined}
+    benchmarkReleaseId={destination === 'benchmark' ? singleReference(query.releaseId) : undefined}
     fromReadiness={destination === 'emergency-contacts' && query.from === 'readiness'} />;
 }

@@ -7,6 +7,7 @@ from anyio import from_thread, to_thread
 from fastapi import APIRouter, Header, Request, Response
 
 from fixture import emergency_dispatch as dispatch
+from fixture.database import EMERGENCY_REVIEW_SCHEMA_REVISION, schema_revision
 from fixture.emergency_contacts import location_sharing_allowed
 from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
 from fixture.sessions import SessionProblem
@@ -30,7 +31,8 @@ def register(app, access, recipient: dispatch.SyntheticRecipient, receipts: Synt
     def invalidate(session_id: str, sequence_id: UUID, proof: dispatch.Invalidation,
                    request: Request, authorization: Annotated[str | None, Header()] = None):
         with access(request, authorization, session_id, proof.monitoringTabId) as (connection, _, ref):
-            dispatch.invalidate_sequence(connection, dispatch.sequence_parameters(ref, sequence_id), recipient.now())
+            dispatch.invalidate_sequence(connection, dispatch.sequence_parameters(ref, sequence_id), recipient.now(),
+                                         proof.reason)
         return Response(status_code=204)
 
     @router.post("/confirmation", operation_id="prepareEmergencyAttempt")
@@ -75,6 +77,14 @@ def register(app, access, recipient: dispatch.SyntheticRecipient, receipts: Synt
                       authorization: Annotated[str | None, Header()] = None):
         with access(request, authorization, session_id) as (connection, _, ref):
             return {"attempts": dispatch.list_attempts(connection, ref, incidentId, recipient.now())}
+
+    @router.get("/sequences", operation_id="listRecordedEmergencySequences")
+    def read_sequences(session_id: str, request: Request,
+                       authorization: Annotated[str | None, Header()] = None):
+        with access(request, authorization, session_id) as (connection, _, ref):
+            if schema_revision(connection, "api") != EMERGENCY_REVIEW_SCHEMA_REVISION:
+                raise dispatch.missing()
+            return {"items": dispatch.review_sequences(connection, ref, recipient.now())}
 
     app.include_router(router)
 

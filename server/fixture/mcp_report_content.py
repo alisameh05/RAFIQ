@@ -1,73 +1,41 @@
 """Display values shared by the reviewed report and its exports."""
 
 from datetime import datetime
-from typing import Annotated, Literal
-
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
+from fixture.benchmark_publication import benchmark_fingerprint, report_benchmark
 
 
 KINDS = {"session": "Session report", "personalTrend": "Personal trend report"}
 
 
-class BenchmarkMetric(BaseModel):
-    model_config = ConfigDict(strict=True)
-
-    status: Literal["available", "unavailable"]
-    value: FiniteFloat | None = None
-    unit: str | None = None
-    reason: str | None = None
-
-    def complete(self):
-        return (self.value is not None and bool(self.unit)) if self.status == "available" else bool(self.reason)
+LEGACY_RELEASE_ID = "synthetic-controlled-release-v1"
+LEGACY_BENCHMARK_DIGEST = "82e6f92e0cb2d61949f2146729229eb556fac2184862f09427649856a6ddf0d6"
 
 
-class BenchmarkClass(BaseModel):
-    behavior: str
-    precision: BenchmarkMetric
-    recall: BenchmarkMetric
-    f1: BenchmarkMetric
-    accuracy: BenchmarkMetric
-    coverage: BenchmarkMetric
-    tp: Annotated[int, Field(strict=True, ge=0)]
-    fp: Annotated[int, Field(strict=True, ge=0)]
-    tn: Annotated[int, Field(strict=True, ge=0)]
-    fn: Annotated[int, Field(strict=True, ge=0)]
-    unusableFrameCount: Annotated[int, Field(strict=True, ge=0)]
+def benchmark_reference(value):
+    if not isinstance(value, dict):
+        return None
+    if isinstance(value.get("releaseId"), str):
+        return value["releaseId"]
+    try:
+        if benchmark_fingerprint(value) == LEGACY_BENCHMARK_DIGEST:
+            return LEGACY_RELEASE_ID
+    except (TypeError, ValueError):
+        pass
+    return None
 
 
-class BenchmarkDelay(BaseModel):
-    statistic: str
-    metric: BenchmarkMetric
-
-
-class Benchmark(BaseModel):
-    model_config = ConfigDict(strict=True)
-
-    datasetVersion: str
-    annotationVersion: str
-    scoringVersion: str
-    versions: dict[str, str]
-    method: str
-    classes: Annotated[list[BenchmarkClass], Field(min_length=1)]
-    overallCoverage: BenchmarkMetric
-    monitoredHours: FiniteFloat
-    falseWarningsPerHour: BenchmarkMetric
-    warningDelayP95Ms: BenchmarkMetric
-    warningDelay: list[BenchmarkDelay]
-    limitations: Annotated[list[str], Field(min_length=1)]
+def approved_report_benchmark(value):
+    reference = benchmark_reference(value)
+    if reference is None:
+        return None
+    published = report_benchmark(local_fixture=True, release_id=reference)
+    if published and ("releaseId" not in value or published == value):
+        return published
+    return None
 
 
 def complete_benchmark(value):
-    try:
-        benchmark = Benchmark.model_validate(value)
-    except ValidationError:
-        return False
-    metrics = [benchmark.overallCoverage, benchmark.falseWarningsPerHour, benchmark.warningDelayP95Ms,
-               *(delay.metric for delay in benchmark.warningDelay)]
-    for behavior in benchmark.classes:
-        metrics.extend((behavior.precision, behavior.recall, behavior.f1, behavior.accuracy, behavior.coverage))
-    return all(benchmark.versions.get(key) for key in ("catalog", "model", "policy")) and all(
-        metric.complete() for metric in metrics)
+    return approved_report_benchmark(value) is not None
 
 
 def display_time(value):
@@ -100,12 +68,21 @@ def evidence_versions(provenance):
 
 def benchmark_metric(item):
     if item["status"] != "available":
-        return f"Unavailable ({item['reason']})"
+        status = "Withheld" if item["status"] == "withheld" else "Unavailable"
+        return f"{status} ({item['reason']})"
     return f"{item['value']} {item['unit']}"
 
 
 def benchmark_details(benchmark):
+    metadata = []
+    if reference := benchmark_reference(benchmark):
+        metadata.append(("Release", reference))
+    if "scope" in benchmark:
+        metadata.extend((("Scope", benchmark["scope"]), ("Sample", f"{benchmark['sample']} {benchmark['sampleUnit']}")))
+    if "runtime" in benchmark["versions"]:
+        metadata.append(("Runtime", benchmark["versions"]["runtime"]))
     return (
+        *metadata,
         ("Dataset", benchmark["datasetVersion"]),
         ("Annotation and scoring", f"{benchmark['annotationVersion']} · {benchmark['scoringVersion']}"),
         ("Catalog, model and policy", ", ".join(benchmark["versions"][key] for key in ("catalog", "model", "policy"))),
@@ -129,7 +106,7 @@ def benchmark_table(benchmark):
     classes = benchmark["classes"]
     headings = ["Measure", *(item["behavior"].capitalize() for item in classes)]
     rows = [
-        [label, *(benchmark_metric(item[key]) if key in measures else str(item[key]) for item in classes)]
+        [label, *(benchmark_metric(item[key]) if key in measures else str(item[key]).capitalize() for item in classes)]
         for key, label in (measures | counts).items()
     ]
     return headings, rows

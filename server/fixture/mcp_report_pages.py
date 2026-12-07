@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from fixture.mcp_local_pages import page
 from fixture.mcp_report_content import (
-    KINDS, benchmark_delays, benchmark_details, benchmark_table, display_time, evidence_versions,
+    KINDS, benchmark_delays, benchmark_details, benchmark_reference, benchmark_table, display_time, evidence_versions,
     figure_description, source_period,
 )
 
@@ -181,9 +181,20 @@ def report_document(snapshot, *, printable=False, expires_at=None):
 </div></div>"""
 
 
+def benchmark_reference_page(benchmark, report_id, cursor, limit):
+    back = url(f"{REPORTS}/{report_id}", cursor, limit) + "#benchmark"
+    return page("Benchmark", f'<p><a href="{back}">Back to report</a></p>' + benchmark_section(benchmark))
+
+
 def report_page(snapshot, cursor, limit, session_marker, expires_at):
     report_id = escape(snapshot["reportId"])
     back = f'<p><a href="{url(REPORTS, cursor, limit, snapshot["reportId"])}">Back to reports</a></p>'
+    if reference := benchmark_reference(snapshot.get("benchmark")):
+        query = {"releaseId": reference, "reportId": snapshot["reportId"], "limit": limit}
+        if cursor:
+            query["cursor"] = cursor
+        reference = escape("/account/benchmark?" + urlencode(query))
+        back += f'<p><a href="{reference}">Open benchmark release</a></p>'
     formats = (("pdf", "PDF", "PDF"), ("docx", "Word", "Word (.docx)"))
     actions = "".join(f'<button type="button" role="menuitem" tabindex="-1" data-format="{key}">Export {label}</button>'
                       for key, _, label in formats)

@@ -579,3 +579,7 @@
 .privacy-settings details { padding-block: .5rem; }
 .privacy-settings summary { cursor: pointer; }
 .deletion-action { color: #a91c2b; }
+
+
+.driver-layout-analysis { grid-template-columns: minmax(0, 1fr); }
+.analysis-navigation { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-block-end: 1rem; }

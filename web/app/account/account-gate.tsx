@@ -10,8 +10,11 @@ import { VerifyEmail } from '../account-entry/verify-email';
 import { hasPendingSignOut, listenForPrivateAccess, notifyPrivateAccess, rememberPendingSignOut, setPendingSignOut } from './private-access';
 import type { AppleLinkResult } from '../account-entry/apple-link-return';
 import { DriverProfile, type ProfileAccount } from './driver-profile';
-import { DriverNavigation, SettingsLayout } from './settings-layout';
+import { AnalysisNavigation, DriverNavigation, SettingsLayout } from './settings-layout';
 import { DashboardReview } from './dashboard-review';
+import { Benchmark } from './benchmark';
+import { ExperimentStudio } from './experiment-studio';
+import { WhatIfSources } from './what-if-sources';
 import { parseRecordingConsent, RecordingRevisionConflict, type RecordingChange } from './recording-consent';
 import { clearPrivateStores, clearPrivateStoreForOwner } from './private-store';
 import { clearLocalClips } from './clip-private-store';
@@ -50,11 +53,17 @@ type GateProps = {
   appleLinkResult?: AppleLinkResult;
   monitoringFixture?: boolean;
   fromReadiness?: boolean;
+  whatIfSourceId?: string;
+  benchmarkReleaseId?: string;
 };
+
+function isAnalysisEntry(view: View) {
+  return view === 'analysis' || view === 'what-if' || view === 'studio' || view === 'benchmark';
+}
 
 function isSettingsEntry(view: View) {
   return view === 'profile' || view === 'monitoring' || view === 'privacy' || view === 'sessions'
-    || view === 'clips' || view === 'replay' || view === 'emergency-contacts';
+    || view === 'clips' || view === 'replay' || view === 'emergency-contacts' || isAnalysisEntry(view);
 }
 
 function profileAccount(result: Record<string, unknown>): ProfileAccount {
@@ -115,7 +124,7 @@ export function AccountGate(props: GateProps) {
 }
 
 function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId, identityManagementEnabled,
-  appleOrigin, appleLinkResult, monitoringFixture = false, fromReadiness }: GateProps & {
+  appleOrigin, appleLinkResult, monitoringFixture = false, fromReadiness, whatIfSourceId, benchmarkReleaseId }: GateProps & {
   userId: string;
   sessionId: string;
 }) {
@@ -310,10 +319,13 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         && error.status === 404 && error.code === 'resource_unavailable';
       const optionalClipUnavailable = (path.startsWith('/clips/') || path.endsWith('/clip')) && error instanceof GateProblem
         && ['resource_unavailable', 'capture_expired'].includes(error.code);
+      const optionalEvidenceUnavailable = error instanceof GateProblem && error.status === 404
+        && (path.startsWith('/analysis/what-if/sources') || path.endsWith('/emergency/sequences')
+          || path.startsWith('/analysis/studio/'));
       const rejectedDeletion = (method === 'DELETE' || path.endsWith('/deletion'))
         && error instanceof GateProblem && error.status === 404;
       if (!scopedSignal.aborted && !unavailablePage && !unavailableDashboardSession
-        && !missingLocalKey && !optionalClipUnavailable && !rejectedDeletion) {
+        && !missingLocalKey && !optionalClipUnavailable && !optionalEvidenceUnavailable && !rejectedDeletion) {
         showAccessProblem(error);
       }
       throw error;
@@ -606,7 +618,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       if (change.accountId !== currentAccount.current) return;
       if (change.type === 'sessionDeleted' && sessionIdFromLocation() === change.resourceId) {
         clearPrivateView('unavailableLink');
-      } else if (view === 'replay' || view === 'clips' || view === 'sessions' || view === 'detail') {
+      } else if (view === 'replay' || view === 'clips' || view === 'sessions' || view === 'detail' || isAnalysisEntry(view)) {
         retry();
       }
       return;
@@ -902,6 +914,23 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
             : view === 'checking' ? <p role="status">Checking account status…</p>
               : <><p role="alert">Couldn’t check account access.</p>
                 <button type="button" onClick={retry}>Retry</button></>}
+      </SettingsLayout>
+    </div>;
+  }
+
+  if (destination && isAnalysisEntry(destination) && (view === destination || view === 'checking' || view === 'unavailable')) {
+    return <div ref={panel} className="driver-private">
+      <SettingsLayout current="analysis" heading={heading} title={privateTitles[destination]}>
+        <AnalysisNavigation current={destination} />
+        {view === 'what-if' && <WhatIfSources key={sessionId} sourceId={whatIfSourceId}
+          request={requestSessionView} active={sessionReadsActive} generation={privateReadGeneration} />}
+        {view === 'studio' && <ExperimentStudio key={sessionId} active={sessionReadsActive} request={requestSessionView} />}
+        {view === 'benchmark' && <Benchmark key={sessionId} releaseId={benchmarkReleaseId}
+          request={requestSessionView} active={sessionReadsActive} generation={privateReadGeneration} />}
+        {view === 'analysis' && <p><Link href={privatePath('readiness')} prefetch={false}>Start session</Link></p>}
+        {view === 'checking' && <p role="status">Checking account status…</p>}
+        {view === 'unavailable' && <><p role="alert">Couldn’t check account access.</p>
+          <button type="button" onClick={retry}>Retry</button></>}
       </SettingsLayout>
     </div>;
   }

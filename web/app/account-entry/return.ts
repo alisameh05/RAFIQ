@@ -1,5 +1,6 @@
 export type PrivateDestination = 'dashboard' | 'readiness' | 'session' | 'summary' | 'detail' | 'profile' | 'monitoring'
-  | 'emergency-contacts' | 'sessions' | 'privacy' | 'clips' | 'replay';
+  | 'emergency-contacts' | 'sessions' | 'privacy' | 'clips' | 'replay'
+  | 'analysis' | 'what-if' | 'studio' | 'benchmark';
 export type EntryContext = 'account' | PrivateDestination | undefined;
 
 export const privateTitles: Record<PrivateDestination, string> = {
@@ -15,6 +16,10 @@ export const privateTitles: Record<PrivateDestination, string> = {
   privacy: 'Privacy',
   clips: 'Clips',
   replay: 'Clip replay',
+  analysis: 'Analysis',
+  'what-if': 'What-If',
+  studio: 'Experiment Studio',
+  benchmark: 'Benchmark',
 };
 
 export function privateDestination(value: unknown): PrivateDestination | undefined {
@@ -31,6 +36,10 @@ export function privateDestination(value: unknown): PrivateDestination | undefin
     case 'privacy':
     case 'clips':
     case 'replay':
+    case 'analysis':
+    case 'what-if':
+    case 'studio':
+    case 'benchmark':
       return value;
     default:
       return undefined;

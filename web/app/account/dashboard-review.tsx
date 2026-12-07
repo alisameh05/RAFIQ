@@ -45,8 +45,8 @@ async function readReview(request: GateRequest, session: SessionRecord, signal: 
   } catch {
     return null;
   }
-  const result = analytics.result;
-  if (analytics.state !== 'ready' || !result || result.sessionId !== session.sessionId
+  const result = analytics.state === 'ready' ? analytics.result : analytics.previousResult;
+  if (!result || result.sessionId !== session.sessionId
     || result.versions.catalog !== session.versions.catalog || result.versions.model !== session.versions.model
     || result.versions.policy !== session.versions.policy) return null;
   return { session, analytics: result };

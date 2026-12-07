@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 import os
 import subprocess
@@ -12,7 +13,7 @@ from sqlalchemy.exc import ProgrammingError
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from fixture.analytics_jobs import MAX_R_BYTES
+from fixture.analytics_jobs import MAX_R_BYTES, canonical
 from fixture.analytics_worker import claim_analysis, process_analysis_claim, run_r
 from fixture.database import engine_for
 from fixture.worker import claim_loop
@@ -172,9 +173,78 @@ def test_real_r_two_drivers_reopen_exact_result(accounts, published_conditions, 
     result_b = client.get(path_b, headers=driver_b).json()
     assert result_a["job"]["state"] == result_b["job"]["state"] == "ready"
     assert exact_result(result_a["result"]) == exact_result(result_b["result"])
+    analysis = result_a["result"]["behaviorAnalysis"]
+    assert analysis["breakdown"] == [
+        {"behavior": "drowsiness", "count": 1, "durationMs": 30000},
+        {"behavior": "distraction", "count": None, "durationMs": None},
+        {"behavior": "phoneUse", "count": 1, "durationMs": 20000},
+        {"behavior": "eating", "count": None, "durationMs": None},
+        {"behavior": "drinking", "count": None, "durationMs": None},
+    ]
+    assert analysis["distribution"] == {
+        "kind": "individual", "sampleSize": 2, "samples": [
+            {"behavior": "drowsiness", "durationMs": 30000},
+            {"behavior": "phoneUse", "durationMs": 20000},
+        ],
+    }
     assert result_a == client.get(path_a, headers=driver_a).json()
     assert client.get(path_b, headers=driver_a).status_code == 404
     assert client.get(path_a, headers=driver_b).status_code == 404
+
+
+def test_backfills_legacy_job_without_losing_its_ready_kpis_or_request_key(accounts, published_conditions,
+                                                                         worker, admin):
+    client, session, _ = accounts
+    driver, owner = admitted_driver(client, session)
+    other, _ = admitted_driver(client, session)
+    path = finalized_fixture(client, driver, owner)
+    old_key = {**driver, "Idempotency-Key": str(uuid4())}
+    old_job = client.post(path, headers=old_key, json={"schemaVersion": 1}).json()["job"]["jobId"]
+    with admin.begin() as connection:
+        snapshot = connection.execute(text("""
+            SELECT snapshot FROM rafiq_fixture.session_analysis_jobs WHERE id = :id
+        """), {"id": old_job}).scalar_one()
+        assert snapshot.pop("behaviorAnalysisVersion") == 1
+        encoded = canonical(snapshot)
+        old_revision = "sha256:" + sha256(encoded.encode()).hexdigest()
+        connection.execute(text("""
+            UPDATE rafiq_fixture.session_analysis_jobs SET snapshot = CAST(:snapshot AS jsonb),
+                input_revision = :revision WHERE id = :id
+        """), {"id": old_job, "snapshot": encoded, "revision": old_revision})
+
+    def old_runner(payload, timeout):
+        response = run_r(payload, timeout)
+        response["result"].pop("behaviorAnalysis")
+        return response
+
+    assert process_analysis_claim(worker, claim_for(worker, old_job), runner=old_runner) == "ready"
+    prior = client.get(path, headers=driver).json()["result"]
+    assert prior["behaviorAnalysis"] is None and prior["provenance"]["inputRevision"] == old_revision
+    exact_result(prior)
+    retried = client.post(path, headers=old_key, json={"schemaVersion": 1})
+    assert retried.status_code == 200 and retried.json()["job"]["jobId"] == old_job
+
+    refreshed = client.post(path, headers={**driver, "Idempotency-Key": str(uuid4())}, json={"schemaVersion": 1})
+    assert refreshed.status_code == 202
+    queued = refreshed.json()
+    new_job = queued["job"]["jobId"]
+    assert new_job != old_job and queued["previousResult"] == prior
+    assert client.get(path, headers=driver).json() == queued
+    assert client.get(path, headers=other).status_code == 404
+    assert client.get("/api/v1/dashboard", headers=driver).json()["latestReady"]["sessionId"] == prior["sessionId"]
+    same = client.post(path, headers={**driver, "Idempotency-Key": str(uuid4())}, json={"schemaVersion": 1})
+    assert same.json()["job"]["jobId"] == new_job
+    assert process_analysis_claim(worker, claim_for(worker, new_job)) == "ready"
+    with admin.begin() as connection:
+        connection.execute(text("""
+            UPDATE rafiq_fixture.session_analysis_jobs SET updated_at = clock_timestamp()
+            WHERE id = :id
+        """), {"id": old_job})
+    current = client.get(path, headers=driver).json()
+    assert current["job"]["jobId"] == new_job and current["result"]["behaviorAnalysis"]["distribution"]["sampleSize"] == 2
+    assert current["result"]["metrics"] == prior["metrics"]
+    assert current["result"]["provenance"]["inputRevision"] != old_revision
+    assert client.post(path, headers=old_key, json={"schemaVersion": 1}).json()["result"] == prior
 
 
 def test_reclaimed_generation_rejects_late_result_after_interruption(accounts, published_conditions, worker, admin):
@@ -219,6 +289,7 @@ def test_reclaimed_generation_rejects_late_result_after_interruption(accounts, p
 @pytest.mark.parametrize(("failure", "code", "claims"), [
     ("malformed", "invalid_output", 1),
     ("scope", "invalid_output", 1),
+    ("missing behavior analysis", "invalid_output", 1),
     ("nonzero", "runtime_failure", 3),
     ("timeout", "runtime_timeout", 3),
 ])
@@ -235,6 +306,9 @@ def test_analytics_worker_failures_are_bounded_and_safe(accounts, published_cond
         if failure == "malformed":
             return "private diagnostic"
         changed = run_r(payload, timeout)
+        if failure == "missing behavior analysis":
+            changed["result"].pop("behaviorAnalysis")
+            return changed
         changed["result"]["behaviors"] = ["phoneUse"]
         return changed
 

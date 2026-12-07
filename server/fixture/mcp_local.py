@@ -29,7 +29,9 @@ from fixture.mcp_recovery import (
 from fixture.mcp_reads import READ_TOOLS, ReadProblem, call_read, seed_reads
 from fixture.mcp_report_drafts import timestamp
 from fixture.mcp_report_exports import download_export, read_export, request_export, seed_exports
-from fixture.mcp_report_pages import report_list_page, report_page, unavailable_page
+from fixture.benchmark_publication import BenchmarkReadError, read_benchmark
+from fixture.mcp_report_content import approved_report_benchmark
+from fixture.mcp_report_pages import benchmark_reference_page, report_list_page, report_page, unavailable_page
 from fixture.mcp_report_review import owner_job, owner_reports, owner_snapshot
 from fixture.mcp_reports import (
     AUTHOR, REPORT_TOOLS, WRITE_TOOLS, active_driver, call_report, has_authority, revoke_report_jobs, seed_reports,
@@ -597,6 +599,32 @@ def create_app(origin: str, database: Path) -> FastAPI:
             status, snapshot, terminal_state, expires = owner_snapshot(db, active["driver"], time(), report_id)
         return (report_page(snapshot, cursor, limit, review_marker(active), timestamp(expires)) if snapshot
                 else unavailable_page(status, terminal_state))
+
+    @app.get("/api/v1/analysis/benchmark")
+    def benchmark(request: Request, releaseId: str | None = Query(None, min_length=1, max_length=64)):
+        with transaction() as db:
+            report_driver(db, request)
+            try:
+                return JSONResponse(read_benchmark(local_fixture=True, release_id=releaseId))
+            except BenchmarkReadError:
+                return JSONResponse({"code": "benchmark_read_failed"}, status_code=503)
+
+    @app.get("/account/benchmark")
+    def benchmark_reference(request: Request, releaseId: str = Query(..., min_length=1, max_length=64),
+                            reportId: UUID = Query(...), cursor: str | None = Query(None, max_length=512),
+                            limit: int = Query(25, ge=1, le=100)):
+        with transaction() as db:
+            try:
+                driver = report_driver(db, request)
+            except HTTPException:
+                return unavailable_page()
+            status, snapshot, terminal_state, _ = owner_snapshot(db, driver, time(), str(reportId))
+            if not snapshot:
+                return unavailable_page(status, terminal_state)
+            evidence = approved_report_benchmark(snapshot.get("benchmark"))
+            if not evidence or evidence["releaseId"] != releaseId:
+                return unavailable_page()
+            return benchmark_reference_page(evidence, str(reportId), cursor, limit)
 
     @app.get("/assets/report-export.js")
     def export_interactions():

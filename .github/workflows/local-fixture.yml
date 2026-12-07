@@ -38,7 +38,7 @@ jobs:
           npm run build
           npm run test:e2e -- landing.spec.ts driver-access.spec.ts controlled-use.spec.ts \
             mon-01.spec.ts mon-02.spec.ts mon-03.spec.ts mon-04.spec.ts mon-05.spec.ts \
-            clips.spec.ts nanodet.spec.ts vision-bundle.spec.ts
+            clips.spec.ts nanodet.spec.ts vision-bundle.spec.ts benchmark.spec.ts what-if.spec.ts studio.spec.ts
       - name: Save synthetic DAT-01 browser evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -146,7 +146,7 @@ jobs:
           trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
           docker build --target mcp-render-test --tag rafiq-mcp-render-test:local server
           docker run --rm --cap-drop ALL rafiq-mcp-render-test:local \
-            -m pytest -q -p no:cacheprovider tests/test_mcp_local.py tests/test_mcp_report_pdf.py \
+            -m pytest -q -p no:cacheprovider tests/test_mcp_local.py tests/test_benchmark_publication.py tests/test_mcp_report_pdf.py \
             tests/test_mcp_report_docx.py tests/test_mcp_report_lifecycle.py
           printf 'REP-04 recovery candidate %s\n' "$GITHUB_SHA"
           docker run --rm --cap-drop ALL rafiq-mcp-render-test:local \
@@ -226,7 +226,7 @@ jobs:
             http://127.0.0.1:3188/fixture --output /dev/null
           cd web
           RAFIQ_DAT04_BROWSER_API=http://127.0.0.1:3188 RAFIQ_LANDING_LOCAL=1 \
-            npm run test:e2e -- mon-01.spec.ts --grep 'driver B signs in before Back|DAT-02 filters|DAT-03 deletes|EME-01|EME-02 authenticates supervised admission|EME-03|ANA-01'
+            npm run test:e2e -- mon-01.spec.ts studio.spec.ts --grep 'driver B signs in before Back|DAT-02 filters|DAT-03 deletes|EME-01|EME-02 authenticates supervised admission|EME-03|ANA-01|ANA-05'
       - name: Upload synthetic emergency settings evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
@@ -44,6 +44,55 @@ class AnalyticsMetric(BaseModel):
     denominator: Annotated[StrictFloat, Field(gt=0)] | None = None
 
 
+Duration = Annotated[StrictInt, Field(ge=0, le=2**53 - 1)]
+DetectionCount = Annotated[StrictInt, Field(ge=0, le=1024)]
+
+
+class BehaviorBreakdown(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    behavior: Behavior
+    count: DetectionCount | None
+    durationMs: Duration | None
+
+
+class DetectionDuration(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    behavior: Behavior
+    durationMs: Annotated[StrictInt, Field(ge=1, le=2**53 - 1)]
+
+
+class DetectionBins(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    behavior: Behavior
+    counts: list[DetectionCount] = Field(min_length=5, max_length=5)
+
+
+class IndividualDistribution(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    kind: Literal["individual"]
+    sampleSize: Annotated[StrictInt, Field(ge=0, le=30)]
+    samples: list[DetectionDuration] = Field(max_length=30)
+
+
+class BinnedDistribution(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    kind: Literal["binned"]
+    sampleSize: Annotated[StrictInt, Field(ge=31, le=1024)]
+    bins: list[DetectionBins] = Field(max_length=5)
+
+
+class BehaviorAnalysis(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    breakdown: list[BehaviorBreakdown] = Field(max_length=5)
+    distribution: Annotated[IndividualDistribution | BinnedDistribution, Field(discriminator="kind")]
+
+
 class ValidatedAnalytics(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -53,6 +102,7 @@ class ValidatedAnalytics(BaseModel):
     behaviors: list[Behavior] = Field(max_length=5)
     metrics: list[AnalyticsMetric] = Field(max_length=50)
     limitations: list[Detail] = Field(max_length=20)
+    behaviorAnalysis: BehaviorAnalysis | None = None
 
 
 class AnalyticsStatus(BaseModel):

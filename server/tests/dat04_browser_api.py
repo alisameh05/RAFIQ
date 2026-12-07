@@ -232,6 +232,8 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                       headers={**lifecycle_a, "Content-Type": "video/webm"}).status_code == 200
     analytics_a, analytics_owner_a = admitted_driver(client, credentials)
     analytics_b, analytics_owner_b = admitted_driver(client, credentials)
+    studio_a, _ = admitted_driver(client, credentials)
+    studio_b, _ = admitted_driver(client, credentials)
     fixture = {
         "analytics": {
             "a": finalized_fixture(client, analytics_a, analytics_owner_a).split("/")[-2],
@@ -274,6 +276,7 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
         assert fallback.status_code == 201
     credentials_by_driver = {
         "analytics-a": analytics_a, "analytics-b": analytics_b,
+        "studio-a": studio_a, "studio-b": studio_b,
         "a": headers_a, "b": headers_b, "lifecycle-a": lifecycle_a, "lifecycle-b": lifecycle_b,
         "emergency-a": emergency_a, "emergency-b": emergency_b,
         "supervision-a": supervision_a, "supervision-b": supervision_b,
