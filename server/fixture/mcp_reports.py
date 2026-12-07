@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BeforeValidator, Field, TypeAdapter, ValidationError
 
-from fixture.mcp_report_content import complete_benchmark
+from fixture.benchmark_publication import report_benchmark
 from fixture.mcp_report_drafts import (
     MAX_REVISION_ERRORS, Draft, FieldError, authoring_options, checked_snapshot, timestamp, validate_draft,
 )
@@ -261,12 +261,8 @@ def freeze_plan(rows, request, now):
         if request["scope"]["behaviors"] not in ([], ["drowsiness"]):
             raise ReadProblem("notReady")
         plan["trend"] = trend_fixture(ids)
-        benchmark = Path(__file__).with_name("mcp_synthetic_benchmark.json")
-        try:
-            plan["benchmark"] = json.loads(benchmark.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raise ReadProblem("notReady") from None
-        if not complete_benchmark(plan["benchmark"]):
+        plan["benchmark"] = report_benchmark(local_fixture=True)
+        if plan["benchmark"] is None:
             raise ReadProblem("notReady")
     else:
         plan["trend"] = None

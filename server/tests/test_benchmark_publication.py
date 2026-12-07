@@ -1,0 +1,123 @@
+import json
+from pathlib import Path
+import sqlite3
+from uuid import uuid4
+
+import pytest
+
+from fixture.benchmark_publication import benchmark_fingerprint, read_benchmark, report_benchmark
+
+from test_mcp_local import Browser, local, published_export_report, report_result  # noqa: F401
+
+
+def test_benchmark_is_private_and_exact_release_matches_current(local):
+    anonymous = Browser(local)
+    assert anonymous.request("/api/v1/analysis/benchmark").status == 401
+    driver = Browser(local)
+    driver.sign_in("driver-a")
+    response = driver.request("/api/v1/analysis/benchmark")
+    assert "no-store" in response.headers["Cache-Control"]
+    current = json.load(response)
+    assert current["state"] == "approved"
+    release = current["result"]["releaseId"]
+    assert release == "synthetic-controlled-release-v1"
+    assert json.load(driver.request(f"/api/v1/analysis/benchmark?releaseId={release}")) == current
+    assert json.load(driver.request("/api/v1/analysis/benchmark?releaseId=other")) == {"state": "missing"}
+    assert current["result"]["classes"][0]["precision"]["value"] == 0.9
+
+
+def test_mismatched_delay_is_never_published(local, monkeypatch):
+    read_text = Path.read_text
+
+    def mismatched_delay(path, *args, **kwargs):
+        value = read_text(path, *args, **kwargs)
+        if path.name == "mcp_synthetic_benchmark.json":
+            result = json.loads(value)
+            result["warningDelayP95Ms"]["value"] = 2
+            return json.dumps(result)
+        if path.name == "benchmark_releases.json":
+            index = json.loads(value)
+            artifact = json.loads(mismatched_delay(path.with_name("mcp_synthetic_benchmark.json"), *args, **kwargs))
+            index["releases"][index["current"]]["digest"] = benchmark_fingerprint(artifact)
+            return json.dumps(index)
+        return value
+
+    monkeypatch.setattr(Path, "read_text", mismatched_delay)
+    driver = Browser(local)
+    driver.sign_in("driver-a")
+    response = driver.request("/api/v1/analysis/benchmark")
+    assert response.status == 503
+    assert "result" not in json.load(response)
+
+
+@pytest.mark.parametrize("state", ["pending", "withheld", "missing"])
+def test_nonapproved_release_hides_aggregates_and_blocks_report_authoring(local, monkeypatch, state):
+    read_text = Path.read_text
+
+    def nonapproved(path, *args, **kwargs):
+        value = read_text(path, *args, **kwargs)
+        if path.name != "benchmark_releases.json":
+            return value
+        index = json.loads(value)
+        if state == "missing":
+            index["releases"].pop(index["current"])
+        else:
+            index["releases"][index["current"]] = {"state": state}
+        return json.dumps(index)
+
+    monkeypatch.setattr(Path, "read_text", nonapproved)
+    driver = Browser(local)
+    driver.sign_in("driver-a")
+    assert json.load(driver.request("/api/v1/analysis/benchmark")) == {"state": state}
+    access = driver.approve("reports:author")["access_token"]
+    arguments = {"requestId": str(uuid4()), "kind": "personalTrend",
+                 "scope": {"range": {"kind": "allHistory"}, "timeZone": "UTC", "behaviors": []}}
+    assert report_result(driver, access, "start_report", arguments)["code"] == "notReady"
+
+
+def test_hosted_release_gate_excludes_fixture_even_with_an_exact_reference():
+    reference = "synthetic-controlled-release-v1"
+    assert read_benchmark(local_fixture=False) == {"state": "pending"}
+    assert read_benchmark(local_fixture=False, release_id=reference) == {"state": "missing"}
+    assert report_benchmark(local_fixture=False, release_id=reference) is None
+
+
+def test_report_reader_and_d16_share_the_frozen_approved_release(local, tmp_path):
+    owner, report = published_export_report(local, tmp_path / "mcp.sqlite3", {
+        "requestId": str(uuid4()), "kind": "personalTrend",
+        "scope": {"range": {"kind": "allHistory"}, "timeZone": "UTC", "behaviors": []},
+    })
+    snapshot = json.load(owner.request(report))
+    reference = snapshot["benchmark"]["releaseId"]
+    approval = json.load(owner.request("/api/v1/analysis/benchmark?releaseId=" + reference))
+    assert approval == {"state": "approved", "result": snapshot["benchmark"]}
+    link = f"/account/benchmark?releaseId={reference}&reportId={snapshot['reportId']}"
+    assert reference in owner.request(link).read().decode()
+    other = Browser(local)
+    other.sign_in("driver-b")
+    assert other.request(link).status == 404
+
+
+def test_preexisting_report_keeps_its_frozen_snapshot_and_resolves_the_benchmark(local, tmp_path):
+    database = tmp_path / "mcp.sqlite3"
+    owner, report = published_export_report(local, database, {
+        "requestId": str(uuid4()), "kind": "personalTrend",
+        "scope": {"range": {"kind": "allHistory"}, "timeZone": "UTC", "behaviors": []},
+    })
+    snapshot = json.load(owner.request(report))
+    reference = snapshot["benchmark"]["releaseId"]
+    for field in ("releaseId", "scope", "sample", "sampleUnit"):
+        snapshot["benchmark"].pop(field)
+    snapshot["benchmark"]["versions"].pop("runtime")
+    with sqlite3.connect(database) as db:
+        job_id, saved_plan = db.execute("SELECT id, plan FROM report_jobs").fetchone()
+        plan = json.loads(saved_plan)
+        plan["benchmark"] = snapshot["benchmark"]
+        db.execute("UPDATE report_jobs SET plan = ? WHERE id = ?", (json.dumps(plan), job_id))
+        db.execute("UPDATE report_snapshots SET snapshot = ?, fingerprint = ? WHERE job_id = ?",
+                   (json.dumps(snapshot, sort_keys=True, separators=(",", ":")), benchmark_fingerprint(snapshot), job_id))
+
+    assert json.load(owner.request(report)) == snapshot
+    html = owner.request(report.replace("/api/v1", "/account")).read().decode()
+    assert reference in html
+    assert owner.request(f"/account/benchmark?releaseId={reference}&reportId={snapshot['reportId']}").status == 200

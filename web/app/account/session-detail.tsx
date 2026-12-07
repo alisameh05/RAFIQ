@@ -1,6 +1,6 @@
 'use client';
 
-import { IncidentContactAttempts } from './incident-contact-attempts';
+import { IncidentContactAttempts, RecordedContactAttempts } from './incident-contact-attempts';
 
 import { IncidentClip } from './incident-clip';
 import { DeleteSessionAction } from './delete-session-action';
@@ -15,6 +15,12 @@ import {
   canRetryRead, GateProblem, parseSession, retryAfterTime, sessionHref, type GateRequest, type SessionRecord,
 } from './session-contract';
 import { parseAnalyticsStatus, type AnalyticsStatus } from './evaluation';
+import { SessionBehaviorAnalysis } from './session-behavior-analysis';
+import {
+  emergencyLabel, readRecordedEmergencies, type RecordedEmergency,
+} from './session-emergency-review';
+import { parseReplaySource, replaySourcePath, whatIfSourceHref } from './what-if-contract';
+import reviewStyles from './session-behavior-analysis.module.css';
 import { SessionMetricCards } from './session-metrics';
 import {
   createIndexedDbPrivateStore, PrivateEvidenceReadError, privateStoreCallbacks,
@@ -27,8 +33,12 @@ import type {
 type TimelineRange = { start: number; end: number };
 type TimelineEvent =
   | { kind: 'incident'; item: Incident }
-  | { kind: 'warning'; item: Warning };
+  | { kind: 'warning'; item: Warning }
+  | { kind: 'emergency'; item: RecordedEmergency };
 type AnalyticsFailure = 'retryable' | 'unavailable' | null;
+const eventKinds = ['incident', 'warning', 'emergency'] as const;
+const eventMarks = { incident: 'I', warning: 'W', emergency: 'E' };
+const eventNames = { incident: 'Incident', warning: 'Warning', emergency: 'Emergency Mode' };
 
 const behaviorLabels: Record<string, string> = {
   drowsiness: 'Drowsiness',
@@ -87,25 +97,65 @@ function localDateTime(value: string) {
   }).format(date);
 }
 
-function timelineEvents(items: LocalItem[]): TimelineEvent[] {
-  return [
+function timelineEvents(items: LocalItem[], emergencies: RecordedEmergency[] = []): TimelineEvent[] {
+  const events: TimelineEvent[] = [
     ...items.filter((item): item is Incident => item.kind === 'incident')
       .map((item) => ({ kind: 'incident' as const, item })),
     ...items.filter((item): item is Warning => item.kind === 'warning')
       .map((item) => ({ kind: 'warning' as const, item })),
-  ].sort((left, right) => {
-    const leftAt = left.kind === 'incident' ? left.item.startMs : left.item.atMs;
-    const rightAt = right.kind === 'incident' ? right.item.startMs : right.item.atMs;
-    return leftAt - rightAt || left.item.itemId.localeCompare(right.item.itemId);
-  });
+    ...emergencies.map((item) => ({ kind: 'emergency' as const, item })),
+  ];
+  return events.sort((left, right) => eventTime(left) - eventTime(right)
+    || eventKey(left).localeCompare(eventKey(right)));
+}
+
+function placeTimelineMarkers(events: TimelineEvent[], range: TimelineRange | null) {
+  const rows = new Map<string, number>();
+  let totalRows = 0;
+  for (const kind of eventKinds) {
+    const ends: number[] = [];
+    for (const event of events) {
+      if (event.kind !== kind) continue;
+      const time = eventTime(event);
+      // The narrowest marker lane is about 29 rem, so 8% separates 2 rem targets.
+      const gap = range ? (range.end - range.start) * 0.08 : 0;
+      let row = ends.findIndex(end => time - end > gap);
+      if (row < 0) row = ends.length;
+      ends[row] = time;
+      rows.set(eventKey(event), totalRows + row);
+    }
+    totalRows += ends.length;
+  }
+  return { rows, totalRows };
 }
 
 function eventTime(event: TimelineEvent) {
   return event.kind === 'incident' ? event.item.startMs : event.item.atMs;
 }
 
+function eventKey(event: TimelineEvent) {
+  return event.kind + ':' + event.item.itemId;
+}
+
+function requestedEvent() {
+  const params = new URL(window.location.href).searchParams;
+  for (const kind of eventKinds) {
+    const id = params.get(kind);
+    if (clipUuid(id)) return { kind, id };
+  }
+  return null;
+}
+
+function updateEventLink(event: TimelineEvent | null) {
+  const url = new URL(window.location.href);
+  for (const kind of eventKinds) url.searchParams.delete(kind);
+  if (event) url.searchParams.set(event.kind, event.item.itemId);
+  window.history.replaceState(window.history.state, '', url);
+}
+
 function eventLabel(event: TimelineEvent, items: LocalItem[]) {
   if (event.kind === 'incident') return `Incident · ${elapsedExact(event.item.startMs)}`;
+  if (event.kind === 'emergency') return `Emergency Mode · ${emergencyLabel(event.item)}`;
   const names = event.item.detectionIds.map((id) =>
     items.find((item): item is Detection => item.kind === 'detection' && item.itemId === id))
     .filter((item): item is Detection => item !== undefined)
@@ -200,11 +250,16 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
   const [range, setRange] = useState<TimelineRange | null>(null);
   const [selected, setSelected] = useState<TimelineEvent | null>(null);
   const [routeIncident, setRouteIncident] = useState<string | null>(null);
+  const [emergencies, setEmergencies] = useState<RecordedEmergency[]>([]);
+  const [emergencyRead, setEmergencyRead] = useState<'ready' | 'retry' | 'unavailable' | null>(null);
+  const [emergencyRetryCount, setEmergencyRetryCount] = useState(0);
+  const [replayEligible, setReplayEligible] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const [retryCount, setRetryCount] = useState(0);
   const timelineHeading = useRef<HTMLHeadingElement>(null);
   const panelHeading = useRef<HTMLHeadingElement>(null);
   const selectedTrigger = useRef<HTMLButtonElement | null>(null);
+  const directFocus = useRef<string | null>(null);
   const plot = useRef<HTMLDivElement>(null);
   const metricsRegion = useRef<HTMLElement>(null);
   const analyticsRetry = useRef<AbortController | null>(null);
@@ -253,16 +308,17 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
         const end = Math.max(1, sessionEnd(session, localEvidence.items));
         setEvidence(localEvidence);
         setDomain(end);
-        const requested = new URL(window.location.href).searchParams.get('incident');
+        const requested = requestedEvent();
         const saved = readClipOrigin(accountId, authorityId);
         const previousRange = saved?.kind === 'incident' && saved.sessionId === sessionId
-          && saved.incidentId === requested ? saved.range : null;
+          && requested?.kind === 'incident' && saved.incidentId === requested.id ? saved.range : null;
         setRange(previousRange ? clampRange(previousRange.start, previousRange.end - previousRange.start, end)
           : { start: 0, end });
-        const incident = localEvidence.items.find((item): item is Incident =>
-          item.kind === 'incident' && item.itemId === requested);
-        setRouteIncident(clipUuid(requested) ? requested : null);
-        setSelected(incident ? { kind: 'incident', item: incident } : null);
+        const event = timelineEvents(localEvidence.items).find((item) =>
+          item.kind === requested?.kind && item.item.itemId === requested.id);
+        setRouteIncident(requested?.kind === 'incident' ? requested.id : null);
+        directFocus.current = event && !previousRange ? eventKey(event) : null;
+        setSelected(event ?? null);
         setReviewReady(true);
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -280,6 +336,41 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
       analyticsRetry.current?.abort();
     };
   }, [accountId, authorityId, active, retryCount, sessionId]);
+
+  useEffect(() => {
+    if (!active || !reviewReady || record?.state !== 'ended') return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void read(replaySourcePath(sessionId), signal).then((value) => {
+      if (!signal.aborted) setReplayEligible(parseReplaySource(value).sessionId === sessionId);
+    }).catch(() => {
+      if (!signal.aborted) setReplayEligible(false);
+    });
+    return () => controller.abort();
+  }, [active, record, reviewReady, sessionId]);
+
+  useEffect(() => {
+    if (!active || !reviewReady || !record || !syntheticDispatch) return;
+    const controller = new AbortController();
+    void read('/sessions/' + encodeURIComponent(sessionId) + '/emergency/sequences', controller.signal)
+      .then((value) => {
+        if (controller.signal.aborted) return;
+        const recorded = readRecordedEmergencies(value.items, record.startedAt, domain);
+        setEmergencies(recorded);
+        setEmergencyRead('ready');
+        const requested = requestedEvent();
+        if (requested?.kind !== 'emergency') return;
+        const item = recorded.find((entry) => entry.itemId === requested.id);
+        if (item) {
+          const event = { kind: 'emergency' as const, item };
+          directFocus.current = eventKey(event);
+          setSelected(event);
+        }
+      }).catch((error) => {
+        if (!controller.signal.aborted) setEmergencyRead(canRetryRead(error) ? 'retry' : 'unavailable');
+      });
+    return () => controller.abort();
+  }, [active, domain, emergencyRetryCount, record, reviewReady, sessionId, syntheticDispatch]);
 
   useEffect(() => {
     if (!active || !record || analytics?.state !== 'pending' || !analytics.job) {
@@ -316,6 +407,15 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
   }, [headingRef, loading, record]);
 
   useLayoutEffect(() => {
+    if (loading || !directFocus.current || !reviewReady) return;
+    const target = Array.from(plot.current?.querySelectorAll<HTMLButtonElement>('[data-timeline-marker]') ?? [])
+      .find((button) => button.dataset.timelineMarker === directFocus.current);
+    directFocus.current = null;
+    selectedTrigger.current = target ?? null;
+    (target ?? panelHeading.current)?.focus();
+  }, [loading, reviewReady, selected]);
+
+  useLayoutEffect(() => {
     if (!restoreMetricsFocus.current) return;
     restoreMetricsFocus.current = false;
     metricsRegion.current?.focus({ preventScroll: true });
@@ -329,20 +429,17 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
   const warnings = items.filter((item): item is Warning => item.kind === 'warning');
   const acknowledgments = items.filter((item): item is WarningAcknowledgment =>
     item.kind === 'warningAcknowledgment');
-  const events = timelineEvents(items);
-  const visibleEvents = events.filter((event) => {
-    if (!range) return false;
-    return event.kind === 'incident'
-      ? event.item.startMs <= range.end && event.item.endMs >= range.start
-      : event.item.atMs >= range.start && event.item.atMs <= range.end;
-  });
-  const visibleEventIds = new Set(visibleEvents.map((event) => event.item.itemId));
+  const events = timelineEvents(items, emergencies);
+  const visibleEvents = events.filter((event) => range
+    && eventTime(event) >= range.start && eventTime(event) <= range.end);
+  const visibleEventIds = new Set(visibleEvents.map(eventKey));
   const rovingMarkerId = focusedMarker && visibleEventIds.has(focusedMarker)
     ? focusedMarker
-    : selected && visibleEventIds.has(selected.item.itemId) ? selected.item.itemId
-      : visibleEvents[0]?.item.itemId ?? null;
+    : selected && visibleEventIds.has(eventKey(selected)) ? eventKey(selected)
+      : visibleEvents[0] ? eventKey(visibleEvents[0]) : null;
   const selectedIncident = selected?.kind === 'incident' ? selected.item : null;
   const selectedWarning = selected?.kind === 'warning' ? selected.item : null;
+  const selectedEmergency = selected?.kind === 'emergency' ? selected.item : null;
   const relatedIncident = selectedWarning
     ? incidents.find((item) => item.itemId === selectedWarning.incidentId) ?? null : null;
   const hasUsableObservations = intervals.some((interval) => interval.status === 'usable');
@@ -401,7 +498,8 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     selectedTrigger.current = trigger;
     setRouteIncident(null);
     setSelected(event);
-    setAnnouncement(`${event.kind === 'incident' ? 'Incident' : 'Warning'} selected at ${elapsedExact(eventTime(event))}.`);
+    updateEventLink(event);
+    setAnnouncement(`${eventNames[event.kind]} selected at ${elapsedExact(eventTime(event))}.`);
   }
 
   function showSelectedDetails() {
@@ -411,12 +509,10 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
   function closeDetails() {
     const trigger = selectedTrigger.current;
     const marker = Array.from(plot.current?.querySelectorAll<HTMLButtonElement>('[data-timeline-marker]') ?? [])
-      .find((button) => button.dataset.timelineMarker === selected?.item.itemId);
+      .find((button) => selected && button.dataset.timelineMarker === eventKey(selected));
     selectedTrigger.current = null;
     setRouteIncident(null);
-    if (new URL(window.location.href).searchParams.has('incident')) {
-      window.history.replaceState(window.history.state, '', sessionHref('detail', sessionId));
-    }
+    updateEventLink(null);
     setSelected(null);
     (trigger?.isConnected ? trigger : marker ?? timelineHeading.current)?.focus();
   }
@@ -447,10 +543,11 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
       const status = parseAnalyticsStatus(analyticsValue);
       if (status.job && status.statusPath !== '/api/v1' + path) throw new GateProblem('invalid_analytics', undefined, 422);
       if (status.state === 'pending' && status.job) nextAnalyticsPoll(retryAfter);
-      if (status.result && (status.result.sessionId !== session.sessionId
-        || status.result.versions.catalog !== session.versions.catalog
-        || status.result.versions.model !== session.versions.model
-        || status.result.versions.policy !== session.versions.policy)) {
+      const review = status.state === 'ready' ? status.result : status.previousResult;
+      if (review && (review.sessionId !== session.sessionId
+        || review.versions.catalog !== session.versions.catalog
+        || review.versions.model !== session.versions.model
+        || review.versions.policy !== session.versions.policy)) {
         throw new GateProblem('invalid_analytics', undefined, 422);
       }
       restoreMetricsFocus.current = retryButton === document.activeElement;
@@ -465,7 +562,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
         return;
       }
       restoreMetricsFocus.current = failure === 'unavailable' && retryButton === document.activeElement;
-      if (!key) setAnalytics(null);
+      if (!key || failure === 'unavailable') setAnalytics(null);
       setAnalyticsFailure(failure);
     } finally {
       if (!signal.aborted) setAnalyticsLoading(false);
@@ -516,25 +613,33 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
   const fullDuration = record.endedAt
     ? Date.parse(record.endedAt) - Date.parse(record.startedAt) : null;
   const selectedStart = selected ? eventTime(selected) : null;
-  const selectedEnd = selected?.kind === 'incident' ? selected.item.endMs : selectedStart;
   const selectedOutOfRange = selected !== null && range !== null && selectedStart !== null
-    && (selectedStart < range.start || (selectedEnd ?? selectedStart) > range.end);
-  const analyticsReady = analytics?.state === 'ready';
+    && (selectedStart < range.start || selectedStart > range.end);
+  const displayedAnalytics = analytics?.state === 'ready' ? analytics.result : analytics?.previousResult;
+  const behaviorAnalysis = displayedAnalytics?.behaviorAnalysis ?? null;
+  const canStartAnalytics = fixtureAnalytics && record.versions.catalog === 'fixture-catalog-1'
+    && record.versions.model === 'fixture-model-1' && record.versions.policy === 'fixture-policy-1';
+  const canBackfill = canStartAnalytics && analytics?.state === 'ready'
+    && analytics.job?.state === 'ready' && behaviorAnalysis === null;
   const behaviors = [...new Set(detections.map((detection) => detection.behavior))].sort();
+  const markerLayout = placeTimelineMarkers(visibleEvents, range);
 
   return <div className="session-detail">
     <p>{startedAt} — {endedAt}</p>
     <p>
       {record.finalizationKind === 'interrupted' ? 'Interrupted · ' : ''}
-      {analyticsReady ? 'Ready' : sessionStateLabel(record)} · Catalog {record.versions.catalog} · Model {record.versions.model} · Policy {record.versions.policy}
+      {displayedAnalytics ? 'Ready' : sessionStateLabel(record)} · Catalog {record.versions.catalog} · Model {record.versions.model} · Policy {record.versions.policy}
     </p>
     {fullDuration !== null && Number.isFinite(fullDuration) && fullDuration >= 0
       && <p>Session duration: {durationExact(fullDuration)}</p>}
-    {(analyticsLoading || !analyticsReady) && <div className="profile-actions">
-      <p role="status">{analyticsLoading && analyticsReady ? 'Refreshing analytics. Showing the previous validated result.'
-        : analyticsMessage(analytics, analyticsFailure, analyticsLoading)}</p>
-      {fixtureAnalytics && record.versions.catalog === 'fixture-catalog-1'
-        && record.versions.model === 'fixture-model-1' && record.versions.policy === 'fixture-policy-1'
+    {replayEligible && <p><Link href={whatIfSourceHref(sessionId)} prefetch={false}>What-If</Link></p>}
+    {(analyticsLoading || analyticsFailure || !displayedAnalytics || analytics?.previousResult) && <div className="profile-actions">
+      <p role="status">
+        {displayedAnalytics && (analyticsLoading || analytics?.state === 'pending')
+          ? 'Calculating behavior evidence. Showing the previous validated full-session metrics.'
+          : analyticsMessage(analytics, analyticsFailure, analyticsLoading)}
+      </p>
+      {canStartAnalytics
         && (!analytics?.job && analytics?.state === 'unavailable')
         && <button className="entry-action entry-secondary" type="button"
           onClick={(event) => startAnalytics(event.currentTarget)} disabled={analyticsLoading}>
@@ -545,9 +650,13 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
         {analyticsLoading ? 'Retrying analytics…' : 'Retry analytics'}
       </button>}
     </div>}
+    {canBackfill && <button className="entry-action entry-secondary" type="button"
+      onClick={(event) => startAnalytics(event.currentTarget)} disabled={analyticsLoading}>
+      Calculate behavior evidence
+    </button>}
 
     <section ref={metricsRegion} tabIndex={-1} aria-label="Full-session metrics" className="session-kpis">
-      {analyticsReady && analytics.result ? <SessionMetricCards analytics={analytics.result} heading="h2" />
+      {displayedAnalytics ? <SessionMetricCards analytics={displayedAnalytics} heading="h2" />
         : metricTitles.map((title) => <article key={title}>
           <h2>{title}</h2>
           <strong>{analyticsLoading || analytics?.state === 'pending' ? 'Pending' : 'Unavailable'}</strong>
@@ -568,9 +677,13 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
       {range && <p><strong>Visible range</strong> {elapsedExact(range.start)} — {elapsedExact(range.end)}</p>}
 
       {evidence.state !== 'available' && <p role="status">{evidenceMessage(evidence)}</p>}
-      {noDetectionsDuringUsableObservation && <p role="status">No detections recorded during usable observation.</p>}
+      {noDetectionsDuringUsableObservation && !behaviorAnalysis && <p role="status">No detections recorded during usable observation.</p>}
       {noUsableObservations && <p role="status">No usable observations. No usable-feed interval is present in this session’s local evidence.</p>}
-      {range && items.length > 0 && <div className="timeline-scroll" role="region" aria-label="Timeline plot">
+      {syntheticDispatch && emergencyRead === 'retry' && <p>Recorded emergency evidence could not be loaded.{' '}
+        <button type="button" onClick={() => setEmergencyRetryCount((count) => count + 1)}>Retry emergency evidence</button>
+      </p>}
+      {syntheticDispatch && emergencyRead === 'unavailable' && <p>Recorded emergency evidence is unavailable.</p>}
+      {range && (items.length > 0 || emergencies.length > 0) && <div className="timeline-scroll" role="region" aria-label="Timeline plot">
         <ul className="timeline-legend" aria-label="Timeline marks">
           <li><span className="timeline-swatch timeline-usable" />Usable observation</li>
           <li><span className="timeline-swatch timeline-deliberatePause" />Deliberate pause</li>
@@ -578,6 +691,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
           <li><span className="timeline-swatch timeline-cues-unavailable" />Behavior cues unavailable</li>
           <li><span className="timeline-swatch timeline-marker-incident">I</span>Incident</li>
           <li><span className="timeline-swatch timeline-marker-warning">W</span>Warning</li>
+          {emergencies.length > 0 && <li><span className={`timeline-swatch ${reviewStyles.emergency}`}>E</span>Emergency Mode</li>}
         </ul>
         <div className="timeline-grid" ref={plot} onKeyDown={moveMarker}>
           <div className="timeline-row">
@@ -616,39 +730,45 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
             </div>
           </div>)}
           <div className="timeline-row">
-            <strong>Incidents and warnings</strong>
-            <div className="timeline-lane timeline-event-lane" aria-label="Incident and warning markers">
-              {visibleEvents.map((event) => <button key={event.item.itemId} type="button"
-                data-timeline-marker={event.item.itemId}
-                tabIndex={rovingMarkerId === event.item.itemId ? 0 : -1}
-                aria-pressed={selected?.item.itemId === event.item.itemId}
+            <strong>Recorded events</strong>
+            <div className="timeline-lane timeline-event-lane" aria-label="Recorded event markers"
+              style={{ minHeight: `${Math.max(1, markerLayout.totalRows) * 2.75}rem` }}>
+              {visibleEvents.map((event) => <button key={eventKey(event)} type="button"
+                data-timeline-marker={eventKey(event)}
+                tabIndex={rovingMarkerId === eventKey(event) ? 0 : -1}
+                aria-pressed={selected !== null && eventKey(selected) === eventKey(event)}
                 aria-label={eventLabel(event, items)}
-                className={`timeline-marker timeline-marker-${event.kind}`}
-                style={pointStyle(eventTime(event), range)}
-                onFocus={() => setFocusedMarker(event.item.itemId)}
-                onClick={(click) => selectEvent(event, click.currentTarget)}>{event.kind === 'incident' ? 'I' : 'W'}</button>)}
+                title={`${elapsedExact(eventTime(event))} · ${eventLabel(event, items)}`}
+                className={`timeline-marker timeline-marker-${event.kind}${event.kind === 'emergency' ? ' ' + reviewStyles.emergency : ''}`}
+                style={{ ...pointStyle(eventTime(event), range),
+                  insetBlockStart: `${0.25 + (markerLayout.rows.get(eventKey(event)) ?? 0) * 2.75}rem` }}
+                onFocus={() => setFocusedMarker(eventKey(event))}
+                onClick={(click) => selectEvent(event, click.currentTarget)}>{eventMarks[event.kind]}</button>)}
             </div>
           </div>
         </div>
       </div>}
-      {items.length === 0 && <p>No timeline lanes are available without readable local evidence.</p>}
+      {items.length === 0 && emergencies.length === 0 && <p>No timeline lanes are available without readable evidence.</p>}
 
       {items.length > 0 && <details>
         <summary>Exact observation intervals and detection spans</summary>
         <div className="timeline-table-scroll" role="region" aria-label="Exact interval evidence">
           <table>
-            <thead><tr><th scope="col">Evidence</th><th scope="col">Start</th><th scope="col">End</th><th scope="col">Duration</th></tr></thead>
+            <thead><tr><th scope="col">Evidence</th><th scope="col">Start</th><th scope="col">End</th><th scope="col">Duration</th><th scope="col">Recorded cues</th></tr></thead>
             <tbody>
               {intervals.map((item) => <tr key={item.itemId}>
                 <th scope="row">{item.status === 'usable' ? 'Usable observation'
                   : item.status === 'deliberatePause' ? 'Deliberate pause' : 'Observation lost'}</th>
                 <td>{elapsedExact(item.startMs)}</td><td>{elapsedExact(item.endMs)}</td>
                 <td>{durationExact(item.endMs - item.startMs)}</td>
+                <td>{item.status === 'usable' ? item.observableBehaviors
+                  .map((behavior) => behaviorLabels[behavior] ?? behavior).join(', ') || 'Unavailable' : 'Paused'}</td>
               </tr>)}
               {detections.map((item) => <tr key={item.itemId}>
                 <th scope="row">{behaviorLabels[item.behavior] ?? item.behavior} detection</th>
                 <td>{elapsedExact(item.startMs)}</td><td>{elapsedExact(item.endMs)}</td>
                 <td>{durationExact(item.endMs - item.startMs)}</td>
+                <td>Confidence {item.confidence}</td>
               </tr>)}
             </tbody>
           </table>
@@ -683,11 +803,12 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
         const associated = selectedIncident.detectionIds
           .map((id) => detections.find((item) => item.itemId === id)).filter((item): item is Detection => item !== undefined);
         const overlaps = associated.flatMap((left, index) => associated.slice(index + 1).map((right) => ({
-          left, right, duration: Math.max(0, Math.min(left.endMs, right.endMs) - Math.max(left.startMs, right.startMs)),
-        })));
+          left, right, duration: Math.min(left.endMs, right.endMs) - Math.max(left.startMs, right.startMs),
+        }))).filter(({ duration }) => duration > 0);
         return overlaps.length ? overlaps.map(({ left, right, duration }) => <p key={`${left.itemId}:${right.itemId}`}>
           Overlap: {durationExact(duration)} · {behaviorLabels[left.behavior] ?? left.behavior} and {behaviorLabels[right.behavior] ?? right.behavior}
-        </p>) : <p>No overlap evidence is available.</p>;
+        </p>) : <p>{associated.length === selectedIncident.detectionIds.length
+          ? 'No positive overlap was recorded.' : 'Overlap evidence is incomplete.'}</p>;
       })()}
       {warnings.filter((warning) => warning.incidentId === selectedIncident.itemId).map((warning) =>
         <p key={warning.itemId}>{eventLabel({ kind: 'warning', item: warning }, items)} · severity {warning.level}</p>)}
@@ -703,6 +824,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     </section>}
 
     {routeIncident && !selectedIncident && <>
+      <p role="status">Incident timeline evidence is unavailable on this device.</p>
       {syntheticDispatch && active && <IncidentContactAttempts key={'contact-attempts-' + routeIncident}
         sessionId={sessionId} incidentId={routeIncident} request={request} />}
       <IncidentClip key={'clip-' + routeIncident} accountId={accountId} authorityId={authorityId}
@@ -732,15 +854,48 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
       </div>
     </section>}
 
+    {selectedEmergency && <section aria-labelledby="emergency-evidence-heading" className="incident-evidence">
+      <h2 id="emergency-evidence-heading" ref={panelHeading} tabIndex={-1}>Emergency Mode details · {elapsedExact(selectedEmergency.atMs)}</h2>
+      <ol>
+        {selectedEmergency.startedAt
+          ? <li>Countdown started at {elapsedExact(selectedEmergency.atMs)} · {localDateTime(selectedEmergency.startedAt)}</li>
+          : <li>No countdown start was recorded.</li>}
+        {selectedEmergency.stoppedAt && <li>{emergencyLabel(selectedEmergency)} · {localDateTime(selectedEmergency.stoppedAt)}</li>}
+      </ol>
+      <h3>Contact attempts</h3>
+      <RecordedContactAttempts attempts={selectedEmergency.attempts} />
+      {selectedEmergency.incidentId && <Link href={sessionHref('detail', sessionId)
+        + '&incident=' + encodeURIComponent(selectedEmergency.incidentId)} prefetch={false}
+        onClick={(click) => {
+          if (click.button !== 0 || click.ctrlKey || click.metaKey || click.altKey || click.shiftKey) return;
+          const linked = events.find((event) => event.kind === 'incident' && event.item.itemId === selectedEmergency.incidentId);
+          if (!linked) return;
+          click.preventDefault();
+          setSelected(linked);
+          updateEventLink(linked);
+          if (range && (eventTime(linked) < range.start || eventTime(linked) > range.end)) {
+            const width = range.end - range.start;
+            updateRange(clampRange(eventTime(linked) - width / 2, width, domain), 'Related incident in view');
+          }
+          directFocus.current = eventKey(linked);
+        }}>Review related incident</Link>}
+      <div className="profile-actions">
+        {selectedOutOfRange && <button type="button" onClick={returnToSelected}>Back to selected time</button>}
+        <button type="button" onClick={closeDetails}>Close details</button>
+      </div>
+    </section>}
+
     <section aria-labelledby="event-list-heading">
       <h2 id="event-list-heading">Visible range events</h2>
-      {visibleEvents.length ? <ol>{visibleEvents.map((event) => <li key={event.item.itemId}>
-        <button type="button" aria-pressed={selected?.item.itemId === event.item.itemId}
+      {visibleEvents.length ? <ol>{visibleEvents.map((event) => <li key={eventKey(event)}>
+        {event.kind !== 'incident' && <span>{elapsedExact(eventTime(event))} · </span>}
+        <button type="button" aria-pressed={selected !== null && eventKey(selected) === eventKey(event)}
           onClick={(click) => selectEvent(event, click.currentTarget)}>{eventLabel(event, items)}</button>
-        {selected?.item.itemId === event.item.itemId
+        {selected !== null && eventKey(selected) === eventKey(event)
           && <button type="button" onClick={showSelectedDetails}>Read selected details</button>}
-      </li>)}</ol> : <p>No incidents or warnings in the visible range.</p>}
+      </li>)}</ol> : <p>No recorded events in the visible range.</p>}
     </section>
+    <SessionBehaviorAnalysis analysis={behaviorAnalysis} />
 
     <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
     <div className="session-actions"><Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>{deleteAction}</div>

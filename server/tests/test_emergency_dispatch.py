@@ -129,11 +129,35 @@ def test_active_tab_claims_one_attempt_and_can_read_the_durable_result(monitorin
     status = f"{path}/sequences/{sequence['sequenceId']}"
     assert client.get(status, headers=driver).json()["attempts"] == [sent.json()]
     assert client.get(status, headers=other).status_code == 404
+    recorded = client.get(path + "/sequences", headers=driver)
+    assert recorded.headers["cache-control"] == "private, no-store"
+    assert recorded.json()["items"] == [{
+        "sequenceId": sequence["sequenceId"], "incidentId": sequence["incidentId"],
+        "startedAt": target["countdownStartedAt"], "stoppedAt": None, "stopReason": None,
+        "attempts": [sent.json()],
+    }]
+    assert client.get(path + "/sequences", headers=other).status_code == 404
     incident_status = path + "/attempts?incidentId=" + sequence["incidentId"]
     assert client.get(incident_status, headers=driver).json()["attempts"] == [sent.json()]
     assert client.get(incident_status, headers=other).status_code == 404
     assert client.post(path + "/attempts", headers=driver, json=confirmation).status_code == 409
     assert len(synthetic_recipient.deliveries) == 1
+
+def test_recorded_sequence_preserves_first_invalidation(monitoring, synthetic_recipient):
+    client, driver, _, path, _, sequence = monitoring
+    begin(monitoring, synthetic_recipient)
+    invalidation = f"{path}/sequences/{sequence['sequenceId']}/invalidation"
+    for reason in ("canceled", "recovered"):
+        assert client.put(invalidation, headers=driver, json={
+            "monitoringTabId": sequence["monitoringTabId"], "reason": reason,
+        }).status_code == 204
+    item, = client.get(path + "/sequences", headers=driver).json()["items"]
+    assert item["sequenceId"] == sequence["sequenceId"]
+    assert item["stopReason"] == "canceled"
+    assert datetime.fromisoformat(item["stoppedAt"]) == synthetic_recipient.now()
+    assert item["attempts"] == []
+    assert synthetic_recipient.deliveries == []
+
 
 @pytest.mark.parametrize("change", [
     "otherTab", "expired", "staleCamera", "cameraLost", "revoked", "canceled", "recovered",
@@ -530,6 +554,8 @@ def test_receipts_keep_acceptance_pending_and_late_bounce_does_not_reopen(
         latest = restarted.get(incident_url, headers=driver).json()["attempts"]
         assert [row["state"] for row in latest] == ["failed", "failed"]
         assert [item["state"] for item in latest[1]["updates"]] == ["accepted", "delivered", "failed"]
+        archived = restarted.get(path + "/sequences", headers=driver).json()["items"]
+        assert archived[0]["attempts"] == latest
         assert restarted.get(status_path, headers=driver).json()["nextTarget"] is None
     assert len(synthetic_recipient.deliveries) == 2
 

@@ -1,6 +1,7 @@
-import { createHash, randomUUID, sign } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { webmFrame, webmHeader } from '../app/account/clip-webm';
+import { corsHeaders, fixtureIdentity, respondToPreflight, signInFixture } from './analysis-fixture';
 
 const origin = process.env.RAFIQ_LANDING_PENDING_ORIGIN;
 const accountApi = 'https://accounts.example.test/api/v1/account';
@@ -18,16 +19,6 @@ const canonicalUuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
 test.beforeEach(() => {
   test.skip(!origin || !process.env.RAFIQ_LOCAL_CLERK_KEY, 'Requires the isolated local web fixture.');
 });
-
-const corsHeaders = {
-  'access-control-allow-origin': origin ?? '*',
-  'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-  'access-control-allow-headers': 'authorization, content-type',
-};
-
-function respondToPreflight(route: Route) {
-  return route.fulfill({ status: 204, headers: corsHeaders, body: '' });
-}
 
 test('EME-01 manages private emergency settings with keyboard and lost responses', async ({ page, browser, request }) => {
   test.skip(!durableReviewApi, 'Requires the authenticated PostgreSQL browser fixture.');
@@ -273,83 +264,6 @@ test('EME-01 exposes saved destinations and all eligibility reasons to assistive
   await page.reload();
   await expect.poll(async () => order.ariaSnapshot()).toContain('Saved Eligible');
 });
-
-function fixtureIdentity(driver: string) {
-  const userId = 'user_' + driver;
-  const sessionId = 'sess_' + driver;
-  const now = Math.floor(Date.now() / 1000);
-  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  const data = encode({ alg: 'RS256', typ: 'JWT', kid: 'synthetic', cat: 'cl_B7d4PD111AAA' }) + '.' + encode({
-    sub: userId, sid: sessionId, iss: 'https://clerk.example.test', azp: origin,
-    iat: now, nbf: now - 10, exp: now + 300, sts: 'active',
-  });
-  const token = data + '.' + sign('RSA-SHA256', Buffer.from(data), process.env.RAFIQ_LOCAL_CLERK_KEY!).toString('base64url');
-  return { userId, sessionId, token, now };
-}
-
-async function signInFixture(page: Page, driver: string) {
-  const { userId, sessionId, token, now } = fixtureIdentity(driver);
-  await page.context().addCookies([
-    { url: origin!, name: '__session', value: token },
-    { url: origin!, name: '__client_uat', value: String(now) },
-  ]);
-  await page.route('https://clerk.example.test/**', (route) => route.abort());
-  await page.route('https://accounts.example.test/api/v1/recording-consent', (route) => route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: {
-    revision: 'consent-0',
-    settings: { enabled: false, behaviors: [], preSeconds: 3, postSeconds: 3 },
-    catalog: {
-      version: 'phase-1-fixture-1',
-      behaviors: { drowsiness: 'Drowsiness', distraction: 'Distraction', phoneUse: 'Phone use', eating: 'Eating', drinking: 'Drinking' },
-    },
-  } }));
-  await page.addInitScript(({ userId, sessionId, token }) => {
-    const authority = (userId: string, sessionId: string, token: string) => {
-      const session = {
-        id: sessionId, status: 'active', getToken: async () => token,
-        lastActiveToken: { jwt: { claims: { sub: userId, sid: sessionId, sts: 'active' } } },
-      };
-      return {
-        client: { sessions: [session] }, session, organization: null,
-        user: {
-          id: userId, deleteSelfEnabled: false,
-          primaryEmailAddress: { id: 'idn_synthetic', emailAddress: 'verification@example.test' },
-        },
-      };
-    };
-    const currentToken = document.cookie.split('; ').find((cookie) => cookie.startsWith('__session='))?.slice(10);
-    const claims = currentToken && JSON.parse(atob(currentToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-    let resources = claims ? authority(claims.sub, claims.sid, currentToken!) : authority(userId, sessionId, token);
-    const listeners = new Set<(resources: object) => void>();
-    const clerk = {
-      loaded: true, ...resources,
-      __internal_lastEmittedResources: resources,
-      on(event: string, listener: (status: string) => void) {
-        if (event === 'status') queueMicrotask(() => listener('ready'));
-      },
-      off() {},
-      addListener(listener: (resources: object) => void) {
-        listeners.add(listener);
-        queueMicrotask(() => listener(resources));
-        return () => listeners.delete(listener);
-      },
-      mountUserProfile(node: HTMLElement) { node.textContent = 'Synthetic Clerk identity settings'; },
-      unmountUserProfile(node: HTMLElement) { node.textContent = ''; },
-      async signOut({ redirectUrl }: { redirectUrl: string }) {
-        document.cookie = '__session=; path=/; max-age=0';
-        document.cookie = '__client_uat=; path=/; max-age=0';
-        window.location.assign(redirectUrl);
-      },
-    };
-    Object.defineProperty(window, 'Clerk', { value: clerk });
-    window.addEventListener('rafiq-fixture-switch', (event) => {
-      const detail = (event as CustomEvent<{ userId: string; sessionId: string; token: string }>).detail;
-      resources = authority(detail.userId, detail.sessionId, detail.token);
-      Object.assign(clerk, resources, { __internal_lastEmittedResources: resources });
-      for (const listener of listeners) listener(resources);
-    });
-  }, { userId, sessionId, token });
-  return token;
-}
 
 async function installCamera(page: Page, initial: 'granted' | 'denied', dark = false) {
   await page.addInitScript(({ cameraId, initial, dark }) => {
@@ -1813,13 +1727,23 @@ test('D07 decrypts local timeline evidence and keeps full-session metrics invari
   await page.goto(origin + '/healthz');
   await seedLocalEvidence(page, record.sessionId, evidence);
   await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) =>
-    route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: readyAnalytics(record, [
-      { code: 'monitoredMs', value: 15000, unit: 'ms', denominator: null },
-      { code: 'incidents', value: 1, unit: 'count', denominator: null },
-      { code: 'behaviorDurationMs', value: 5000, unit: 'ms', denominator: null },
-      { code: 'coverage', value: 0.8, unit: 'ratio', denominator: 15000 },
-      { code: 'warnings', value: 1, unit: 'count', denominator: null },
-    ]) }));
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: (() => {
+      const ready = readyAnalytics(record, [
+        { code: 'monitoredMs', value: 15000, unit: 'ms', denominator: null },
+        { code: 'incidents', value: 1, unit: 'count', denominator: null },
+        { code: 'behaviorDurationMs', value: 5000, unit: 'ms', denominator: null },
+        { code: 'coverage', value: 0.8, unit: 'ratio', denominator: 15000 },
+        { code: 'warnings', value: 1, unit: 'count', denominator: null },
+      ]);
+      return { ...ready, result: { ...ready.result, behaviors: ['drowsiness', 'phoneUse'], behaviorAnalysis: {
+        breakdown: [
+          { behavior: 'drowsiness', count: 1, durationMs: 3000 },
+          { behavior: 'phoneUse', count: 1, durationMs: 3000 },
+        ],
+        distribution: { kind: 'individual', sampleSize: 2,
+          samples: [{ behavior: 'drowsiness', durationMs: 3000 }, { behavior: 'phoneUse', durationMs: 3000 }] },
+      } } };
+    })() }));
 
   await page.goto(origin + '/account/detail?session=' + record.sessionId);
   const main = page.getByRole('main');
@@ -1834,9 +1758,19 @@ test('D07 decrypts local timeline evidence and keeps full-session metrics invari
   const incidents = metrics.getByRole('heading', { name: 'Incidents' }).locator('xpath=..');
   await expect(incidents.getByText('1 count')).toBeVisible();
   const beforeZoom = await metrics.innerText();
+  const breakdown = main.getByRole('region', { name: 'Behavior breakdown' });
+  await breakdown.getByRole('radio', { name: 'Count' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(breakdown.getByRole('radio', { name: 'Duration' })).toBeChecked();
+  await breakdown.getByText('Exact behavior breakdown').click();
+  await expect(breakdown.getByRole('row', { name: 'Drowsiness 1 3.000 s' })).toBeVisible();
+  await main.getByText('Exact detection durations').click();
+  await expect(main.getByRole('row', { name: 'Phone use 3.000 s' })).toBeVisible();
+  const beforeBreakdown = await breakdown.innerText();
   await main.getByRole('button', { name: 'Zoom in' }).click();
   await expect(main.getByText('Visible range', { exact: true })).toBeVisible();
   expect(await metrics.innerText()).toBe(beforeZoom);
+  expect(await breakdown.innerText()).toBe(beforeBreakdown);
   await main.getByRole('button', { name: 'Reset zoom' }).click();
   const eventMarkers = main.locator('.timeline-event-lane [data-timeline-marker]');
   const incidentMarker = main.locator('.timeline-event-lane .timeline-marker-incident');
@@ -1865,6 +1799,10 @@ test('D07 decrypts local timeline evidence and keeps full-session metrics invari
   await expect(drowsinessMeasurements).toContainText('eyeClosure=0.6 ratio');
   await expect(drowsinessMeasurements).toContainText('Some recorded supporting measurements are unavailable.');
   await expect(drowsinessMeasurements).not.toContainText('unrelatedCue');
+  await expect(page).toHaveURL(new RegExp('incident=' + incidentId));
+  await page.reload();
+  await expect(incidentMarker).toBeFocused();
+  await expect(main.getByRole('heading', { name: 'Incident details' })).toBeVisible();
   await page.setViewportSize({ width: 320, height: 900 });
   const pageWidth = await page.evaluate(() => ({
     viewport: document.documentElement.clientWidth,
@@ -1950,6 +1888,77 @@ test('D08 shows resolved incident evidence and returns a warning to the visible 
   await expect(warningRow).toBeFocused();
 });
 
+test('D08 distinguishes provider acceptance, confirmed delivery and a canceled sequence', async ({ page }) => {
+  await signInFixture(page, 'd08-recorded-emergency');
+  const record = { ...endedRecord(), analyticsState: 'ready' };
+  await summaryFixture(page, record);
+  await page.route(accountApi + '/session-context**', (route) => route.request().method() === 'OPTIONS'
+    ? respondToPreflight(route) : route.fulfill({ json: {
+      destination: 'summary', accountId: syntheticAccount, acceptedVersion: 'controlled-use-1',
+      sessionId: record.sessionId, state: 'ended', syntheticDispatch: true,
+    } }));
+  const canceled = randomUUID();
+  const delivered = randomUUID();
+  const instant = (seconds: number) => new Date(Date.parse(String(record.startedAt)) + seconds * 1000).toISOString();
+  await page.route(sessionsApi + '/' + record.sessionId + '/emergency/sequences', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: { items: [
+      { sequenceId: canceled, incidentId: randomUUID(), startedAt: instant(3), stoppedAt: instant(4),
+        stopReason: 'canceled', attempts: [] },
+      { sequenceId: randomUUID(), incidentId: null, startedAt: null, stoppedAt: instant(3),
+        stopReason: 'paused', attempts: [] },
+      { sequenceId: delivered, incidentId: randomUUID(), startedAt: instant(6), stoppedAt: null,
+        stopReason: null, attempts: [{
+          attemptId: randomUUID(), channel: 'email', contactOrder: 1, state: 'delivered', updatedAt: instant(23),
+          updates: [{ state: 'accepted', updatedAt: instant(21) }, { state: 'delivered', updatedAt: instant(23) }],
+        }] },
+    ] } }));
+  await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  const main = page.getByRole('main');
+  const pane = main.getByRole('region', { name: 'Emergency Mode details' });
+  await main.getByRole('region', { name: 'Timeline plot' }).getByRole('button', { name: 'Emergency Mode · Canceled' }).click();
+  await expect(pane).toContainText('Countdown started at 0:00:03.000');
+  await expect(pane).toContainText('No contact attempt was recorded.');
+  await main.getByRole('region', { name: 'Timeline plot' }).getByRole('button', { name: 'Emergency Mode · Monitoring paused' }).click();
+  await expect(pane).toContainText('No countdown start was recorded.');
+  await main.getByRole('region', { name: 'Visible range events' })
+    .getByRole('button', { name: 'Emergency Mode · Countdown recorded' }).click();
+  await expect(pane).toContainText('Contact 1 · Email · Delivered');
+  await pane.getByText('Delivery updates', { exact: true }).click();
+  await expect(pane.getByText(/^Accepted ·/)).toBeVisible();
+  await expect(pane.getByText(/^Delivered ·/)).toBeVisible();
+  await expect(page).toHaveURL(new RegExp('emergency=' + delivered));
+});
+
+test('D07 displays the exact binned distribution and distinguishes zero from unavailable', async ({ page }) => {
+  await signInFixture(page, 'd07-binned-distribution');
+  const record = { ...endedRecord(), analyticsState: 'ready' };
+  await summaryFixture(page, record);
+  const ready = readyAnalytics(record, [{ code: 'monitoredMs', value: 30000, unit: 'ms', denominator: null }]);
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route) : route.fulfill({ json: {
+      ...ready, result: { ...ready.result, behaviors: ['drowsiness', 'drinking', 'distraction'], behaviorAnalysis: {
+        breakdown: [
+          { behavior: 'drowsiness', count: 31, durationMs: 30000 },
+          { behavior: 'drinking', count: 0, durationMs: 0 },
+          { behavior: 'distraction', count: null, durationMs: null },
+        ],
+        distribution: { kind: 'binned', sampleSize: 31, bins: [
+          { behavior: 'drowsiness', counts: [3, 7, 9, 11, 1] },
+          { behavior: 'drinking', counts: [0, 0, 0, 0, 0] },
+        ] },
+      } },
+    } }));
+  await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  const distribution = page.getByRole('region', { name: 'Detection duration distribution' });
+  await expect(distribution).toContainText('Full session · n = 31');
+  await expect(distribution.getByRole('row', { name: 'Drowsiness 3 7 9 11 1' })).toBeVisible();
+  await expect(distribution.getByRole('columnheader', { name: '30 s or longer' })).toBeVisible();
+  const breakdown = page.getByRole('region', { name: 'Behavior breakdown' });
+  await breakdown.getByText('Exact behavior breakdown').click();
+  await expect(breakdown.getByRole('row', { name: 'Drinking 0 0.000 s' })).toBeVisible();
+  await expect(breakdown.getByRole('row', { name: 'Distraction Unavailable Unavailable' })).toBeVisible();
+});
+
 test('D07 preserves loaded session evidence and range when analytics fail transiently', async ({ page }) => {
   await signInFixture(page, 'd07-analytics-retry');
   const record = { ...endedRecord(), analyticsState: 'ready' };
@@ -2003,6 +2012,45 @@ test('D07 preserves loaded session evidence and range when analytics fail transi
   await expect(retry).toHaveCount(0);
   expect(analyticsReads).toBe(2);
   await expect(main.getByRole('region', { name: 'Full-session metrics' })).toBeFocused();
+});
+
+test('D07 keeps the ready KPI result while an older calculation gains behavior evidence', async ({ page }) => {
+  await signInFixture(page, 'd07-behavior-backfill');
+  const record = { ...endedRecord(), analyticsState: 'ready',
+    versions: { catalog: 'fixture-catalog-1', model: 'fixture-model-1', policy: 'fixture-policy-1' } };
+  await summaryFixture(page, record);
+  const statusPath = '/api/v1/sessions/' + record.sessionId + '/analytics';
+  const prior = readyAnalytics(record, [{ code: 'monitoredMs', value: 30000, unit: 'ms', denominator: null }]);
+  const oldJob = randomUUID();
+  const newJob = randomUUID();
+  let phase: 'prior' | 'pending' | 'ready' = 'prior';
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    if (route.request().method() === 'POST') phase = 'pending';
+    if (phase === 'prior') return route.fulfill({ json: { ...prior, job: { jobId: oldJob, state: 'ready' }, statusPath } });
+    if (phase === 'pending') return route.fulfill({ json: {
+      state: 'pending', result: null, previousResult: prior.result,
+      job: { jobId: newJob, state: 'processing' }, statusPath,
+    } });
+    return route.fulfill({ json: {
+      ...prior, job: { jobId: newJob, state: 'ready' }, statusPath,
+      result: { ...prior.result,
+        behaviorAnalysis: { breakdown: [{ behavior: 'drowsiness', count: 0, durationMs: 0 }],
+          distribution: { kind: 'individual', sampleSize: 0, samples: [] } },
+      },
+    } });
+  });
+  await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  const metrics = page.getByRole('region', { name: 'Full-session metrics' });
+  await expect(metrics.getByText('30,000 ms')).toBeVisible();
+  await page.getByRole('button', { name: 'Calculate behavior evidence' }).click();
+  await expect(page.getByText('Calculating behavior evidence. Showing the previous validated full-session metrics.')).toBeVisible();
+  await expect(metrics.getByText('30,000 ms')).toBeVisible();
+  await page.reload();
+  await expect(metrics.getByText('30,000 ms')).toBeVisible();
+  phase = 'ready';
+  await expect(page.getByRole('region', { name: 'Detection duration distribution' })).toContainText('n = 0');
+  await expect(metrics.getByText('30,000 ms')).toBeVisible();
 });
 
 test('D07 opens the authorized timeline while analytics are loading and rejects a mismatched result', async ({ page }) => {

@@ -14,6 +14,7 @@ from fixture.sessions import SessionProblem, owned_session
 FORMAT_VERSION = 1
 METHOD_VERSION = "session-summary-v1"
 RESULT_VERSION = "session-summary-result-v1"
+BEHAVIOR_ANALYSIS_VERSION = 1
 FIXTURE_VERSIONS = {"catalog": "fixture-catalog-1", "model": "fixture-model-1", "policy": "fixture-policy-1"}
 BEHAVIORS = ["drowsiness", "distraction", "phoneUse", "eating", "drinking"]
 MAX_START_BYTES = 4096
@@ -36,6 +37,10 @@ class AnalyticsStart(BaseModel):
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def revision_for(encoded: str) -> str:
+    return "sha256:" + sha256(encoded.encode()).hexdigest()
 
 
 def authority_revision(connection):
@@ -73,10 +78,23 @@ def session_snapshot(connection, owner, session_id, source):
         "items": [{"id": str(item.item_id), "kind": item.kind, "payload": item.payload, "endMs": item.end_ms}
                   for item in items],
     }
+    legacy_revision = revision_for(canonical(snapshot))
+    snapshot["behaviorAnalysisVersion"] = BEHAVIOR_ANALYSIS_VERSION
     encoded = canonical(snapshot)
     if len(items) > 1024 or len(encoded.encode()) > MAX_R_BYTES:
         raise SessionProblem(413, "analytics_input_too_large", "The fixture session exceeds the analytics input limit")
-    return encoded, "sha256:" + sha256(encoded.encode()).hexdigest()
+    return encoded, revision_for(encoded), legacy_revision
+
+
+def find_analysis_jobs(connection, owner, source, authority, *, revisions: tuple[str, ...] = ()):
+    revision_filter = " AND input_revision = ANY(:revisions)" if revisions else ""
+    return connection.execute(text(f"""
+        SELECT {JOB_FIELDS} FROM rafiq_fixture.session_analysis_jobs
+        WHERE session_id = :session AND driver_id = :owner AND authority_revision = :authority
+          AND source_finalization = :finalization {revision_filter}
+        ORDER BY updated_at DESC, id DESC LIMIT 2
+    """), {"session": source["id"], "owner": owner, "authority": authority,
+           "finalization": source["finalization_fingerprint"], "revisions": list(revisions)}).mappings().all()
 
 
 def start_analysis(connection: Connection, owner: UUID, session_id: UUID, key: UUID):
@@ -94,13 +112,16 @@ def start_analysis(connection: Connection, owner: UUID, session_id: UUID, key: U
     """), {"owner": owner, "key": key}).mappings().one_or_none()
     if prior and prior.session_id != session_id:
         raise SessionProblem(409, "idempotency_conflict", "The request identity belongs to different analytics inputs")
-    snapshot, revision = session_snapshot(connection, owner, session_id, source)
+    snapshot, revision, legacy_revision = session_snapshot(connection, owner, session_id, source)
     if prior:
         if prior.authority_revision != authority:
             raise SessionProblem(404, "resource_unavailable", "Analytics job unavailable")
-        if prior.input_revision != revision:
+        if prior.input_revision not in (revision, legacy_revision):
             raise SessionProblem(409, "idempotency_conflict", "The request identity belongs to different analytics inputs")
-        return prior
+        if prior.input_revision == legacy_revision or prior.state == "ready":
+            return scoped_response(prior, source)
+        legacy = find_analysis_jobs(connection, owner, source, authority, revisions=(legacy_revision,))
+        return scoped_response(prior, source, legacy[0] if legacy else None)
     params = {
         "id": uuid4(), "session": session_id, "owner": owner, "input": revision, "authority": authority,
         "finalization": source["finalization_fingerprint"], "method": METHOD_VERSION,
@@ -124,7 +145,10 @@ def start_analysis(connection: Connection, owner: UUID, session_id: UUID, key: U
         INSERT INTO rafiq_fixture.session_analysis_requests (driver_id, request_key, job_id)
         VALUES (:owner, :key, :job)
     """), {**params, "job": job.id})
-    return job
+    legacy = [] if job.state == "ready" else find_analysis_jobs(
+        connection, owner, source, authority, revisions=(legacy_revision,),
+    )
+    return scoped_response(job, source, legacy[0] if legacy else None)
 
 
 def job_response(job):
@@ -173,23 +197,45 @@ def add_full_session_units(metrics: list[dict]) -> None:
         add("behaviorTimeShare", behavior["value"] / monitored, "ratio", monitored)
 
 
-def read_analysis(connection: Connection, owner: UUID, session_id: UUID):
-    session = owned_session(connection, owner, session_id)
-    job = connection.execute(text(f"""
-        SELECT {JOB_FIELDS} FROM rafiq_fixture.session_analysis_jobs
-        WHERE session_id = :session AND driver_id = :owner AND authority_revision = :authority
-          AND source_finalization = :finalization
-        ORDER BY updated_at DESC, id DESC LIMIT 1
-    """), {"session": session_id, "owner": owner, "authority": authority_revision(connection),
-           "finalization": session["finalization_fingerprint"]}).mappings().one_or_none()
-    if job is None:
-        return analytics_status(connection, owner, session_id)
+def scoped_response(job, session, legacy=None):
     try:
         response = job_response(job)
     except ValueError:
         return {"state": "unavailable", "reason": "Stored analytics failed validation.", "result": None}
     result = response["result"]
-    if result and (result["sessionId"] != str(session_id) or result["versions"] != session["versions"]
+    if result and (result["sessionId"] != str(session["id"]) or result["versions"] != session["versions"]
                    or result["provenance"]["inputRevision"] != job.input_revision):
         return {"state": "unavailable", "reason": "Stored analytics do not match this session.", "result": None}
+    if not result and legacy is not None and legacy.state == "ready":
+        previous = scoped_response(legacy, session)["result"]
+        if previous:
+            response["previousResult"] = previous
     return response
+
+
+def read_analysis(connection: Connection, owner: UUID, session_id: UUID):
+    session = owned_session(connection, owner, session_id)
+    authority = authority_revision(connection)
+    jobs = find_analysis_jobs(connection, owner, session, authority)
+    if not jobs:
+        return analytics_status(connection, owner, session_id)
+    if len(jobs) == 1:
+        return scoped_response(jobs[0], session)
+    # Use the current authoritative inputs to match the upgraded job to its
+    # predecessor and to keep an older lease from superseding the upgrade.
+    try:
+        _, revision, legacy_revision = session_snapshot(connection, owner, session_id, session)
+    except SessionProblem as error:
+        if error.status not in (409, 413):
+            raise
+        return {"state": "unavailable", "reason": "The fixture session evidence is unavailable.", "result": None}
+    by_revision = {job.input_revision: job for job in find_analysis_jobs(
+        connection, owner, session, authority, revisions=(revision, legacy_revision),
+    )}
+    legacy = by_revision.get(legacy_revision)
+    current = by_revision.get(revision)
+    if current:
+        return scoped_response(current, session, legacy)
+    if legacy:
+        return scoped_response(legacy, session)
+    return {"state": "unavailable", "reason": "Stored analytics do not match this session.", "result": None}

@@ -191,6 +191,35 @@ for (state in c("observationLoss", "usable")) {
 }
 """)
 
+    def test_full_session_distribution_cutoff_and_exact_bin_edges(self):
+        self.run_r("""
+durations <- c(1999, 2000, 4999, 5000, 9999, 10000, 29999, 30000)
+detect <- function(n) lapply(seq_len(n), function(i) {
+  codes <- c("eating", "drowsiness")
+  detection(paste0("d", i), codes[1L + (i > 8)], 0, durations[1L + ((i - 1L) %% 8)])
+})
+evaluate <- function(n) summarize_session(
+  session(list(interval(0, 15000, codes = c("eating", "drowsiness", "drinking")),
+               interval(15000, 30000, "observationLoss")),
+          detect(n)), 30000, c("eating", "drowsiness", "drinking", "phoneUse")
+)$behaviorAnalysis
+individual <- evaluate(30)
+stopifnot(identical(individual$distribution$kind, "individual"),
+          individual$distribution$sampleSize == 30,
+          length(individual$distribution$samples) == 30,
+          sum(vapply(individual$distribution$samples, function(sample) sample$durationMs == 30000,
+                     logical(1))) == 3)
+binned <- evaluate(31)
+stopifnot(identical(binned$distribution$kind, "binned"),
+          binned$distribution$sampleSize == 31,
+          identical(unlist(binned$distribution$bins[[1]]$counts), c(1L, 2L, 2L, 2L, 1L)),
+          identical(unlist(binned$distribution$bins[[2]]$counts), c(3L, 6L, 6L, 6L, 2L)),
+          identical(unlist(binned$distribution$bins[[3]]$counts), rep(0L, 5)),
+          binned$breakdown[[1]]$count == 8, binned$breakdown[[1]]$durationMs == 15000,
+          binned$breakdown[[3]]$count == 0, binned$breakdown[[3]]$durationMs == 0,
+          is.null(binned$breakdown[[4]]$count), is.null(binned$breakdown[[4]]$durationMs))
+""")
+
     def test_rejects_missing_gapped_and_overlapping_timelines(self):
         self.run_r("""
 assert_invalid(summarize_session(session(NULL), 100, "eating"), "intervals")

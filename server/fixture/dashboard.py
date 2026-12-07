@@ -43,7 +43,8 @@ def dashboard(connection, owner, *, durable_jobs: bool) -> dict:
                 state = "pending"
             else:
                 try:
-                    state = read(connection, owner, row.id)["state"]
+                    analytics = read(connection, owner, row.id)
+                    state = "ready" if analytics.get("previousResult") else analytics["state"]
                 except SessionProblem as error:
                     # A source may reach its retention boundary during selection.
                     if error.status != 404:

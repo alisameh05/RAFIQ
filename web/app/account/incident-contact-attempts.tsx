@@ -74,17 +74,23 @@ export function IncidentContactAttempts({ sessionId, incidentId, request }: {
 
   return <section aria-labelledby="incident-contact-heading">
     <h3 id="incident-contact-heading">Contact attempts</h3>
-    {attempts?.length ? <ul>{attempts.map((attempt) => (
-      <li key={attempt.attemptId}><span>{attemptLabel(attempt)}</span>{' · '}
-        <time dateTime={attempt.updatedAt}>{attemptTime(attempt.updatedAt)}</time>
-        {attempt.updates?.length ? <details><summary>Delivery updates</summary>
-          <ol>{attempt.updates.map((update, index) => (
-            <li key={index}>{outcomeLabel(update)}{' · '}
-              <time dateTime={update.updatedAt}>{attemptTime(update.updatedAt)}</time></li>
-          ))}</ol>
-        </details> : null}
-      </li>
-    ))}</ul> : <p role="status">{failed ? 'Contact evidence is unavailable.'
-      : attempts ? 'No contact attempt was recorded.' : 'Loading contact evidence…'}</p>}
+    {attempts?.length ? <RecordedContactAttempts attempts={attempts} />
+      : <p role="status">{failed ? 'Contact evidence is unavailable.'
+        : attempts ? 'No contact attempt was recorded.' : 'Loading contact evidence…'}</p>}
   </section>;
+}
+
+export function RecordedContactAttempts({ attempts }: { attempts: ContactAttempt[] }) {
+  if (attempts.length === 0) return <p>No contact attempt was recorded.</p>;
+  return <ul>{attempts.map((attempt) => (
+    <li key={attempt.attemptId}><span>{attemptLabel(attempt)}</span>{' · '}
+      <time dateTime={attempt.updatedAt}>{attemptTime(attempt.updatedAt)}</time>
+      {attempt.updates?.length ? <details><summary>Delivery updates</summary>
+        <ol>{attempt.updates.map((update, index) => (
+          <li key={index}>{outcomeLabel(update)}{' · '}
+            <time dateTime={update.updatedAt}>{attemptTime(update.updatedAt)}</time></li>
+        ))}</ol>
+      </details> : null}
+    </li>
+  ))}</ul>;
 }

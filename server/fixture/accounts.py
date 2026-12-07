@@ -24,9 +24,10 @@ from fixture.account_lifecycle import (
     SUBJECT, ClerkCallback, LifecycleUnavailable, identity_lifecycle, lock_identity, valid_revision,
 )
 from fixture.analytics import analytics_status
-from fixture.analytics_jobs import AnalyticsStart, MAX_START_BYTES, job_response, read_analysis, start_analysis
+from fixture.analytics_jobs import AnalyticsStart, MAX_START_BYTES, read_analysis, start_analysis
 from fixture.dashboard import dashboard
-from fixture import emergency_dispatch, emergency_dispatch_routes
+from fixture import benchmark_publication, emergency_dispatch, emergency_dispatch_routes, what_if_routes
+from fixture.study_routes import register as register_study_routes
 from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
 from fixture.disposition import reaching_disposition
 from fixture.callback import InvalidCallback
@@ -36,12 +37,12 @@ from fixture.clips import (
     upload_clip,
 )
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISION, DATA_LIFECYCLE_SCHEMA_REVISIONS,
+    ACCOUNT_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, DATA_LIFECYCLE_SCHEMA_REVISIONS,
     EMERGENCY_OUTCOMES_SCHEMA_REVISIONS,
     EMERGENCY_SCHEMA_REVISIONS,
     PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
     RECORDING_SCHEMA_REVISIONS, RESEND_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
-    engine_for, schema_revision,
+    STUDY_SCHEMA_REVISIONS, engine_for, schema_revision,
 )
 from fixture.data_lifecycle import record_denial, recovery_open, terminal_receipt
 from fixture.emergency_contacts import (
@@ -767,6 +768,9 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             require_account_conditions(row, conditions)
             yield connection, row["id"]
 
+    benchmark_publication.register(app, playback_access, local_fixture=settings.local_fixture)
+    what_if_routes.register(app, playback_access, local_fixture=settings.local_fixture, cursor_secret=settings.secret_key)
+
     @app.get("/api/v1/clips", operation_id="listClips")
     def list_owned_clips(request: Request, authorization: Annotated[str | None, Header()] = None,
                          limit: int = Query(25, ge=1, le=50), cursor: str | None = None,
@@ -903,7 +907,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         with account_access(engine, identity, settings,
                             supported_revisions=SYNC_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            durable_jobs = settings.local_fixture and schema_revision(connection, "api") == ANALYTICS_SCHEMA_REVISION
+            durable_jobs = settings.local_fixture and schema_revision(connection, "api") in ANALYTICS_SCHEMA_REVISIONS
             return dashboard(connection, row["id"], durable_jobs=durable_jobs)
 
     @app.get("/api/v1/sessions/{session_id}/analytics", operation_id="getSessionAnalytics")
@@ -914,21 +918,30 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             supported_revisions=SYNC_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             reference = session_reference(session_id)
-            if settings.local_fixture and schema_revision(connection, "api") == ANALYTICS_SCHEMA_REVISION:
+            if settings.local_fixture and schema_revision(connection, "api") in ANALYTICS_SCHEMA_REVISIONS:
                 return analytics_response(read_analysis(connection, row["id"], reference))
             return analytics_status(connection, row["id"], reference)
 
     if settings.local_fixture:
+        @contextmanager
+        def study_access(request, authorization, *, exclusive=False):
+            identity = verified_identity(authorization, settings, request.app.state.clerk)
+            with account_access(engine, identity, settings, exclusive=exclusive,
+                                supported_revisions=STUDY_SCHEMA_REVISIONS) as (connection, row, conditions):
+                require_account_conditions(row, conditions)
+                yield connection, row["id"]
+
+        register_study_routes(app, study_access)
+
         def accept_analysis(request, authorization, session_id, key):
             identity = verified_identity(authorization, settings, request.app.state.clerk)
             with account_access(engine, identity, settings, exclusive=True,
-                                supported_revisions=(ANALYTICS_SCHEMA_REVISION,)) as (connection, row, conditions):
+                                supported_revisions=ANALYTICS_SCHEMA_REVISIONS) as (connection, row, conditions):
                 require_account_conditions(row, conditions)
                 reference = session_reference(session_id)
                 if analytics_status(connection, row["id"], reference)["state"] == "ready":
                     raise SessionProblem(409, "analytics_already_reviewed", "Reviewed analytics already exist")
-                job = start_analysis(connection, row["id"], reference, key)
-                return analytics_response(job_response(job), started=True)
+                return analytics_response(start_analysis(connection, row["id"], reference, key), started=True)
 
         @app.post("/api/v1/sessions/{session_id}/analytics", operation_id="startSessionAnalytics")
         async def post_session_analytics(session_id: str, request: Request,

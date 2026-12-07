@@ -1,0 +1,75 @@
+.panels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: 1.5rem;
+}
+.panels > section {
+  min-inline-size: 0;
+  padding: 1rem;
+  border: 1px solid rgb(187 186 166 / 38%);
+  border-radius: 0.5rem;
+}
+.measure {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.breakdown {
+  list-style: none;
+  padding: 0;
+}
+.breakdown > li {
+  display: grid;
+  grid-template-columns: minmax(6rem, 1fr) 2fr auto;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block: 0.65rem;
+}
+.breakdown strong {
+  grid-column: 3;
+  white-space: nowrap;
+}
+.track, .dotTrack, .binTrack {
+  display: block;
+  position: relative;
+  background: rgb(187 186 166 / 18%);
+  min-block-size: 0.6rem;
+  border-radius: 0.2rem;
+}
+.bar, .dot { background: #bbbaa6; }
+.bar { display: block; min-block-size: inherit; border-radius: inherit; }
+.dotTrack { margin-inline: 0.5rem; min-block-size: 0.2rem; }
+.dot {
+  position: absolute;
+  inset-block-start: 50%;
+  translate: -50% -50%;
+  border-radius: 50%;
+  color: #0e100f;
+  min-inline-size: 0.9rem;
+  min-block-size: 0.9rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+.distributionScale {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+.table { overflow-x: auto; }
+.table table { border-collapse: collapse; inline-size: 100%; }
+.table th, .table td { padding: 0.45rem; text-align: start; }
+.table tbody tr + tr { border-block-start: 1px solid rgb(187 186 166 / 26%); }
+.histogram td { text-align: center; }
+.binTrack {
+  block-size: 2.25rem;
+  display: flex;
+  align-items: end;
+  margin-block-end: 0.35rem;
+}
+.binTrack > .bar { inline-size: 100%; min-block-size: 0; }
+.emergency { background: #0e100f; color: #fffce1; border-style: dashed; border-radius: 0; }

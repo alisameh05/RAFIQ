@@ -5,8 +5,15 @@ export type AnalyticsStatus = {
   state: AnalyticsState;
   reason: string | null;
   result: ValidatedAnalytics | null;
+  previousResult?: ValidatedAnalytics;
   job?: { jobId: string; state: 'queued' | 'processing' | 'ready' | 'failed' };
   statusPath?: string;
+};
+
+export type BehaviorAnalysis = {
+  breakdown: Array<{ behavior: string; count: number | null; durationMs: number | null }>;
+  distribution: { kind: 'individual'; sampleSize: number; samples: Array<{ behavior: string; durationMs: number }> }
+    | { kind: 'binned'; sampleSize: number; bins: Array<{ behavior: string; counts: number[] }> };
 };
 
 export type ValidatedAnalytics = {
@@ -30,6 +37,7 @@ export type ValidatedAnalytics = {
   behaviors: string[];
   metrics: Array<{ code: string; value: number; unit: string; denominator: number | null }>;
   limitations: string[];
+  behaviorAnalysis?: BehaviorAnalysis | null;
 };
 
 export type GateStatus = 'passed' | 'failed' | 'pending';
@@ -67,6 +75,40 @@ function isValidation(value: unknown): boolean {
     && detail(value.reviewedAt) && detail(value.publicationRevision);
 }
 
+function whole(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max;
+}
+
+function isBehaviorAnalysis(value: unknown, behaviors: string[]) {
+  if (!record(value) || !Array.isArray(value.breakdown) || value.breakdown.length !== behaviors.length
+    || !record(value.distribution)) return false;
+  const counts = new Map<string, number>();
+  for (const [index, row] of value.breakdown.entries()) {
+    if (!record(row) || row.behavior !== behaviors[index]) return false;
+    if (row.count === null && row.durationMs === null) continue;
+    if (!whole(row.count, 1024) || !whole(row.durationMs)) return false;
+    counts.set(behaviors[index], row.count);
+  }
+  const distribution = value.distribution;
+  if (!whole(distribution.sampleSize, 1024)
+    || distribution.sampleSize !== [...counts.values()].reduce((sum, count) => sum + count, 0)) return false;
+  if (distribution.kind === 'individual' && distribution.sampleSize <= 30 && Array.isArray(distribution.samples)
+    && distribution.samples.length === distribution.sampleSize) {
+    for (const sample of distribution.samples) {
+      if (!record(sample) || typeof sample.behavior !== 'string' || !whole(sample.durationMs)) return false;
+      const remaining = counts.get(sample.behavior);
+      if (!remaining) return false;
+      counts.set(sample.behavior, remaining - 1);
+    }
+    return true;
+  }
+  return distribution.kind === 'binned' && distribution.sampleSize > 30 && Array.isArray(distribution.bins)
+    && distribution.bins.length === counts.size && distribution.bins.every((row, index) =>
+      record(row) && row.behavior === [...counts.keys()][index] && Array.isArray(row.counts)
+      && row.counts.length === 5 && row.counts.every((count) => whole(count, 1024))
+      && row.counts.reduce((sum, count) => sum + count, 0) === counts.get(row.behavior as string));
+}
+
 function isResult(value: unknown): value is ValidatedAnalytics {
   if (!record(value) || !detail(value.sessionId) || !isVersions(value.versions) || !record(value.provenance)) return false;
   const provenance = value.provenance;
@@ -80,7 +122,7 @@ function isResult(value: unknown): value is ValidatedAnalytics {
       && (metric.denominator === null || (typeof metric.denominator === 'number'
         && Number.isFinite(metric.denominator) && metric.denominator > 0)))
     || !Array.isArray(value.limitations) || !value.limitations.every(detail)) return false;
-  return true;
+  return value.behaviorAnalysis == null || isBehaviorAnalysis(value.behaviorAnalysis, value.behaviors);
 }
 
 export function parseAnalyticsStatus(value: unknown): AnalyticsStatus {
@@ -90,6 +132,10 @@ export function parseAnalyticsStatus(value: unknown): AnalyticsStatus {
   if (value.reason !== null && value.reason !== undefined && !detail(value.reason)) throw new Error('Invalid analytics status');
   const result = value.result === null || value.result === undefined ? null : value.result;
   if (value.state === 'ready' && !isResult(result)) throw new Error('Analytics result is not validated');
+  const previousResult = value.previousResult;
+  if (previousResult !== undefined && (value.state === 'ready' || result !== null || !isResult(previousResult))) {
+    throw new Error('Invalid previous analytics result');
+  }
   let job: AnalyticsStatus['job'];
   if (value.job !== undefined) {
     if (!record(value.job) || !detail(value.job.jobId)
@@ -102,6 +148,7 @@ export function parseAnalyticsStatus(value: unknown): AnalyticsStatus {
     state: value.state as AnalyticsState,
     reason: value.reason === undefined ? null : value.reason as string | null,
     result: result as ValidatedAnalytics | null,
+    previousResult: previousResult as ValidatedAnalytics | undefined,
   };
 }
 

@@ -127,6 +127,7 @@ The browser clears decrypted views and active keys across tabs on sign-out, acco
 | M05 | `PUT /api/v1/sessions/{sessionId}/emergency/sequences/{sequenceId}/invalidation` | `invalidateEmergencySequence` |
 | M05 | `PUT /api/v1/sessions/{sessionId}/emergency/sequences/{sequenceId}` | `beginEmergencySequence` |
 | M05 | `GET /api/v1/sessions/{sessionId}/emergency/sequences/{sequenceId}` | `getEmergencySequence` |
+| M05 | `GET /api/v1/sessions/{sessionId}/emergency/sequences` | `listRecordedEmergencySequences` |
 | M05 | `GET /api/v1/sessions/{sessionId}/emergency/attempts?incidentId=…` | `listEmergencyAttempts` |
 | M05 | `POST /webhooks/resend` | `receiveResendEvent` |
 | M05 | `GET /webhooks/whatsapp` | `verifyWhatsAppWebhook` |
@@ -135,6 +136,8 @@ The browser clears decrypted views and active keys across tabs on sign-out, acco
 | M06 | `GET /api/v1/sessions/{sessionId}/analytics` | `getSessionAnalytics` |
 | M06 | `POST /api/v1/analysis/personal-overview` | `resolvePersonalOverview` |
 | M06 | `GET /api/v1/analysis/what-if/sources` | `listReplaySources` |
+| M06 | `GET /api/v1/analysis/what-if/sources/{sessionId}` | `getReplaySource` |
+| M06 | `POST /api/v1/analysis/what-if/sources/{sessionId}/thresholds/validation` | `validateReplayThresholds` |
 | M06 | `POST /api/v1/analysis/what-if/runs` | `startSimulation` |
 | M06 | `GET /api/v1/analysis/what-if/runs` | `listSimulations` |
 | M06 | `GET /api/v1/analysis/what-if/runs/{jobId}` | `getSimulation` |
@@ -1321,6 +1324,43 @@ paths:
         "429": {"$ref":"#/components/responses/Http429"}
         "500": {"$ref":"#/components/responses/Http500"}
         "503": {"$ref":"#/components/responses/Http503"}
+  "/api/v1/sessions/{sessionId}/emergency/sequences":
+    get:
+      operationId: "listRecordedEmergencySequences"
+      tags: ["M05"]
+      description: "Read original countdown start, recorded stop reason and current attempt evidence for an owned eligible fixture session. A null reason may mean an older stop record only has a timestamp. Contact destinations and location are excluded."
+      x-authority: "Verified eligible driver · current owner and fixture dispatch admission"
+      parameters: [{"$ref":"#/components/parameters/PathSession"}]
+      responses:
+        "200":
+          description: "Recorded sequences are ordered by countdown start and immutable sequence identity."
+          headers:
+            Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                additionalProperties: false
+                required: ["items"]
+                properties:
+                  items:
+                    type: "array"
+                    maxItems: 1024
+                    items:
+                      type: "object"
+                      additionalProperties: false
+                      required: ["sequenceId","incidentId","startedAt","stoppedAt","stopReason","attempts"]
+                      properties:
+                        sequenceId: {"type":"string","format":"uuid"}
+                        incidentId: {"type":["string","null"],"format":"uuid"}
+                        startedAt: {"type":"string","format":"date-time"}
+                        stoppedAt: {"type":["string","null"],"format":"date-time"}
+                        stopReason: {"enum":["canceled","recovered","paused","observationLost","ended","revoked","disconnected",null]}
+                        attempts: {"type":"array","items":{"$ref":"#/components/schemas/EmergencyAttempt"}}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "404": {"$ref":"#/components/responses/Http404"}
+        "413": {"$ref":"#/components/responses/Http413"}
   "/api/v1/sessions/{sessionId}/emergency/attempts":
     get:
       operationId: "listEmergencyAttempts"
@@ -1571,7 +1611,7 @@ paths:
     get:
       operationId: "getSessionAnalytics"
       tags: ["M06"]
-      description: "Return the current authorized R result for the supplied behavior filters. Query parameters do not change timeline zoom. For an eligible calculation in progress return poll status using this same route and filter. The local session-summary v1 read projects usable milliseconds, incident rate and behavior share from the validated R coverage, counts, durations and exposure, including for stored v1 results."
+      description: "Return the current authorized R result for the supplied behavior filters. Query parameters do not change timeline zoom. For an eligible calculation in progress return poll status using this same route and filter. The local session-summary v1 read projects usable milliseconds, incident rate and behavior share from the validated R coverage, counts, durations and exposure, including for stored v1 results. When calculated, behaviorAnalysis carries R-validated per-behavior counts, usable-time unions and the exact duration distribution. Earlier stored results may omit this projection or return null. While its replacement calculation is pending or unavailable, previousResult is present only for the same currently eligible inputs."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathSession"},{"$ref":"#/components/parameters/Behaviors"}]
       responses:
@@ -1679,7 +1719,7 @@ paths:
     post:
       operationId: "startSessionAnalytics"
       tags: ["M06"]
-      description: "Start or reopen the owner-scoped local synthetic session calculation."
+      description: "Start or reopen the owner-scoped local synthetic session calculation. A fresh request can backfill behavior analysis on an older ready job. The new snapshot adds behaviorAnalysisVersion: 1 before hashing, so equivalent requests reopen one upgraded job while earlier request keys still resolve their original input revision. The worker requires behaviorAnalysis when the snapshot carries this marker."
       x-authority: "Verified eligible driver, current owner, local fixture"
       parameters: [{"$ref":"#/components/parameters/PathSession"},{"$ref":"#/components/parameters/IdempotencyKey"}]
       requestBody:
@@ -1761,12 +1801,60 @@ paths:
             "application/json":
               schema: {"$ref":"#/components/schemas/ReplaySourcePage"}
               example:
-                items: [{"sessionId":"8e3a6200-4d85-4abd-a790-000000000003","startedAt":"2026-11-10T09:00:00Z","versions":{"catalog":"baseline-1","model":"fixture-1","policy":"stationary-1"},"seriesVersion":"measurement-1","adjustableBehaviors":["drowsiness"],"hasReferenceLabels":false}]
+                items: [{"sessionId":"8e3a6200-4d85-4abd-a790-000000000003","startedAt":"2026-11-10T09:00:00Z","versions":{"catalog":"fixture-catalog-1","model":"fixture-model-1","policy":"fixture-policy-1"},"seriesVersion":"fixture-what-if-series-v1","sourceRevision":"sha256:1111111111111111111111111111111111111111111111111111111111111111","adjustableBehaviors":["drowsiness"],"hasReferenceLabels":false,"thresholds":[{"behavior":"drowsiness","min":0,"max":1,"step":0.01,"precision":2,"initial":0.80}]}]
                 nextCursor: null
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
         "429": {"$ref":"#/components/responses/Http429"}
+        "404": {"$ref":"#/components/responses/Http404"}
+        "422": {"$ref":"#/components/responses/Http422"}
         "500": {"$ref":"#/components/responses/Http500"}
+        "503": {"$ref":"#/components/responses/Http503"}
+  "/api/v1/analysis/what-if/sources/{sessionId}":
+    get:
+      operationId: "getReplaySource"
+      tags: ["M06"]
+      description: "Read the safe current source projection directly, including sources outside the first picker page. Unlisted, expired, deleted, unsupported, and foreign sources return the same unavailable response."
+      x-authority: "Verified eligible driver · current owner and action"
+      parameters: [{"$ref":"#/components/parameters/SessionId"}]
+      responses:
+        "200":
+          description: "Current eligible source."
+          headers:
+            X-Request-Id: {"$ref":"#/components/headers/RequestId"}
+            Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
+          content:
+            "application/json":
+              schema: {"$ref":"#/components/schemas/ReplaySourceChoice"}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "404": {"$ref":"#/components/responses/Http404"}
+        "503": {"$ref":"#/components/responses/Http503"}
+  "/api/v1/analysis/what-if/sources/{sessionId}/thresholds/validation":
+    post:
+      operationId: "validateReplayThresholds"
+      tags: ["M06"]
+      description: "Check the current source revision and proposed subset against the eligible behavior codes and per-code restrictions. This check is read-only."
+      x-authority: "Verified eligible driver · current owner and action"
+      parameters: [{"$ref":"#/components/parameters/SessionId"}]
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema: {"$ref":"#/components/schemas/ReplayThresholdDraft"}
+      responses:
+        "204":
+          description: "The threshold subset is compatible with the current source revision."
+          headers:
+            X-Request-Id: {"$ref":"#/components/headers/RequestId"}
+            Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
+        "400": {"$ref":"#/components/responses/Http400"}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "404": {"$ref":"#/components/responses/Http404"}
+        "413": {"$ref":"#/components/responses/Http413"}
+        "422": {"$ref":"#/components/responses/Http422"}
+        "503": {"$ref":"#/components/responses/Http503"}
   "/api/v1/analysis/what-if/runs":
     post:
       operationId: "startSimulation"
@@ -1969,8 +2057,14 @@ paths:
     get:
       operationId: "getBenchmark"
       tags: ["M06"]
-      description: "Return the approved aggregate release and versions or the explicit pending state. Evaluation input rows and internal publishing remain private."
+      description: "Return the approved aggregate release and versions, or a pending, withheld or missing state. Evaluation input rows and internal publishing remain private."
       x-authority: "Verified eligible driver · current owner and action"
+      parameters:
+        - name: "releaseId"
+          in: "query"
+          required: false
+          schema: {"type":"string","minLength":1,"maxLength":64}
+          description: "Exact versioned release reference. Omit to open the current release."
       responses:
         "200":
           description: "Successful response."
@@ -4656,8 +4750,59 @@ components:
     OverviewStatus:
       oneOf: [{"type":"object","additionalProperties":false,"required":["state","result"],"properties":{"state":{"const":"ready"},"result":{"$ref":"#/components/schemas/Overview"}}},{"type":"object","additionalProperties":false,"required":["state","reason","pendingCount","unavailableCount"],"properties":{"state":{"type":"string","enum":["empty","unavailable"]},"reason":{"type":"string","enum":["expired","deleted","revoked","ineligible","storageLimit","transferInterrupted","sourceUnavailable","insufficientData","incompatibleVersions","lowCoverage","suppressed","incomplete","dependencyUnavailable","notQualified"]},"pendingCount":{"type":"integer","minimum":0},"unavailableCount":{"type":"integer","minimum":0}}}]
     FixtureAnalyticsStatus:
-      oneOf: [{"type":"object","additionalProperties":false,"required":["state","reason","result"],"properties":{"state":{"enum":["pending","ready","unavailable"]},"reason":{"type":["string","null"]},"result":{"anyOf":[{"$ref":"#/components/schemas/FixtureAnalyticsResult"},{"type":"null"}]}}},{"type":"object","additionalProperties":false,"required":["state","reason","result","job","statusPath"],"properties":{"state":{"enum":["pending","ready","unavailable"]},"reason":{"type":["string","null"]},"result":{"anyOf":[{"$ref":"#/components/schemas/FixtureAnalyticsResult"},{"type":"null"}]},"job":{"type":"object","additionalProperties":false,"required":["jobId","state","reasonCode","updatedAt"],"properties":{"jobId":{"type":"string","format":"uuid"},"state":{"enum":["queued","processing","ready","failed"]},"reasonCode":{"type":["string","null"]},"updatedAt":{"type":"string","format":"date-time"}}},"statusPath":{"type":"string"}}}]
-    FixtureAnalyticsResult: {"type":"object","additionalProperties":false,"required":["sessionId","versions","behaviors","metrics","limitations","provenance"],"properties":{"sessionId":{"type":"string","format":"uuid"},"versions":{"type":"object","additionalProperties":false,"required":["catalog","model","policy"],"properties":{"catalog":{"type":"string"},"model":{"type":"string"},"policy":{"type":"string"}}},"behaviors":{"type":"array","items":{"type":"string"}},"metrics":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["code","unit","denominator","value"],"properties":{"code":{"type":"string"},"unit":{"type":"string"},"denominator":{"type":["number","null"],"exclusiveMinimum":0},"value":{"type":"number","minimum":0}}}},"limitations":{"type":"array","items":{"type":"string"}},"provenance":{"type":"object","additionalProperties":false,"required":["inputRevision","methodVersion","analysisVersion","observationUnit","seed","validation"],"properties":{"inputRevision":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},"methodVersion":{"const":"session-summary-v1"},"analysisVersion":{"const":"session-summary-result-v1"},"observationUnit":{"const":"session"},"seed":{"type":"null"},"validation":{"type":"object","additionalProperties":false,"required":["independentRerun","matchingCounts","maxAbsoluteError","reviewer","reviewedAt","publicationRevision"],"properties":{"independentRerun":{"const":true},"matchingCounts":{"const":true},"maxAbsoluteError":{"type":"number","minimum":0,"maximum":1e-06},"reviewer":{"type":"string"},"reviewedAt":{"type":"string","format":"date-time"},"publicationRevision":{"type":"string","format":"uuid"}}}}}}}
+      oneOf: [{"type":"object","additionalProperties":false,"required":["state","reason","result"],"properties":{"state":{"enum":["pending","ready","unavailable"]},"reason":{"type":["string","null"]},"result":{"anyOf":[{"$ref":"#/components/schemas/FixtureAnalyticsResult"},{"type":"null"}]}}},{"type":"object","additionalProperties":false,"required":["state","reason","result","job","statusPath"],"properties":{"state":{"enum":["pending","ready","unavailable"]},"reason":{"type":["string","null"]},"result":{"anyOf":[{"$ref":"#/components/schemas/FixtureAnalyticsResult"},{"type":"null"}]},"job":{"type":"object","additionalProperties":false,"required":["jobId","state","reasonCode","updatedAt"],"properties":{"jobId":{"type":"string","format":"uuid"},"state":{"enum":["queued","processing","ready","failed"]},"reasonCode":{"type":["string","null"]},"updatedAt":{"type":"string","format":"date-time"}}},"statusPath":{"type":"string"},"previousResult":{"$ref":"#/components/schemas/FixtureAnalyticsResult"}}}]
+    FixtureAnalyticsResult: {"type":"object","additionalProperties":false,"required":["sessionId","versions","behaviors","metrics","limitations","provenance"],"properties":{"sessionId":{"type":"string","format":"uuid"},"versions":{"type":"object","additionalProperties":false,"required":["catalog","model","policy"],"properties":{"catalog":{"type":"string"},"model":{"type":"string"},"policy":{"type":"string"}}},"behaviors":{"type":"array","items":{"type":"string"}},"metrics":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["code","unit","denominator","value"],"properties":{"code":{"type":"string"},"unit":{"type":"string"},"denominator":{"type":["number","null"],"exclusiveMinimum":0},"value":{"type":"number","minimum":0}}}},"limitations":{"type":"array","items":{"type":"string"}},"behaviorAnalysis":{"anyOf":[{"$ref":"#/components/schemas/FixtureBehaviorAnalysis"},{"type":"null"}]},"provenance":{"type":"object","additionalProperties":false,"required":["inputRevision","methodVersion","analysisVersion","observationUnit","seed","validation"],"properties":{"inputRevision":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},"methodVersion":{"const":"session-summary-v1"},"analysisVersion":{"const":"session-summary-result-v1"},"observationUnit":{"const":"session"},"seed":{"type":"null"},"validation":{"type":"object","additionalProperties":false,"required":["independentRerun","matchingCounts","maxAbsoluteError","reviewer","reviewedAt","publicationRevision"],"properties":{"independentRerun":{"const":true},"matchingCounts":{"const":true},"maxAbsoluteError":{"type":"number","minimum":0,"maximum":1e-06},"reviewer":{"type":"string"},"reviewedAt":{"type":"string","format":"date-time"},"publicationRevision":{"type":"string","format":"uuid"}}}}}}}
+    FixtureBehaviorAnalysis:
+      type: "object"
+      additionalProperties: false
+      required: ["breakdown","distribution"]
+      properties:
+        breakdown:
+          type: "array"
+          maxItems: 5
+          items:
+            type: "object"
+            additionalProperties: false
+            required: ["behavior","count","durationMs"]
+            properties:
+              behavior: {"$ref":"#/components/schemas/Behavior"}
+              count: {"type":["integer","null"],"minimum":0,"maximum":1024}
+              durationMs: {"type":["integer","null"],"minimum":0}
+        distribution:
+          oneOf:
+            - type: "object"
+              additionalProperties: false
+              required: ["kind","sampleSize","samples"]
+              properties:
+                kind: {"const":"individual"}
+                sampleSize: {"type":"integer","minimum":0,"maximum":30}
+                samples:
+                  type: "array"
+                  maxItems: 30
+                  items:
+                    type: "object"
+                    additionalProperties: false
+                    required: ["behavior","durationMs"]
+                    properties:
+                      behavior: {"$ref":"#/components/schemas/Behavior"}
+                      durationMs: {"type":"integer","minimum":1}
+            - type: "object"
+              additionalProperties: false
+              required: ["kind","sampleSize","bins"]
+              properties:
+                kind: {"const":"binned"}
+                sampleSize: {"type":"integer","minimum":31,"maximum":1024}
+                bins:
+                  description: "Per eligible behavior, in [0, 2), [2, 5), [5, 10), [10, 30) and [30, ∞) seconds."
+                  type: "array"
+                  maxItems: 5
+                  items:
+                    type: "object"
+                    additionalProperties: false
+                    required: ["behavior","counts"]
+                    properties:
+                      behavior: {"$ref":"#/components/schemas/Behavior"}
+                      counts: {"type":"array","minItems":5,"maxItems":5,"items":{"type":"integer","minimum":0,"maximum":1024}}
     AnalyticsStatus:
       oneOf: [{"type":"object","additionalProperties":false,"required":["state","result"],"properties":{"state":{"const":"ready"},"result":{"$ref":"#/components/schemas/SessionAnalysis"}}},{"type":"object","additionalProperties":false,"required":["state","reason"],"properties":{"state":{"const":"unavailable"},"reason":{"type":"string","enum":["expired","deleted","revoked","ineligible","storageLimit","transferInterrupted","sourceUnavailable","insufficientData","incompatibleVersions","lowCoverage","suppressed","incomplete","dependencyUnavailable","notQualified"]}}}]
     OverviewRequest:
@@ -4713,11 +4858,32 @@ components:
           maxItems: 30
         hasReferenceLabels:
           type: "boolean"
+        sourceRevision: {"$ref":"#/components/schemas/ReplaySourceRevision"}
+        thresholds:
+          type: "array"
+          minItems: 1
+          maxItems: 30
+          items: {"$ref":"#/components/schemas/ReplayThresholdBounds"}
+    ReplaySourceRevision:
+      type: "string"
+      pattern: "^sha256:[0-9a-f]{64}$"
+    ReplayThresholdBounds:
+      type: "object"
+      additionalProperties: false
+      required: ["behavior","min","max","step","precision","initial"]
+      properties: {"behavior":{"$ref":"#/components/schemas/Behavior"},"min":{"type":"number","minimum":0,"maximum":1},"max":{"type":"number","minimum":0,"maximum":1},"step":{"type":"number","exclusiveMinimum":0,"maximum":1},"precision":{"type":"integer","minimum":0,"maximum":6},"initial":{"type":"number","minimum":0,"maximum":1}}
+    ReplaySourceChoice:
+      allOf: [{"$ref":"#/components/schemas/ReplaySource"},{"type":"object","required":["sourceRevision","thresholds"]}]
+    ReplayThresholdDraft:
+      type: "object"
+      additionalProperties: false
+      required: ["sourceRevision","thresholds"]
+      properties: {"sourceRevision":{"$ref":"#/components/schemas/ReplaySourceRevision"},"thresholds":{"type":"array","items":{"$ref":"#/components/schemas/SimulationThreshold"},"maxItems":30,"minItems":1}}
     ReplaySourcePage:
       type: "object"
       additionalProperties: false
       required: ["items","nextCursor"]
-      properties: {"items":{"type":"array","items":{"$ref":"#/components/schemas/ReplaySource"}},"nextCursor":{"anyOf":[{"type":"string","minLength":1,"maxLength":512},{"type":"null"}]}}
+      properties: {"items":{"type":"array","items":{"$ref":"#/components/schemas/ReplaySourceChoice"}},"nextCursor":{"anyOf":[{"type":"string","minLength":1,"maxLength":512},{"type":"null"}]}}
     SimulationCreate:
       type: "object"
       additionalProperties: false
@@ -4881,79 +5047,20 @@ components:
       additionalProperties: false
       required: ["items","nextCursor"]
       properties: {"items":{"type":"array","items":{"$ref":"#/components/schemas/StudyRun"}},"nextCursor":{"anyOf":[{"type":"string","minLength":1,"maxLength":512},{"type":"null"}]}}
+    BenchmarkMetric:
+      oneOf: [{"type":"object","additionalProperties":false,"required":["status","value","unit"],"properties":{"status":{"const":"available"},"value":{"type":"number","minimum":0},"unit":{"enum":["ratio","ms","perHour"]},"denominator":{"anyOf":[{"type":"number","minimum":0},{"type":"null"}]},"sampleSize":{"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},"reason":{"type":"null"}}},{"type":"object","additionalProperties":false,"required":["status","reason"],"properties":{"status":{"enum":["unavailable","withheld"]},"reason":{"type":"string","minLength":1,"maxLength":250},"value":{"type":"null"},"unit":{"anyOf":[{"enum":["ratio","ms","perHour"]},{"type":"null"}]},"denominator":{"type":"null"},"sampleSize":{"type":"null"}}}]
     BenchmarkClass:
       type: "object"
       additionalProperties: false
       required: ["behavior","precision","recall","f1","accuracy","coverage","tp","fp","tn","fn","unusableFrameCount"]
-      properties:
-        behavior: {"$ref":"#/components/schemas/Behavior"}
-        precision: {"$ref":"#/components/schemas/Metric"}
-        recall: {"$ref":"#/components/schemas/Metric"}
-        f1: {"$ref":"#/components/schemas/Metric"}
-        accuracy: {"$ref":"#/components/schemas/Metric"}
-        coverage: {"$ref":"#/components/schemas/Metric"}
-        tp:
-          type: "integer"
-          minimum: 0
-        fp:
-          type: "integer"
-          minimum: 0
-        tn:
-          type: "integer"
-          minimum: 0
-        fn:
-          type: "integer"
-          minimum: 0
-        unusableFrameCount:
-          type: "integer"
-          minimum: 0
+      properties: {"behavior":{"enum":["drowsiness","distraction","phoneUse","eating","drinking"]},"precision":{"$ref":"#/components/schemas/BenchmarkMetric"},"recall":{"$ref":"#/components/schemas/BenchmarkMetric"},"f1":{"$ref":"#/components/schemas/BenchmarkMetric"},"accuracy":{"$ref":"#/components/schemas/BenchmarkMetric"},"coverage":{"$ref":"#/components/schemas/BenchmarkMetric"},"tp":{"anyOf":[{"type":"integer","minimum":0},{"enum":["withheld","missing"]}]},"fp":{"anyOf":[{"type":"integer","minimum":0},{"enum":["withheld","missing"]}]},"tn":{"anyOf":[{"type":"integer","minimum":0},{"enum":["withheld","missing"]}]},"fn":{"anyOf":[{"type":"integer","minimum":0},{"enum":["withheld","missing"]}]},"unusableFrameCount":{"anyOf":[{"type":"integer","minimum":0},{"enum":["withheld","missing"]}]}}
     BenchmarkResult:
       type: "object"
       additionalProperties: false
-      required: ["datasetVersion","annotationVersion","scoringVersion","versions","method","classes","overallCoverage","monitoredHours","falseWarningsPerHour","warningDelayP95Ms","limitations","warningDelay"]
-      properties:
-        datasetVersion:
-          type: "string"
-          minLength: 1
-          maxLength: 64
-        annotationVersion:
-          type: "string"
-          minLength: 1
-          maxLength: 64
-        scoringVersion:
-          type: "string"
-          minLength: 1
-          maxLength: 64
-        versions: {"$ref":"#/components/schemas/Versions"}
-        method:
-          type: "string"
-          minLength: 1
-          maxLength: 64
-        classes:
-          type: "array"
-          items: {"$ref":"#/components/schemas/BenchmarkClass"}
-        overallCoverage: {"$ref":"#/components/schemas/Metric"}
-        monitoredHours:
-          type: "number"
-          minimum: 0
-        falseWarningsPerHour: {"$ref":"#/components/schemas/Metric"}
-        warningDelayP95Ms: {"$ref":"#/components/schemas/Metric"}
-        limitations:
-          type: "array"
-          items:
-            type: "string"
-            minLength: 1
-            maxLength: 250
-        warningDelay:
-          type: "array"
-          items:
-            type: "object"
-            additionalProperties: false
-            required: ["statistic","metric"]
-            properties: {"statistic":{"type":"string","enum":["p50","p95","maximum"]},"metric":{"$ref":"#/components/schemas/Metric"}}
-          maxItems: 3
+      required: ["releaseId","datasetVersion","annotationVersion","scoringVersion","method","versions","scope","sample","sampleUnit","classes","overallCoverage","monitoredHours","falseWarningsPerHour","warningDelayP95Ms","limitations","warningDelay"]
+      properties: {"releaseId":{"type":"string","minLength":1,"maxLength":64},"datasetVersion":{"type":"string","minLength":1,"maxLength":64},"annotationVersion":{"type":"string","minLength":1,"maxLength":64},"scoringVersion":{"type":"string","minLength":1,"maxLength":64},"method":{"type":"string","minLength":1,"maxLength":64},"versions":{"type":"object","additionalProperties":false,"required":["catalog","model","runtime","policy"],"properties":{"catalog":{"type":"string","minLength":1,"maxLength":64},"model":{"type":"string","minLength":1,"maxLength":64},"runtime":{"type":"string","minLength":1,"maxLength":64},"policy":{"type":"string","minLength":1,"maxLength":64}}},"scope":{"type":"string","minLength":1,"maxLength":250},"sample":{"type":"integer","minimum":0},"sampleUnit":{"enum":["participants","episodes"]},"classes":{"type":"array","minItems":1,"maxItems":5,"items":{"$ref":"#/components/schemas/BenchmarkClass"}},"overallCoverage":{"$ref":"#/components/schemas/BenchmarkMetric"},"monitoredHours":{"type":"number","minimum":0},"falseWarningsPerHour":{"$ref":"#/components/schemas/BenchmarkMetric"},"warningDelayP95Ms":{"$ref":"#/components/schemas/BenchmarkMetric"},"limitations":{"type":"array","minItems":1,"items":{"type":"string","minLength":1,"maxLength":250}},"warningDelay":{"type":"array","maxItems":3,"items":{"type":"object","additionalProperties":false,"required":["statistic","metric"],"properties":{"statistic":{"enum":["p50","p95","maximum"]},"metric":{"$ref":"#/components/schemas/BenchmarkMetric"}}}}}
     BenchmarkStatus:
-      oneOf: [{"type":"object","additionalProperties":false,"required":["state","result"],"properties":{"state":{"const":"approved"},"result":{"$ref":"#/components/schemas/BenchmarkResult"}}},{"type":"object","additionalProperties":false,"required":["state"],"properties":{"state":{"const":"pending"}}}]
+      oneOf: [{"type":"object","additionalProperties":false,"required":["state","result"],"properties":{"state":{"const":"approved"},"result":{"$ref":"#/components/schemas/BenchmarkResult"}}},{"type":"object","additionalProperties":false,"required":["state"],"properties":{"state":{"enum":["pending","withheld","missing"]}}}]
     Scope:
       type: "string"
       enum: ["driving:read","reports:author"]
@@ -5669,7 +5776,8 @@ The JSON Schema bundle includes the MCP application payloads, local monitoring e
     "ROutputFailure": {"type":"object","additionalProperties":false,"required":["code","retryable"],"properties":{"code":{"type":"string","enum":["invalidInput","unsupportedVersion","computationFailed"]},"retryable":{"type":"boolean"}}},
     "RFixtureSessionRecord": {"type":"object","additionalProperties":false,"required":["sessionId","startedAt","endedAt","versions","elapsedMs","intervals","detections","incidents","warnings","emergencies"],"properties":{"sessionId":{"type":"string","format":"uuid"},"startedAt":{"type":"string","format":"date-time"},"endedAt":{"type":"string","format":"date-time"},"versions":{"$ref":"#/$defs/Versions"},"elapsedMs":{"type":"integer","minimum":0,"maximum":9007199254740991},"intervals":{"type":"array","items":{"$ref":"#/$defs/ObservationInterval"}},"detections":{"type":"array","items":{"$ref":"#/$defs/Detection"}},"incidents":{"type":"array","items":{"$ref":"#/$defs/Incident"}},"warnings":{"type":"array","items":{"$ref":"#/$defs/Warning"}},"emergencies":{"type":"array","items":{"$ref":"#/$defs/EmergencyMarker"}}}},
     "RFixtureMetric": {"type":"object","additionalProperties":false,"required":["status","value","unit","denominator","sampleSize","reason"],"properties":{"status":{"enum":["available","unavailable"]},"value":{"type":["number","null"],"minimum":0},"unit":{"enum":["count","ms","ratio"]},"denominator":{"type":["integer","null"],"minimum":1},"sampleSize":{"enum":[1,null]},"reason":{"enum":["insufficientData",null]}}},
-    "RFixtureSummary": {"type":"object","additionalProperties":false,"required":["sessionId","versions","elapsedMs","behaviors","kpis"],"properties":{"sessionId":{"type":"string","format":"uuid"},"versions":{"$ref":"#/$defs/Versions"},"elapsedMs":{"type":"integer","minimum":0,"maximum":9007199254740991},"behaviors":{"const":["drowsiness","distraction","phoneUse","eating","drinking"]},"kpis":{"type":"object","additionalProperties":false,"required":["monitoredMs","incidents","behaviorDurationMs","coverage","warnings"],"properties":{"monitoredMs":{"type":"integer","minimum":0,"maximum":9007199254740991},"incidents":{"$ref":"#/$defs/RFixtureMetric"},"behaviorDurationMs":{"$ref":"#/$defs/RFixtureMetric"},"coverage":{"type":"object","additionalProperties":false,"required":["overall","belowTarget","byBehavior"],"properties":{"overall":{"$ref":"#/$defs/RFixtureMetric"},"belowTarget":{"type":["boolean","null"]},"byBehavior":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["behavior","coverage"],"properties":{"behavior":{"$ref":"#/$defs/Behavior"},"coverage":{"$ref":"#/$defs/RFixtureMetric"}}},"minItems":5,"maxItems":5}}},"warnings":{"$ref":"#/$defs/RFixtureMetric"}}}}},
+    "RFixtureBehaviorAnalysis": {"type":"object","additionalProperties":false,"required":["breakdown","distribution"],"properties":{"breakdown":{"type":"array","maxItems":5,"items":{"type":"object","additionalProperties":false,"required":["behavior","count","durationMs"],"properties":{"behavior":{"$ref":"#/$defs/Behavior"},"count":{"type":["integer","null"],"minimum":0,"maximum":1024},"durationMs":{"type":["integer","null"],"minimum":0,"maximum":9007199254740991}}}},"distribution":{"oneOf":[{"type":"object","additionalProperties":false,"required":["kind","sampleSize","samples"],"properties":{"kind":{"const":"individual"},"sampleSize":{"type":"integer","minimum":0,"maximum":30},"samples":{"type":"array","maxItems":30,"items":{"type":"object","additionalProperties":false,"required":["behavior","durationMs"],"properties":{"behavior":{"$ref":"#/$defs/Behavior"},"durationMs":{"type":"integer","minimum":1,"maximum":9007199254740991}}}}}},{"type":"object","additionalProperties":false,"required":["kind","sampleSize","bins"],"properties":{"kind":{"const":"binned"},"sampleSize":{"type":"integer","minimum":31,"maximum":1024},"bins":{"type":"array","maxItems":5,"items":{"type":"object","additionalProperties":false,"required":["behavior","counts"],"properties":{"behavior":{"$ref":"#/$defs/Behavior"},"counts":{"type":"array","maxItems":5,"items":{"type":"integer","minimum":0,"maximum":1024},"minItems":5}}}}}}]}}},
+    "RFixtureSummary": {"type":"object","additionalProperties":false,"required":["sessionId","versions","elapsedMs","behaviors","kpis"],"properties":{"sessionId":{"type":"string","format":"uuid"},"versions":{"$ref":"#/$defs/Versions"},"elapsedMs":{"type":"integer","minimum":0,"maximum":9007199254740991},"behaviors":{"const":["drowsiness","distraction","phoneUse","eating","drinking"]},"kpis":{"type":"object","additionalProperties":false,"required":["monitoredMs","incidents","behaviorDurationMs","coverage","warnings"],"properties":{"monitoredMs":{"type":"integer","minimum":0,"maximum":9007199254740991},"incidents":{"$ref":"#/$defs/RFixtureMetric"},"behaviorDurationMs":{"$ref":"#/$defs/RFixtureMetric"},"coverage":{"type":"object","additionalProperties":false,"required":["overall","belowTarget","byBehavior"],"properties":{"overall":{"$ref":"#/$defs/RFixtureMetric"},"belowTarget":{"type":["boolean","null"]},"byBehavior":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["behavior","coverage"],"properties":{"behavior":{"$ref":"#/$defs/Behavior"},"coverage":{"$ref":"#/$defs/RFixtureMetric"}}},"minItems":5,"maxItems":5}}},"warnings":{"$ref":"#/$defs/RFixtureMetric"}}},"behaviorAnalysis":{"$ref":"#/$defs/RFixtureBehaviorAnalysis"}}},
     "RFixtureSessionRequest": {"type":"object","additionalProperties":false,"required":["schemaVersion","kind","lease","methodVersion","inputs"],"properties":{"schemaVersion":{"const":1},"kind":{"const":"sessionDetail"},"lease":{"$ref":"#/$defs/RFixtureJobLease"},"methodVersion":{"const":"session-summary-v1"},"inputs":{"type":"object","additionalProperties":false,"required":["session","filter"],"properties":{"session":{"$ref":"#/$defs/RFixtureSessionRecord"},"filter":{"type":"object","additionalProperties":false,"required":["behaviors"],"properties":{"behaviors":{"const":["drowsiness","distraction","phoneUse","eating","drinking"]}}}}}}},
     "RFixtureSessionResponse": {"type":"object","additionalProperties":false,"required":["schemaVersion","kind","lease","methodVersion","state","result"],"properties":{"schemaVersion":{"const":1},"kind":{"const":"sessionDetail"},"lease":{"$ref":"#/$defs/RFixtureJobLease"},"methodVersion":{"const":"session-summary-v1"},"state":{"const":"computed"},"result":{"$ref":"#/$defs/RFixtureSummary"}}},
     "RRequest": {
@@ -5825,7 +5933,7 @@ Use additive backward-compatible v1 response fields and new operation IDs for ne
 | FR-13 / AC-13 | M04 `listClips` and `deleteClip`, M03 `deleteSession`, M01 `deleteAccount`, M07 withdrawal, M10 purge | J2, J6, lifecycle and restore tests |
 | FR-14 / AC-14 | M06 `getDashboard`, `getSessionAnalytics`, `resolvePersonalOverview`, M03 timeline and incident reads | J4, deterministic KPI, chart, comparison and availability fixtures |
 | FR-15 / AC-15 | M06 R provenance, `getStudy` and method-specific eligibility | J5, reproducible estimates, evidence and withholding reasons |
-| FR-16 / AC-16 | M06 `listReplaySources`, `startSimulation`, `listSimulations` and `getSimulation` | J5, compatible owner replay and reference label checks |
+| FR-16 / AC-16 | M06 `listReplaySources`, `getReplaySource`, `validateReplayThresholds`, `startSimulation`, `listSimulations` and `getSimulation` | J5, owner-scoped selection and paging, threshold and revision validation, compatible replay and reference label checks |
 | FR-17 / AC-17 | M06 dataset and Studio operations, `downloadStudyAggregate` | J5, approved fixtures and suppression across output channels |
 | FR-18 / AC-18 | M06 `getBenchmark` and internal approved benchmark publication | J5, J6, held-out aggregate verification |
 | FR-19 / AC-19 | M07 report-authoring tools, `getReportStatus`, `getReport`, report export operations | J6, evidence checking, snapshot parity and withdrawal |
@@ -5864,6 +5972,15 @@ Current requirements reflect the later client-neutral MCP, independently qualifi
 | Admin publication and freshness | Approve fixed publication units, cross-range and cross-revision disclosure rules and freshness thresholds. Withhold results where anonymity or the necessary input cannot be established. |
 | Provider and hosting qualification | Record independent evidence for Google, Apple, email, WhatsApp and each optional subscription chat adapter, including the provider-specific linking wire shape. Confirm public host, private media capacity, zero charge, independent backup destination and restore evidence. |
 | Runtime and design handoff | Freeze the qualified vision bundle ID, supported behavior catalog, recording format and approved evidence catalogs. Qualify browser binary playback and the dashboard payload on the reference laptop. Resolve RAFIQ-specific warning, chart and focus presentation through the existing experience and visual design handoff. |
+
+### ANA-06 local benchmark release for #133
+
+`GET /api/v1/analysis/benchmark` uses current account and controlled-use authority and returns private, uncached data. With no `releaseId`, it opens the current release. An explicit reference resolves that exact revision. The local fixture uses a fingerprinted aggregate and matching release ID.
+
+- `approved` includes `result` with `releaseId`, `scope`, `sample`, `sampleUnit` (`participants` or `episodes`), and `versions.runtime` alongside the benchmark values. The two `p95` fields must match, including availability, units and sample metadata.
+- `pending`, `withheld` and `missing` carry only `state`. A failed approved artifact read returns a retryable 503 with `benchmark_read_failed`. An unavailable metric carries a reason, and withheld metrics or counts carry no quantitative values. A measured zero carries the value and its measured state. Count fields can carry `withheld` or `missing`.
+- The loopback report authoring and review paths consume the same aggregate and require current approval for the frozen reference. An older approved release can still resolve by exact ID. A withdrawn release is withheld. Report drill-down verifies report ownership and the report’s exact benchmark reference before returning a link back.
+- The synthetic approval index serves local and CI fixtures. Hosted accounts open in the pending state and cannot resolve the synthetic reference. Analytics and Release still own qualification of the hosted approval index, history and withdrawal procedure for real held-out evidence.
 
 ### DAT-02 fixture read contract for #78
 

@@ -13,6 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import text
 
 from fixture.clips import register_incident
+from fixture.database import EMERGENCY_REVIEW_SCHEMA_REVISION, schema_revision
 from fixture.emergency_contacts import Channel, active_contacts, contact_response, location_sharing_allowed, qualification
 from fixture.resend_alert import LOCATION_UNAVAILABLE, ResendAlert, ResendRejected, alert_message
 from fixture.sessions import SessionProblem, owned_session
@@ -180,8 +181,8 @@ def sequence_status(connection, owner: UUID, params, recipient: SyntheticRecipie
     }
 
 
-def list_attempts(connection, session_id: UUID, incident_id: UUID, now: datetime) -> list[dict]:
-    rows = connection.execute(text("""
+def recorded_attempts(connection, session_id: UUID, *, incident_id: UUID | None = None):
+    return connection.execute(text("""
         SELECT a.*, s.started_at, (
             SELECT jsonb_agg(jsonb_build_object('state', e.state, 'updatedAt', e.occurred_at)
                              ORDER BY e.occurred_at, e.state, e.event_id)
@@ -189,12 +190,42 @@ def list_attempts(connection, session_id: UUID, incident_id: UUID, now: datetime
         ) AS updates
         FROM rafiq_fixture.emergency_attempts a JOIN rafiq_fixture.emergency_sequences s
             ON s.session_id = a.session_id AND s.id = a.sequence_id
-        WHERE a.session_id = :session AND s.incident_id = :incident ORDER BY s.started_at, a.contact_order, a.channel
-    """), {"session": session_id, "incident": incident_id}).mappings()
+        WHERE a.session_id = :session AND (CAST(:incident AS uuid) IS NULL OR s.incident_id = :incident)
+        ORDER BY s.started_at, a.contact_order, a.channel, a.id
+    """), {
+        "session": session_id, "incident": incident_id,
+    }).mappings()
+
+
+def review_attempt(attempt, now: datetime) -> dict:
+    return {
+        **attempt_status(attempt, attempt["started_at"] + SEQUENCE_LIFETIME, now),
+        **({"updates": attempt["updates"]} if attempt["updates"] else {}),
+    }
+
+
+def list_attempts(connection, session_id: UUID, incident_id: UUID, now: datetime) -> list[dict]:
+    return [review_attempt(row, now) for row in recorded_attempts(connection, session_id, incident_id=incident_id)]
+
+
+def review_sequences(connection, session_id: UUID, now: datetime) -> list[dict]:
+    sequences = connection.execute(text("""
+        SELECT id, incident_id, started_at, invalidated_at, stop_reason
+        FROM rafiq_fixture.emergency_sequences
+        WHERE session_id = :session AND (incident_id IS NOT NULL OR stop_reason IS NOT NULL)
+        ORDER BY started_at, id LIMIT 1025
+    """), {"session": session_id}).mappings().all()
+    if len(sequences) > 1024:
+        raise SessionProblem(413, "emergency_evidence_too_large", "Emergency evidence exceeds the fixture limit")
+    attempts = {}
+    for row in recorded_attempts(connection, session_id):
+        attempts.setdefault(row["sequence_id"], []).append(review_attempt(row, now))
     return [
-        {**attempt_status(attempt, attempt["started_at"] + SEQUENCE_LIFETIME, now),
-         **({"updates": attempt["updates"]} if attempt["updates"] else {})}
-        for attempt in rows
+        {"sequenceId": row["id"], "incidentId": row["incident_id"],
+         "startedAt": row["started_at"] if row["incident_id"] else None,
+         "stoppedAt": row["invalidated_at"], "stopReason": row["stop_reason"],
+         "attempts": attempts.get(row["id"], [])}
+        for row in sequences
     ]
 
 
@@ -222,14 +253,22 @@ def begin_sequence(connection, owner: UUID, params, incident_id: UUID, recipient
     return sequence_status(connection, owner, params, recipient)
 
 
-def invalidate_sequence(connection, params, now: datetime) -> None:
+def invalidate_sequence(connection, params, now: datetime, reason: str) -> None:
     # Cancellation may reach the server before the countdown request.
-    connection.execute(text("""
-        INSERT INTO rafiq_fixture.emergency_sequences (session_id, id, started_at, invalidated_at)
-        VALUES (:session, :sequence, :now, :now)
-        ON CONFLICT (session_id, id) DO UPDATE SET invalidated_at = :now
-            WHERE emergency_sequences.invalidated_at IS NULL
-    """), {**params, "now": now})
+    if schema_revision(connection, "api") == EMERGENCY_REVIEW_SCHEMA_REVISION:
+        connection.execute(text("""
+            INSERT INTO rafiq_fixture.emergency_sequences (session_id, id, started_at, invalidated_at, stop_reason)
+            VALUES (:session, :sequence, :now, :now, :reason)
+            ON CONFLICT (session_id, id) DO UPDATE SET invalidated_at = :now, stop_reason = :reason
+                WHERE emergency_sequences.invalidated_at IS NULL
+        """), {**params, "now": now, "reason": reason})
+    else:
+        connection.execute(text("""
+            INSERT INTO rafiq_fixture.emergency_sequences (session_id, id, started_at, invalidated_at)
+            VALUES (:session, :sequence, :now, :now)
+            ON CONFLICT (session_id, id) DO UPDATE SET invalidated_at = :now
+                WHERE emergency_sequences.invalidated_at IS NULL
+        """), {**params, "now": now})
     connection.execute(text("""
         DELETE FROM rafiq_fixture.emergency_confirmations WHERE session_id = :session AND sequence_id = :sequence
     """), params)

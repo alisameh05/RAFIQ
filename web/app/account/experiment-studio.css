@@ -1,0 +1,204 @@
+.studio-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(15rem, 2fr);
+  gap: 24px;
+}
+
+.studio-workspace > section,
+.studio-result {
+  min-width: 0;
+}
+
+.studio-result {
+  max-width: 980px;
+}
+
+.studio-form,
+.studio-form label {
+  display: grid;
+  gap: 8px;
+}
+
+.studio-form {
+  gap: 16px;
+  align-items: start;
+}
+
+.studio-form select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px;
+  color: inherit;
+  background: #181b19;
+  border: 1px solid #777b71;
+  border-radius: 8px;
+}
+
+.studio-form fieldset {
+  margin: 0;
+  padding: 16px;
+  min-inline-size: 0;
+  border: 1px solid #777b71;
+  border-radius: 8px;
+}
+
+.studio-form .entry-action {
+  justify-self: start;
+}
+
+.studio-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 16px;
+  margin: 0;
+}
+
+.studio-facts dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.studio-facts dt {
+  color: #bbbaa6;
+}
+
+.studio-conditions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.studio-history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.studio-history li {
+  border-block-start: 1px solid #55594f;
+  padding-block: 16px;
+  overflow-wrap: anywhere;
+}
+
+.studio-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.studio-dialog {
+  max-width: calc(100% - 32px);
+  background: #181b19;
+  color: #fffce1;
+  border: 1px solid #777b71;
+  border-radius: 8px;
+}
+
+.studio-dialog::backdrop {
+  background: #000a;
+}
+
+.studio-result > button:first-child {
+  margin-block-end: 16px;
+}
+
+.studio-revision {
+  overflow-wrap: anywhere;
+}
+
+.studio-plot {
+  margin: 24px 0 16px;
+  padding: 16px;
+  background: #181b19;
+  border-radius: 8px;
+  color: #fffce1;
+}
+
+.studio-plot-axis {
+  position: relative;
+  margin-block: 30px 12px;
+  height: 2px;
+  background: #777b71;
+}
+
+.studio-plot-zero {
+  position: absolute;
+  top: -14px;
+  left: 50%;
+  width: 1px;
+  height: 28px;
+  background: #bbbaa6;
+}
+
+.studio-plot-interval {
+  position: absolute;
+  top: -1px;
+  min-width: 1px;
+  height: 4px;
+  background: #fffce1;
+}
+
+.studio-plot-interval::before,
+.studio-plot-interval::after {
+  position: absolute;
+  top: -4px;
+  height: 12px;
+  border-inline-start: 2px solid #fffce1;
+  content: "";
+}
+
+.studio-plot-interval::after {
+  right: 0;
+}
+
+.studio-plot-estimate {
+  position: absolute;
+  top: -5px;
+  width: 12px;
+  height: 12px;
+  background: #fffce1;
+  border-radius: 50%;
+  transform: translateX(-50%);
+}
+
+.studio-plot-labels {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: #bbbaa6;
+}
+
+.studio-table {
+  overflow-x: auto;
+}
+
+.studio-table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.studio-table caption {
+  text-align: left;
+  font-weight: 600;
+  padding-block: 8px;
+}
+
+.studio-table th,
+.studio-table td {
+  border-block-start: 1px solid #55594f;
+  padding: 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+@media (width <= 840px) {
+  .studio-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (width <= 440px) {
+  .studio-conditions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

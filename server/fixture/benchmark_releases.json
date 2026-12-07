@@ -1,0 +1,10 @@
+{
+  "current": "synthetic-controlled-release-v1",
+  "releases": {
+    "synthetic-controlled-release-v1": {
+      "state": "approved",
+      "artifact": "mcp_synthetic_benchmark.json",
+      "digest": "4f22451f9ccb34689bf6ab916314d7de0049c68fc02c3b5db89ee9d81d61e478"
+    }
+  }
+}

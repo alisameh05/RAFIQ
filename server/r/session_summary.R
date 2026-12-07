@@ -153,15 +153,42 @@ summarize_session <- function(session = NULL, elapsedMs = NULL, behaviors = NULL
             end = pmin(usableEnds[candidates], matching[index, "end"]))
     })
   }, behaviors, byBehavior)
-  spans <- do.call(rbind, unlist(clips, recursive = FALSE))
-  durationMs <- 0
-  if (!is.null(spans)) {
+  union_duration <- function(spans) {
+    if (is.null(spans)) return(0)
     spans <- spans[order(spans[, "start"]), , drop = FALSE]
     previousEnd <- head(c(0, cummax(spans[, "end"])), -1L)
-    durationMs <- sum(pmax(0, spans[, "end"] - pmax(previousEnd, spans[, "start"])))
+    sum(pmax(0, spans[, "end"] - pmax(previousEnd, spans[, "start"])))
+  }
+  durationMs <- union_duration(do.call(rbind, unlist(clips, recursive = FALSE)))
+
+  observed <- vapply(byBehavior, any, logical(1))
+  detectionDurations <- detectionBounds[, "end"] - detectionBounds[, "start"]
+  durationsByBehavior <- lapply(behaviors, function(behavior) {
+    detectionDurations[detectionBehaviors == behavior]
+  })
+  breakdown <- lapply(seq_along(behaviors), function(i) {
+    list(behavior = behaviors[i],
+         count = if (observed[i]) length(durationsByBehavior[[i]]),
+         durationMs = if (observed[i]) union_duration(do.call(rbind, clips[[i]])))
+  })
+  sampleSize <- sum(lengths(durationsByBehavior[observed]))
+  distribution <- if (sampleSize <= 30L) {
+    list(kind = "individual", sampleSize = sampleSize,
+         samples = unlist(lapply(which(observed), function(i) {
+           lapply(sort(durationsByBehavior[[i]]), function(duration) {
+             list(behavior = behaviors[i], durationMs = duration)
+           })
+         }), recursive = FALSE) |> as.list())
+  } else {
+    list(kind = "binned", sampleSize = sampleSize,
+         bins = lapply(which(observed), function(i) {
+           list(behavior = behaviors[i], counts = as.list(tabulate(
+             findInterval(durationsByBehavior[[i]], c(0, 2000, 5000, 10000, 30000)), nbins = 5L
+           )))
+         }))
   }
 
-  hasObservation <- any(lengths(observability) > 0L)
+  hasObservation <- any(observed)
   list(
     sessionId = sessionId, versions = versions, behaviors = as.list(behaviors),
     elapsedMs = elapsedMs,
@@ -174,6 +201,7 @@ summarize_session <- function(session = NULL, elapsedMs = NULL, behaviors = NULL
         belowTarget = if (!is.null(overall$value)) overall$value < 0.9,
         byBehavior = unname(behaviorCoverage)
       )
-    )
+    ),
+    behaviorAnalysis = list(breakdown = breakdown, distribution = distribution)
   )
 }
