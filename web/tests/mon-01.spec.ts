@@ -1713,8 +1713,8 @@ test('ANA-02 keeps the validated Dashboard session and focus until the driver op
   await page.goto(origin + '/account/dashboard');
   const cards = page.getByRole('region', { name: 'Full-session metrics' });
   await expect(cards.getByRole('heading')).toHaveCount(5);
-  for (const value of ['100000 ms', '0 count', '0 incidents/hour', '40000 ms', '40% (0.4 ratio)',
-    '80% (0.8 ratio)', '80000 usable ms / 100000 monitored ms · Low coverage', '1 count']) {
+  for (const value of ['100,000 ms', '0 count', '0 incidents/hour', '40,000 ms', '40% (0.4 ratio)',
+    '80% (0.8 ratio)', '80,000 usable ms / 100,000 monitored ms · Low coverage', '1 count']) {
     await expect(cards.getByText(value, { exact: true })).toBeVisible();
   }
   const detail = page.getByRole('link', { name: 'Open session detail' });
@@ -1732,7 +1732,7 @@ test('ANA-02 keeps the validated Dashboard session and focus until the driver op
   const open = page.getByRole('button', { name: 'Open newer session' });
   await expect(open).toBeVisible();
   await expect(status).toBeFocused();
-  await expect(cards.getByText('40000 ms', { exact: true })).toBeVisible();
+  await expect(cards.getByText('40,000 ms', { exact: true })).toBeVisible();
 
   holdNext = true;
   try {
@@ -1749,7 +1749,7 @@ test('ANA-02 keeps the validated Dashboard session and focus until the driver op
     newerExpired = true;
     await page.clock.fastForward(5_001);
     await expect(detail).toHaveAttribute('href', '/account/detail?session=' + older.sessionId);
-    await expect(cards.getByText('40000 ms', { exact: true })).toBeVisible();
+    await expect(cards.getByText('40,000 ms', { exact: true })).toBeVisible();
 
     dashboardUnavailable = true;
     expired = true;
@@ -1911,7 +1911,7 @@ test('D08 shows resolved incident evidence and returns a warning to the visible 
   const panel = main.locator('.incident-evidence');
   await main.locator('.timeline-event-lane .timeline-marker-incident').click();
   await expect(panel.getByRole('button', { name: 'Retry clip status' })).toBeVisible();
-  await expect(main.getByRole('region', { name: 'Full-session metrics' }).getByText('12000 ms', { exact: true })).toBeVisible();
+  await expect(main.getByRole('region', { name: 'Full-session metrics' }).getByText('12,000 ms', { exact: true })).toBeVisible();
   await panel.getByRole('button', { name: 'Close details' }).click();
   await main.locator('.timeline-event-lane .timeline-marker-warning').click();
   await expect(panel.getByRole('heading', { name: 'Warning details' })).toBeVisible();
@@ -2963,12 +2963,12 @@ test('ANA-01 starts, polls and reopens a private R result for two drivers', asyn
   await expect(dashboardMetrics.getByRole('heading')).toHaveCount(5);
   await expect(dashboardMetrics.getByText('36 incidents/hour', { exact: true })).toBeVisible();
   await expect(dashboardMetrics.getByText('40% (0.4 ratio)', { exact: true })).toBeVisible();
-  await expect(dashboardMetrics.getByText('90000 usable ms / 100000 monitored ms', { exact: true })).toBeVisible();
+  await expect(dashboardMetrics.getByText('90,000 usable ms / 100,000 monitored ms', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Open session detail' }).click();
   await expect(page).toHaveURL(detail(analytics.a));
   await expect(page.getByText(/Ready .*Catalog fixture-catalog-1/)).toBeVisible();
   await expect(dashboardMetrics.getByText('36 incidents/hour', { exact: true })).toBeVisible();
-  await expect(dashboardMetrics.getByText('90000 usable ms / 100000 monitored ms', { exact: true })).toBeVisible();
+  await expect(dashboardMetrics.getByText('90,000 usable ms / 100,000 monitored ms', { exact: true })).toBeVisible();
 
   fixtureDriver = 'analytics-b';
   await signInFixture(page, 'analytics-driver-b');

@@ -24,11 +24,11 @@ export function SessionMetricCards({ analytics, heading: Heading = 'h3' }: {
   const missing = 'Missing data';
   const unavailableObservation = monitored === 0 ? 'No monitored exposure' : noCues ? 'No usable observations' : missing;
   const exact = (amount: number | undefined, unit: string, unavailable = missing) =>
-    amount === undefined ? unavailable : `${amount} ${unit}`;
+    amount === undefined ? unavailable : `${amount.toLocaleString(undefined, { maximumSignificantDigits: 21 })} ${unit}`;
   const cards = [
     { title: 'Monitored time', value: exact(monitored, 'ms'), detail: monitored === 0 ? 'No monitored exposure' : '' },
     { title: 'Incidents', value: exact(incidents, 'count', unavailableObservation),
-      detail: rate === undefined ? `Rate unavailable · ${unavailableObservation}` : `${rate} incidents/hour` },
+      detail: rate === undefined ? `Rate unavailable · ${unavailableObservation}` : exact(rate, 'incidents/hour') },
     { title: 'Time with detected behavior', value: exact(behaviorTime, 'ms', unavailableObservation),
       detail: behaviorShare === undefined ? `Share unavailable · ${unavailableObservation}` : ratioLabel(behaviorShare) },
     { title: 'Observation coverage', value: coverage === undefined ? unavailableObservation : ratioLabel(coverage),
