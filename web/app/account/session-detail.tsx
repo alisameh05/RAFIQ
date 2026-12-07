@@ -448,6 +448,12 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     setRetryCount((count) => count + 1);
   }
 
+  function nextAnalyticsPoll(retryAt = 0) {
+    const interval = pollDelay.current.interval;
+    const jittered = Math.min(15_000, interval + Math.random() * 250);
+    pollDelay.current = { interval: Math.min(15_000, interval * 2), wait: Math.max(jittered, retryAt - Date.now()) };
+  }
+
   async function loadAnalytics(
     session: SessionRecord, signal: AbortSignal, retryButton?: HTMLButtonElement, key?: string, showLoading = true,
   ) {
@@ -461,11 +467,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
       if (signal.aborted) return;
       const status = parseAnalyticsStatus(analyticsValue);
       if (status.job && status.statusPath !== '/api/v1' + path) throw new GateProblem('invalid_analytics', undefined, 422);
-      if (status.state === 'pending' && status.job) {
-        const interval = pollDelay.current.interval;
-        const jittered = Math.min(15_000, interval + Math.random() * 250);
-        pollDelay.current = { interval: Math.min(15_000, interval * 2), wait: Math.max(jittered, retryAfter - Date.now()) };
-      }
+      if (status.state === 'pending' && status.job) nextAnalyticsPoll(retryAfter);
       if (status.result && (status.result.sessionId !== session.sessionId
         || status.result.versions.catalog !== session.versions.catalog
         || status.result.versions.model !== session.versions.model
@@ -478,6 +480,11 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     } catch (error) {
       if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
       const failure = error instanceof GateProblem && !canRetryRead(error) ? 'unavailable' : 'retryable';
+      if (!showLoading && failure === 'retryable') {
+        nextAnalyticsPoll(error instanceof GateProblem ? error.retryAt : 0);
+        setAnalytics((current) => current?.state === 'pending' && current.job ? { ...current } : current);
+        return;
+      }
       restoreMetricsFocus.current = failure === 'unavailable' && retryButton === document.activeElement;
       if (!key) setAnalytics(null);
       setAnalyticsFailure(failure);

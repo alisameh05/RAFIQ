@@ -1,6 +1,7 @@
 """Prepare encrypted fixture records, verify R output, and commit one fenced result."""
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -71,8 +72,14 @@ def prepare(snapshot, input_revision, scope):
             observable = item["observableBehaviors"]
             require(type(observable) is list and len(observable) == len(set(observable))
                     and set(observable) <= set(BEHAVIORS) and (not observable or item["status"] == "usable"))
+            reason = item["reason"]
+            require(reason is None or isinstance(reason, str))
+            if item["status"] != "observationLoss":
+                reason = None
+            elif reason not in ("cameraLost", "poorLight", "obstructed", "lowConfidence", "otherUnusable"):
+                reason = "otherUnusable"
             session["intervals"].append({
-                **span, "state": item["status"], "reason": item["reason"], "observableBehaviors": observable,
+                **span, "state": item["status"], "reason": reason, "observableBehaviors": observable,
             })
         elif kind == "detection":
             require(item["behavior"] in BEHAVIORS and type(item["confidence"]) in (float, int)
@@ -120,12 +127,26 @@ def prepare(snapshot, input_revision, scope):
 
 def run_r(payload: bytes, timeout: float) -> object:
     require(len(payload) <= MAX_R_BYTES)
-    with TemporaryFile() as output:
-        subprocess.run(["Rscript", "--vanilla", str(R_SCRIPT)], input=payload, stdout=output,
-                       stderr=subprocess.DEVNULL, timeout=timeout, check=True)
-        output.seek(0)
-        body = output.read(MAX_R_BYTES + 1)
-    require(len(body) <= MAX_R_BYTES)
+    command = ["Rscript", "--vanilla", str(R_SCRIPT)]
+    deadline = monotonic() + timeout
+    with TemporaryFile() as input_file:
+        input_file.write(payload)
+        input_file.seek(0)
+        with subprocess.Popen(command, stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+            assert child.stdout is not None
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                read = pool.submit(child.stdout.read, MAX_R_BYTES + 1)
+                try:
+                    body = read.result(timeout=max(0, deadline - monotonic()))
+                    require(len(body) <= MAX_R_BYTES)
+                    status = child.wait(timeout=max(0, deadline - monotonic()))
+                    if status:
+                        raise subprocess.CalledProcessError(status, command)
+                except TimeoutError:
+                    raise subprocess.TimeoutExpired(command, timeout) from None
+                finally:
+                    if child.poll() is None:
+                        child.kill()
     return json.loads(body)
 
 
@@ -245,7 +266,7 @@ def process_analysis_claim(engine, claim, *, runner=run_r, is_stopping: Callable
             failure, retryable = "runtime_timeout", True
         except (subprocess.SubprocessError, OSError):
             failure, retryable = "runtime_failure", True
-        except (ValueError, AttributeError, KeyError, TypeError, OverflowError, InvalidTag, InvalidUnwrap):
+        except (ValueError, AttributeError, KeyError, TypeError, OverflowError, RecursionError, InvalidTag, InvalidUnwrap):
             failure = "invalid_output"
     if is_stopping():
         return None

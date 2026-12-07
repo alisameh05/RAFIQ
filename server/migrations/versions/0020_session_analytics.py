@@ -62,10 +62,21 @@ def upgrade():
         GRANT SELECT, INSERT ON rafiq_fixture.session_analysis_requests TO rafiq_api;
     """)
     op.execute("""
+        CREATE FUNCTION rafiq_fixture.session_analysis_recovery_open()
+        RETURNS boolean LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock_shared(8427150002); -- DAT-03 recovery gate
+            RETURN EXISTS (SELECT 1 FROM rafiq_fixture.lifecycle_recovery WHERE singleton AND NOT closed);
+        END
+        $$;
+
         CREATE FUNCTION rafiq_fixture.claim_session_analysis()
         RETURNS TABLE (job_id uuid, lease_generation integer, lease_until timestamptz)
         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
         BEGIN
+            IF NOT rafiq_fixture.session_analysis_recovery_open() THEN
+                RETURN;
+            END IF;
             WITH expired AS (
                 SELECT j.id FROM rafiq_fixture.session_analysis_jobs j
                 WHERE j.state = 'processing' AND j.generation = 3 AND j.lease_until <= clock_timestamp()
@@ -97,8 +108,7 @@ def upgrade():
             job rafiq_fixture.session_analysis_jobs%ROWTYPE;
             subject text;
         BEGIN
-            PERFORM pg_advisory_xact_lock_shared(8427150002); -- DAT-03 recovery gate
-            IF NOT EXISTS (SELECT 1 FROM rafiq_fixture.lifecycle_recovery WHERE singleton AND NOT closed) THEN
+            IF NOT rafiq_fixture.session_analysis_recovery_open() THEN
                 RETURN false;
             END IF;
             SELECT * INTO job FROM rafiq_fixture.session_analysis_jobs WHERE id = job_ref;
@@ -152,10 +162,17 @@ def upgrade():
         ) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
         DECLARE outcome text;
         BEGIN
+            IF NOT rafiq_fixture.session_analysis_recovery_open() THEN
+                RETURN NULL;
+            END IF;
             IF NOT rafiq_fixture.session_analysis_eligible(job_ref) THEN
                 payload := NULL;
                 failure := 'source_unavailable';
                 retryable := false;
+            ELSIF failure = 'source_unavailable' THEN
+                -- If reads reopened after the worker attempted to load input,
+                -- leave the lease for recovery instead of terminalizing the job.
+                RETURN NULL;
             END IF;
             UPDATE rafiq_fixture.session_analysis_jobs j
             SET state = CASE WHEN payload IS NOT NULL THEN 'ready'
@@ -169,6 +186,7 @@ def upgrade():
         END
         $$;
 
+        REVOKE ALL ON FUNCTION rafiq_fixture.session_analysis_recovery_open() FROM PUBLIC;
         REVOKE ALL ON FUNCTION rafiq_fixture.session_analysis_eligible(uuid) FROM PUBLIC;
         REVOKE ALL ON FUNCTION rafiq_fixture.claim_session_analysis() FROM PUBLIC;
         REVOKE ALL ON FUNCTION rafiq_fixture.read_session_analysis(uuid, integer) FROM PUBLIC;
@@ -185,6 +203,7 @@ def downgrade():
         DROP FUNCTION rafiq_fixture.read_session_analysis(uuid, integer);
         DROP FUNCTION rafiq_fixture.session_analysis_eligible(uuid);
         DROP FUNCTION rafiq_fixture.claim_session_analysis();
+        DROP FUNCTION IF EXISTS rafiq_fixture.session_analysis_recovery_open();
         DROP TABLE rafiq_fixture.session_analysis_requests;
         DROP TABLE rafiq_fixture.session_analysis_jobs;
     """)

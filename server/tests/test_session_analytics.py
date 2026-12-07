@@ -2,13 +2,17 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import subprocess
+import sys
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from fixture.analytics_jobs import MAX_R_BYTES
 from fixture.analytics_worker import claim_analysis, process_analysis_claim, run_r
 from fixture.database import engine_for
 from fixture.worker import claim_loop
@@ -52,9 +56,9 @@ def finalized_fixture(client, headers, owner, *, versions=VERSIONS):
     add("observationInterval", startMs=0, endMs=90000, status="usable",
         reason=None, observableBehaviors=["drowsiness", "phoneUse"])
     add("observationInterval", startMs=90000, endMs=110000, status="deliberatePause",
-        reason=None, observableBehaviors=[])
+        reason="Deliberate pause", observableBehaviors=[])
     add("observationInterval", startMs=110000, endMs=120000, status="observationLoss",
-        reason="cameraLost", observableBehaviors=[])
+        reason="Whole-feed loss", observableBehaviors=[])
     first = add("detection", behavior="drowsiness", startMs=20000, endMs=50000,
                 confidence=0.9, measurementRefs=[])
     second = add("detection", behavior="phoneUse", startMs=40000, endMs=60000,
@@ -278,3 +282,115 @@ def test_worker_rechecks_authority_at_publication(accounts, published_conditions
             SELECT result IS NULL AND reason = 'source_unavailable'
             FROM rafiq_fixture.session_analysis_jobs WHERE id = :id
         """), {"id": job_id}).scalar_one()
+
+def test_worker_process_restart_reopens_the_queued_result(accounts, published_conditions, tmp_path):
+    client, session, _ = accounts
+    driver, owner = admitted_driver(client, session)
+    env = {**os.environ, "TMPDIR": str(tmp_path), "TMP": str(tmp_path), "TEMP": str(tmp_path)}
+    heartbeat = tmp_path / "rafiq-fixture-worker.heartbeat"
+
+    def start_worker():
+        return subprocess.Popen([sys.executable, "-m", "fixture.worker"], env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def await_condition(process, ready, timeout=35):
+        deadline = monotonic() + timeout
+        while monotonic() < deadline:
+            assert process.poll() is None
+            if ready():
+                return
+            sleep(0.15)
+        pytest.fail("The fixture worker did not reach the expected state")
+
+    def stop_worker(process):
+        if process.poll() is None:
+            process.terminate()
+        process.wait(timeout=15)
+
+    first = start_worker()
+    try:
+        await_condition(first, heartbeat.is_file)
+    finally:
+        stop_worker(first)
+    heartbeat.unlink(missing_ok=True)
+    path, job = queue_analysis(client, driver, owner)
+    assert client.get(path, headers=driver).json()["job"]["state"] == "queued"
+
+    replacement = start_worker()
+    try:
+        await_condition(replacement, lambda: client.get(path, headers=driver).json()["job"]["state"] == "ready")
+        ready = client.get(path, headers=driver).json()
+        assert ready["job"]["jobId"] == job
+        exact_result(ready["result"])
+    finally:
+        stop_worker(replacement)
+
+
+def test_r_output_limit_stops_an_overproducing_process(tmp_path, monkeypatch):
+    script = tmp_path / "oversized.R"
+    script.write_text(f"cat(strrep('x', {MAX_R_BYTES + 1})); flush.console(); Sys.sleep(30L)\n", encoding="utf-8")
+    monkeypatch.setattr("fixture.analytics_worker.R_SCRIPT", script)
+    with pytest.raises(ValueError, match="Incompatible fixture analytics data"):
+        run_r(b"{}", 10)
+
+def test_temporary_recovery_close_preserves_an_eligible_job(accounts, published_conditions, worker, admin):
+    client, session, _ = accounts
+    driver, owner = admitted_driver(client, session)
+    path, job_id = queue_analysis(client, driver, owner)
+
+    def recovery(closed):
+        with admin.begin() as connection:
+            connection.execute(text("UPDATE rafiq_fixture.lifecycle_recovery SET closed = :closed WHERE singleton"),
+                               {"closed": closed})
+
+    recovery(True)
+    try:
+        with worker.begin() as connection:
+            assert claim_analysis(connection) is None
+    finally:
+        recovery(False)
+    claim = claim_for(worker, job_id)
+
+    def close_during_r(payload, timeout):
+        response = run_r(payload, timeout)
+        recovery(True)
+        return response
+
+    try:
+        assert process_analysis_claim(worker, claim, runner=close_during_r) is None
+    finally:
+        recovery(False)
+    assert client.get(path, headers=driver).json()["job"]["state"] == "processing"
+    with admin.begin() as connection:
+        connection.execute(text("""
+            UPDATE rafiq_fixture.session_analysis_jobs SET lease_until = clock_timestamp()
+            WHERE id = :job
+        """), {"job": job_id})
+    assert process_analysis_claim(worker, claim_for(worker, job_id)) == "ready"
+    exact_result(client.get(path, headers=driver).json()["result"])
+
+def test_analysis_database_roles_isolate_requests_and_worker_inputs(accounts, published_conditions, worker):
+    client, session, api = accounts
+    subject_a, credentials_a = session()
+    subject_b, credentials_b = session()
+    driver_a, owner_a = admitted_driver(client, lambda: (subject_a, credentials_a))
+    admitted_driver(client, lambda: (subject_b, credentials_b))
+    _, job = queue_analysis(client, driver_a, owner_a)
+    for subject, visible in ((subject_a, job), (subject_b, None)):
+        with api.begin() as connection:
+            connection.execute(text("SELECT set_config('rafiq.driver_subject', :subject, true)"), {"subject": subject})
+            assert connection.execute(text("""
+                SELECT id::text FROM rafiq_fixture.session_analysis_jobs WHERE id = :id
+            """), {"id": job}).scalar_one_or_none() == visible
+            assert connection.execute(text("""
+                SELECT job_id::text FROM rafiq_fixture.session_analysis_requests WHERE job_id = :id
+            """), {"id": job}).scalar_one_or_none() == visible
+    for engine, query in (
+        (api, "SELECT snapshot FROM rafiq_fixture.session_analysis_jobs"),
+        (api, "SELECT * FROM rafiq_fixture.claim_session_analysis()"),
+        (worker, "SELECT * FROM rafiq_fixture.session_analysis_requests"),
+    ):
+        with engine.begin() as connection, pytest.raises(ProgrammingError) as denied:
+            connection.execute(text(query))
+        assert denied.value.orig.sqlstate == "42501"
+    assert process_analysis_claim(worker, claim_for(worker, job)) == "ready"
