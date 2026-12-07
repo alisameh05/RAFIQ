@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { expect, test, type Download, type Page } from '@playwright/test';
+import { expect, test, type Download, type Page, type Route } from '@playwright/test';
 
 const origin = process.env.RAFIQ_MCP_ORIGIN;
 const python = process.env.RAFIQ_MCP_PYTHON ?? 'python';
@@ -169,6 +169,57 @@ async function compareDownloads(page: Page, pdf: Download, word: Download, trend
       docx: createHash('sha256').update(wordBytes).digest('hex') });
 }
 
+
+test('consent recovery keeps the chosen permissions when saving was interrupted', async ({ page }) => {
+  test.skip(!origin, 'Start the loopback MCP fixture and set RAFIQ_MCP_ORIGIN.');
+  await page.setViewportSize({ width: 320, height: 720 });
+
+  const client = referenceClient();
+  try {
+    await client.open(page);
+    await page.getByRole('button', { name: 'Sign in as Driver B' }).press('Enter');
+    const read = page.getByRole('checkbox', { name: 'Read driving data' });
+    const author = page.getByRole('checkbox', { name: 'Author reports' });
+    const allow = page.getByRole('button', { name: 'Allow selected permissions' });
+    await read.press('Space');
+    const consentUrl = page.url();
+    const dropSubmission = (route: Route) =>
+      route.request().method() === 'POST' ? route.abort() : route.continue();
+    await page.route(consentUrl, dropSubmission);
+
+    await allow.press('Enter');
+    const checkStatus = page.getByRole('link', { name: 'Check decision status' });
+    await expect(checkStatus).toBeFocused();
+    await expect(allow).toBeDisabled();
+    await page.unroute(consentUrl, dropSubmission);
+    await page.route(consentUrl + '/resolve', async route => {
+      const resolved = await route.fetch();
+      expect(resolved.status()).toBe(200);
+      await route.abort();
+    }, { times: 1 });
+    await checkStatus.press('Enter');
+    await expect(page.getByRole('status')).toHaveText('Couldn’t check your decision. Check its status again.');
+    await expect(allow).toBeDisabled();
+    await expect(checkStatus).toBeFocused();
+    await checkStatus.press('Enter');
+
+    await expect(read).toBeChecked();
+    await expect(author).not.toBeChecked();
+    await expect(allow).toBeFocused();
+    await expect(page.getByRole('status')).toHaveText('RAFIQ hasn’t recorded this decision. Review your selection and try again.');
+    await allow.press('Enter');
+    await expect(page.getByRole('status').filter({ hasText: 'Access approved' })).toBeFocused();
+    await expect(page.getByText('Permissions skipped in this request: Author reports.')).toBeVisible();
+    await page.getByRole('link', { name: 'Return to client' }).press('Enter');
+    expect((await client.evidence()).filter(Boolean)).toEqual([
+      'RAFIQ Reference Client 1.2.0 | Streamable HTTP 2026-07-28',
+      'Granted: driving:read | refreshed: driving:read | tools: ' +
+        "['list_sessions', 'get_session_summary', 'get_session_analytics', 'list_session_events']",
+    ]);
+  } finally {
+    client.stop();
+  }
+});
 
 test('reference client completes consent, driver report review and independent revocation at narrow reflow', async ({
   page, context,

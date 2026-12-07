@@ -83,7 +83,8 @@ def consent_page(*, row=None, client_name="", driver="", status="", error=200):
 </div>""" for index, (scope, (label, description, _, summary, explanation)) in enumerate(PERMISSIONS.items())
         if scope in requested)
     return page("MCP authorization", f"""{details}{message}
-<form method="post" id="consent"><fieldset><legend>Choose permissions</legend>{fields}</fieldset>
+<form method="post" id="consent"><input type="hidden" name="attempt" value="{row['attempt']}">
+<fieldset><legend>Choose permissions</legend>{fields}</fieldset>
 <h2>Always private</h2><p>{EXCLUSIONS}</p>
 <p>You can revoke each permission in <a href="/account/connections">Connections</a>.</p>
 <p>Select a permission to allow access, or decline.</p>

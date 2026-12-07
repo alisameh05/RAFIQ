@@ -790,8 +790,13 @@ test('EME-02 withholds controls after revocation and stops countdowns through Ca
   await expect(main.getByRole('dialog')).toBeVisible();
   await startCountdown();
   await expect(main.getByRole('dialog')).toHaveCount(0);
-  await expect(main.getByRole('heading', { name: 'Contact alert countdown' })).toBeFocused();
-  await cancellation.press('Enter');
+  const countdownHeading = main.getByRole('heading', { name: 'Contact alert countdown' });
+  await expect(countdownHeading).toBeFocused();
+  await page.clock.runFor(100);
+  await expect(countdownHeading).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(cancellation).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(main.getByText('Contact alert canceled.')).toBeVisible();
   await page.clock.runFor(15_100);
   await expect(cancellation).toHaveCount(0);
@@ -828,6 +833,7 @@ test('EME-02 withholds controls after revocation and stops countdowns through Ca
   await page.getByRole('dialog').getByRole('button', { name: 'End session' }).press('Enter');
   await expect(cancellation).toHaveCount(0);
   await page.clock.resume();
+  await expect.poll(() => ends.length, { timeout: 15_000 }).toBe(1);
   await expect(main.getByRole('heading', { name: 'Session ended' })).toBeVisible();
   expect(ends).toHaveLength(1);
   expect(deliveries).toEqual([]);

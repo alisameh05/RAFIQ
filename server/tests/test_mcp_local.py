@@ -24,6 +24,7 @@ from sqlalchemy import create_engine
 
 from fixture.accounts import AccountSettings, create_account_app
 from fixture.mcp_local import create_app
+from fixture.mcp_recovery_operator import close_reads, create_backup, reopen_reads, replay_batch, restore_backup
 from fixture.mcp_reports import LEASE_SECONDS, claim_report, complete_report
 
 
@@ -110,8 +111,8 @@ class Browser:
                       scope="driving:read reports:author")
         return self.request("/oauth/authorize?" + urlencode(fields | changes))
 
-    def decide(self, ticket, scopes, decision="allow"):
-        return self.request(ticket, fields={"decision": decision, "scope": scopes})
+    def decide(self, ticket, scopes, decision="allow", *, attempt=0):
+        return self.request(ticket, fields={"decision": decision, "scope": scopes, "attempt": attempt})
 
     def handoff(self, ticket):
         response = self.request(ticket + "/return")
@@ -790,6 +791,40 @@ def test_revocation_is_independent_and_old_authority_cannot_return(local):
     assert browser.token(code=prior_code).code == 400
     assert browser.rpc(refreshed["access_token"], "server/discover").code == 403
     assert browser.rpc(read_again["access_token"], "tools/list").code == 200
+
+
+def test_resolving_consent_invalidates_a_late_submission(local):
+    browser = Browser(local)
+    browser.sign_in("driver-a")
+    ticket = browser.authorize().headers["Location"]
+
+    def resolve(attempt):
+        return browser.request(ticket + "/resolve", fields={"attempt": attempt})
+
+    assert json.load(resolve(0)) == {"attempt": 1}
+    assert json.load(resolve(0)) == {"attempt": 1}
+    assert browser.decide(ticket, ("reports:author",), attempt=0).code == 409
+    assert browser.grants() == []
+    assert browser.decide(ticket, ("driving:read",), attempt=1).code == 303
+    assert resolve(1).code == 204
+    assert json.load(browser.token(code=browser.handoff(ticket)["code"][0]))["scope"] == "driving:read"
+
+
+@pytest.mark.parametrize("legacy_schema", [False, True])
+def test_consent_starts_after_reopening_a_backup(local, tmp_path, legacy_schema):
+    database = tmp_path / "mcp.sqlite3"
+    if legacy_schema:
+        with sqlite3.connect(database) as db:
+            db.execute("ALTER TABLE requests DROP COLUMN attempt")
+    backup = create_backup(database)
+    close_reads(database)
+    restore_backup(database, backup.stem)
+    replay_batch(database)
+    reopen_reads(database)
+
+    browser = Browser(local)
+    browser.sign_in("driver-a")
+    assert browser.approve("driving:read")["scope"] == "driving:read"
 
 
 def test_invalid_switched_expired_and_ambiguous_decisions(local, monkeypatch):

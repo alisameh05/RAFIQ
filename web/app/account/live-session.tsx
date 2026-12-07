@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { CameraPreview, type CameraReadiness } from './camera-readiness';
 import { EmergencyDispatch, attemptLabel, attemptTime, type DispatchStatus } from './emergency-dispatch';
 import { createEmergencyFixture, hasSupervisorAuthorization, type FixtureEmergency } from './emergency-fixture';
@@ -380,10 +380,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         && (lastEmergencyState.current === 'countdown' || lastEmergencyState.current === 'completed'))) {
         dispatch.current?.stop('observationLost');
       }
-      if (current.state === 'countdown' && dialog.current?.open) {
-        focusAfterDialog.current = 'countdown';
-        dialog.current.close();
-      } else if (lastEmergencyState.current === 'countdown') {
+      if (lastEmergencyState.current === 'countdown') {
         if (dialogCancelButton.current && document.activeElement === dialogCancelButton.current) {
           focusAfterDialog.current = 'outcome';
           dialog.current?.close();
@@ -931,6 +928,15 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const canInteract = !passive || delegated;
   const countdownActive = emergency.state === 'countdown';
 
+  useLayoutEffect(() => {
+    const endDialog = dialog.current;
+    if (!countdownActive || !endDialog?.open) return;
+    // The countdown heading has mounted. Move focus before the queued native close event.
+    focusAfterDialog.current = 'countdown';
+    endDialog.close();
+    countdownHeading.current?.focus();
+  }, [countdownActive]);
+
   function cancelContactAlert() {
     if (endIntent.current || !emergencyFixture.current.isAuthorized()) return;
     const now = performance.now();
@@ -1070,10 +1076,10 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       {error && <p role="alert">{error}</p>}
       <dialog ref={dialog} className="profile-dialog" onKeyDown={trapDialogFocus}
         onClose={() => {
-          if (focusAfterDialog.current === 'countdown') (countdownHeading.current ?? emergencyOutcome.current)?.focus();
-          else if (focusAfterDialog.current === 'outcome') emergencyOutcome.current?.focus();
-          else if (!simulatedMotion.current) endButton.current?.focus();
+          const destination = focusAfterDialog.current;
           focusAfterDialog.current = null;
+          if (destination === 'outcome') emergencyOutcome.current?.focus();
+          else if (destination !== 'countdown' && !simulatedMotion.current) endButton.current?.focus();
         }}>
         <h2>End this session?</h2>
         <p>The session is parked. Ending stops the camera and closes the record window.</p>
