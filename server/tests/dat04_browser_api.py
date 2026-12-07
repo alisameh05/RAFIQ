@@ -19,6 +19,7 @@ from test_clips import (
     CLIPS, admitted_session, clip_registration, enable_recording, padded_webm, register_incident,
 )
 from test_emergency_dispatch import signed_receipt
+from test_session_analytics import finalized_fixture
 from test_sessions import SESSIONS, VERSIONS, admitted_driver, start_body
 from test_sync import DEVICE_KEYS, registration, sync_item, token
 
@@ -229,7 +230,13 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                       json=clip_registration(lifecycle_incident, lifecycle_consent)).status_code == 201
     assert client.put(lifecycle_clip_path + "/content", content=padded_webm(),
                       headers={**lifecycle_a, "Content-Type": "video/webm"}).status_code == 200
+    analytics_a, analytics_owner_a = admitted_driver(client, credentials)
+    analytics_b, analytics_owner_b = admitted_driver(client, credentials)
     fixture = {
+        "analytics": {
+            "a": finalized_fixture(client, analytics_a, analytics_owner_a).split("/")[-2],
+            "b": finalized_fixture(client, analytics_b, analytics_owner_b).split("/")[-2],
+        },
         "privateRecord": client.get(path, headers=headers_a).json(),
         "driverBSessionId": driver_b_session,
         "storage": {"ownerId": owner_a, "dataKey": token(raw_key), **key},
@@ -266,6 +273,7 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
         })
         assert fallback.status_code == 201
     credentials_by_driver = {
+        "analytics-a": analytics_a, "analytics-b": analytics_b,
         "a": headers_a, "b": headers_b, "lifecycle-a": lifecycle_a, "lifecycle-b": lifecycle_b,
         "emergency-a": emergency_a, "emergency-b": emergency_b,
         "supervision-a": supervision_a, "supervision-b": supervision_b,
@@ -277,7 +285,7 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             self.send_response(status)
             self.send_header("Content-Type", (headers or {}).get("Content-Type", "application/json"))
             self.send_header("Content-Length", str(len(content)))
-            for name in ("Cache-Control", "Content-Range", "Accept-Ranges"):
+            for name in ("Cache-Control", "Content-Range", "Accept-Ranges", "Retry-After"):
                 if headers and name in headers:
                     self.send_header(name, headers[name])
             self.end_headers()
@@ -292,8 +300,9 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                 return
             headers = dict(credentials_by_driver[driver])
             headers["Content-Type"] = "application/json"
-            if self.headers.get("Range"):
-                headers["Range"] = self.headers["Range"]
+            for name in ("Range", "Idempotency-Key"):
+                if self.headers.get(name):
+                    headers[name] = self.headers[name]
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             response = client.request(self.command, self.path, headers=headers, content=body)
             self.send_content(response.status_code, response.content, response.headers)

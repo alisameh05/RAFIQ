@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from fixture.callback import InvalidCallback, verify_envelope, verify_signed_event
 from fixture.data_lifecycle import recovery_open
-from fixture.database import EMERGENCY_OUTCOMES_SCHEMA_REVISIONS, RESEND_SCHEMA_REVISION, schema_revision
+from fixture.database import EMERGENCY_OUTCOMES_SCHEMA_REVISIONS, RESEND_SCHEMA_REVISIONS, schema_revision
 from fixture.emergency_contacts import Channel
 from fixture.resend_alert import ResendAlert
 from fixture.sessions import SessionProblem
@@ -67,7 +67,7 @@ class ResendChannel:
 
         try:
             with self.engine.begin() as connection:
-                if schema_revision(connection, "callback") != RESEND_SCHEMA_REVISION or not recovery_open(connection):
+                if schema_revision(connection, "callback") not in RESEND_SCHEMA_REVISIONS or not recovery_open(connection):
                     raise SessionProblem(503, "emergency_receipts_unavailable", "Delivery evidence unavailable")
                 result = connection.execute(text("""
                     SELECT rafiq_fixture.record_resend_event(:event_id, :attempt, :message, :state, :at)

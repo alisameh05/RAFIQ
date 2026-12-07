@@ -25,7 +25,7 @@ import { ClipLibrary } from './clip-library';
 import { ClipPlayer } from './clip-player';
 import { boundedClipBlob, clearClipOrigin, clipUuid } from './clip-playback-contract';
 import { clearHistoryReturn, historyBackHref, RecentSessions, SessionHistory } from './session-history';
-import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type GateRequest } from './session-contract';
+import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type GateRequest, type GateRequestOptions } from './session-contract';
 import { offerVisionHandoff } from './vision-handoff';
 import { offerSupervisorHandoff, takeSupervisorHandoff } from './supervisor-handoff';
 
@@ -243,7 +243,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiOrigin, attempt, destination, entry, clerk, sessionId, userId]);
 
-  async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown, readMedia = false) {
+  async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown, options?: GateRequestOptions, readMedia = false) {
     if (hasPendingSignOut(sessionId)) throw new GateProblem('authentication_required');
     if (!apiOrigin) throw new Error();
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(readMedia || body instanceof Blob ? 65_000 : 10_000)]);
@@ -265,6 +265,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       method, signal: deadline, cache: 'no-store', redirect: 'error',
       headers: {
         Authorization: 'Bearer ' + token,
+        ...(options?.idempotencyKey && { 'Idempotency-Key': options.idempotencyKey }),
         ...(body !== undefined && { 'Content-Type': binary ? body.type : 'application/json' }),
       },
       body: binary ? body : body === undefined ? undefined : JSON.stringify(body),
@@ -286,15 +287,16 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       throw new GateProblem(result?.code ?? fallbackCode, result?.supportContact,
         response.status, retryAfterTime(response.headers.get('Retry-After')), fields);
     }
+    options?.onRetryAfter?.(response.headers.get('Retry-After'));
     return result;
   }
 
-  async function requestPrivateView(path: string, signal: AbortSignal, method?: string, body?: unknown, readMedia = false) {
+  async function requestPrivateView(path: string, signal: AbortSignal, method?: string, body?: unknown, options?: GateRequestOptions, readMedia = false) {
     const scope = requestScope.current?.signal;
     if (!scope || suspendedPage.current) throw new DOMException('Private view is inactive', 'AbortError');
     const scopedSignal = AbortSignal.any([scope, signal]);
     try {
-      return await request(path, scopedSignal, method, body, readMedia);
+      return await request(path, scopedSignal, method, body, options, readMedia);
     } catch (error) {
       // A collection 404 stays in the authorized Sessions view, including stale cursors.
       const historyList = path === '/sessions' || path.startsWith('/sessions?');
@@ -314,7 +316,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   };
   const requestSessionView: GateRequest = requestPrivateView;
   const requestClipMedia = (path: string, signal: AbortSignal): Promise<Blob> =>
-    requestPrivateView(path, signal, 'GET', undefined, true);
+    requestPrivateView(path, signal, 'GET', undefined, undefined, true);
 
   function clearPrivateView(next: View, contact?: string) {
     if (view === 'readiness' || view === 'session') window.dispatchEvent(new Event('rafiq:camera-cleanup'));
@@ -863,8 +865,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     const id = sessionIdFromLocation();
     return <div ref={panel} className="driver-private">
       <SettingsLayout current="sessions" heading={heading} title="Session Detail">
-        {view === 'detail' && id ? <SessionDetail sessionId={id} accountId={currentAccount.current ?? ''} authorityId={sessionId}
-          request={requestSessionView} active={sessionReadsActive} headingRef={heading} syntheticDispatch={syntheticDispatch} />
+        {view === 'detail' && id ? <SessionDetail key={sessionId + ':' + id} sessionId={id} accountId={currentAccount.current ?? ''} authorityId={sessionId}
+          request={requestSessionView} active={sessionReadsActive} headingRef={heading} syntheticDispatch={syntheticDispatch}
+          fixtureAnalytics={monitoringFixture} />
           : view === 'checking' ? <p role="status">Checking account status…</p>
             : <><p role="alert">This session detail is unavailable.</p>
               <button className="entry-action" type="button" onClick={retry}>Retry</button></>}

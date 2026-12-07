@@ -12,7 +12,7 @@ import {
 } from 'react';
 import { historyBackHref, sessionStateLabel } from './session-history';
 import {
-  canRetryRead, GateProblem, parseSession, sessionHref, type GateRequest, type SessionRecord,
+  canRetryRead, GateProblem, parseSession, retryAfterTime, sessionHref, type GateRequest, type SessionRecord,
 } from './session-contract';
 import { parseAnalyticsStatus, type AnalyticsStatus, type ValidatedAnalytics } from './evaluation';
 import {
@@ -198,7 +198,7 @@ function analyticsMessage(
     : 'Validated analytics are unavailable.';
 }
 
-export function SessionDetail({ sessionId, accountId, authorityId, request, active, headingRef, syntheticDispatch }: {
+export function SessionDetail({ sessionId, accountId, authorityId, request, active, headingRef, syntheticDispatch, fixtureAnalytics }: {
   sessionId: string;
   accountId: string;
   authorityId: string;
@@ -206,6 +206,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
   active: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
   syntheticDispatch: boolean;
+  fixtureAnalytics: boolean;
 }) {
   const [record, setRecord] = useState<SessionRecord | null>(null);
   const [deleted, setDeleted] = useState(false);
@@ -228,12 +229,14 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
   const plot = useRef<HTMLDivElement>(null);
   const metricsRegion = useRef<HTMLElement>(null);
   const analyticsRetry = useRef<AbortController | null>(null);
+  const analyticsKey = useRef<{ sessionId: string; accountId: string; key: string } | null>(null);
+  const pollDelay = useRef({ interval: 2000, wait: 2000 });
   const restoreMetricsFocus = useRef(false);
   const [focusedMarker, setFocusedMarker] = useState<string | null>(null);
   const read = useEffectEvent<GateRequest>((path, signal, method, body) =>
     request(path, signal, method, body));
-  const loadInitialAnalytics = useEffectEvent((session: SessionRecord, signal: AbortSignal) =>
-    loadAnalytics(session, signal));
+  const readAnalytics = useEffectEvent((session: SessionRecord, signal: AbortSignal, showLoading: boolean) =>
+    loadAnalytics(session, signal, undefined, undefined, showLoading));
 
   useEffect(() => {
     if (!active) return;
@@ -255,7 +258,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
           return;
         }
 
-        void loadInitialAnalytics(session, controller.signal);
+        void readAnalytics(session, controller.signal, true);
 
         const store = createIndexedDbPrivateStore(privateStoreCallbacks(read, sessionId, controller.signal));
         let localEvidence: SessionEvidenceRead;
@@ -298,6 +301,36 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
       analyticsRetry.current?.abort();
     };
   }, [accountId, authorityId, active, retryCount, sessionId]);
+
+  useEffect(() => {
+    if (!active || !record || analytics?.state !== 'pending' || !analytics.job) {
+      pollDelay.current = { interval: 2000, wait: 2000 };
+      return;
+    }
+    let timer: number | undefined;
+    let controller: AbortController | undefined;
+    function schedule() {
+      window.clearTimeout(timer);
+      controller?.abort();
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      timer = window.setTimeout(() => {
+        if (!record) return;
+        controller = new AbortController();
+        void readAnalytics(record, controller.signal, false);
+      }, pollDelay.current.wait);
+    }
+    schedule();
+    document.addEventListener('visibilitychange', schedule);
+    window.addEventListener('online', schedule);
+    window.addEventListener('offline', schedule);
+    return () => {
+      window.clearTimeout(timer);
+      controller?.abort();
+      document.removeEventListener('visibilitychange', schedule);
+      window.removeEventListener('online', schedule);
+      window.removeEventListener('offline', schedule);
+    };
+  }, [active, analytics, record]);
 
   useLayoutEffect(() => {
     if (!loading) headingRef.current?.focus();
@@ -415,13 +448,26 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     setRetryCount((count) => count + 1);
   }
 
-  async function loadAnalytics(session: SessionRecord, signal: AbortSignal, retryButton?: HTMLButtonElement) {
-    setAnalyticsLoading(true);
+  function nextAnalyticsPoll(retryAt = 0) {
+    const interval = pollDelay.current.interval;
+    const jittered = Math.min(15_000, interval + Math.random() * 250);
+    pollDelay.current = { interval: Math.min(15_000, interval * 2), wait: Math.max(jittered, retryAt - Date.now()) };
+  }
+
+  async function loadAnalytics(
+    session: SessionRecord, signal: AbortSignal, retryButton?: HTMLButtonElement, key?: string, showLoading = true,
+  ) {
+    if (showLoading) setAnalyticsLoading(true);
     try {
-      const analyticsValue = await request(
-        '/sessions/' + encodeURIComponent(session.sessionId) + '/analytics', signal);
+      const path = '/sessions/' + encodeURIComponent(session.sessionId) + '/analytics';
+      let retryAfter = 0;
+      const analyticsValue = await request(path, signal, key ? 'POST' : 'GET', key ? { schemaVersion: 1 } : undefined, {
+        idempotencyKey: key, onRetryAfter: (header) => { retryAfter = retryAfterTime(header); },
+      });
       if (signal.aborted) return;
       const status = parseAnalyticsStatus(analyticsValue);
+      if (status.job && status.statusPath !== '/api/v1' + path) throw new GateProblem('invalid_analytics', undefined, 422);
+      if (status.state === 'pending' && status.job) nextAnalyticsPoll(retryAfter);
       if (status.result && (status.result.sessionId !== session.sessionId
         || status.result.versions.catalog !== session.versions.catalog
         || status.result.versions.model !== session.versions.model
@@ -434,8 +480,13 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     } catch (error) {
       if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
       const failure = error instanceof GateProblem && !canRetryRead(error) ? 'unavailable' : 'retryable';
+      if (!showLoading && failure === 'retryable') {
+        nextAnalyticsPoll(error instanceof GateProblem ? error.retryAt : 0);
+        setAnalytics((current) => current?.state === 'pending' && current.job ? { ...current } : current);
+        return;
+      }
       restoreMetricsFocus.current = failure === 'unavailable' && retryButton === document.activeElement;
-      setAnalytics(null);
+      if (!key) setAnalytics(null);
       setAnalyticsFailure(failure);
     } finally {
       if (!signal.aborted) setAnalyticsLoading(false);
@@ -448,6 +499,17 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     const controller = new AbortController();
     analyticsRetry.current = controller;
     void loadAnalytics(record, controller.signal, button);
+  }
+
+  function startAnalytics(button: HTMLButtonElement) {
+    if (!record || analyticsLoading) return;
+    if (analyticsKey.current?.sessionId !== record.sessionId || analyticsKey.current.accountId !== accountId) {
+      analyticsKey.current = { sessionId: record.sessionId, accountId, key: crypto.randomUUID() };
+    }
+    analyticsRetry.current?.abort();
+    const controller = new AbortController();
+    analyticsRetry.current = controller;
+    void loadAnalytics(record, controller.signal, button, analyticsKey.current.key);
   }
 
   if (deleted) return <p role="status">Session deleted</p>;
@@ -500,6 +562,13 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     {(analyticsLoading || !analyticsReady) && <div className="profile-actions">
       <p role="status">{analyticsLoading && analyticsReady ? 'Refreshing analytics. Showing the previous validated result.'
         : analyticsMessage(analytics, analyticsFailure, analyticsLoading)}</p>
+      {fixtureAnalytics && record.versions.catalog === 'fixture-catalog-1'
+        && record.versions.model === 'fixture-model-1' && record.versions.policy === 'fixture-policy-1'
+        && (!analytics?.job && analytics?.state === 'unavailable')
+        && <button className="entry-action entry-secondary" type="button"
+          onClick={(event) => startAnalytics(event.currentTarget)} disabled={analyticsLoading}>
+          {analyticsLoading ? 'Starting calculation...' : 'Calculate fixture analytics'}
+        </button>}
       {analyticsFailure === 'retryable' && <button className="entry-action entry-secondary" type="button"
         onClick={(event) => retryAnalytics(event.currentTarget)} aria-disabled={analyticsLoading}>
         {analyticsLoading ? 'Retrying analytics…' : 'Retry analytics'}

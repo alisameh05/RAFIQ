@@ -26,6 +26,18 @@ The browser calls FastAPI directly. Use the literal loopback address above so th
 
 The API container listens on port `8000` by default and accepts a valid TCP port from `PORT` for host-assigned configurations. The current local identities are public fixture constants, not authentication; do not expose this local configuration on a public host. Hosted validation requires the separate identity and origin controls in the [candidate handoff](PHASE_0_VALIDATION_CANDIDATE.md).
 
+## Verify the Phase 5 R fixture
+
+The signed-in local session-detail test uses two independently authenticated synthetic drivers and the durable PostgreSQL worker. The [shared analytics contract](API.md#ana-01-local-session-summary) records limits, versions and approval. The known fixture has 120,000 elapsed ms, 100,000 monitored ms, one incident, one warning, 40,000 usable behavior ms and 0.9 overall coverage. The related worker tests exercise exact counts, deterministic unrounded values, bounded R failures, interrupted claims, stale generation fencing, and authority changes in flight.
+
+On an isolated stack with the locked worker image, stop its ordinary worker before running the deterministic queue tests, then restart it for the authenticated browser test. The fixture CI job runs both.
+
+```powershell
+docker compose --env-file .env.fixture.example stop worker
+docker compose --env-file .env.fixture.example run --build --rm --no-deps worker-test python -m pytest -q -p no:cacheprovider tests/test_session_analytics.py
+docker compose --env-file .env.fixture.example start worker
+```
+
 ## PostgreSQL parity and role scope
 
 The fixture uses the official PostgreSQL 17.12 Debian Bookworm image. PostgreSQL 17 is the local major-version target for the Supabase PostgreSQL 17 family. This slice uses core UUID, JSONB, transaction, row-locking and RLS features and requires zero extensions. Hosted project patch, extension inventory, TLS, pooler semantics and release readiness require evidence from the isolated hosted environment. [PostgreSQL 17.12 release](https://www.postgresql.org/docs/17/release-17-12.html) · [Supabase upgrade guidance](https://supabase.com/docs/guides/platform/upgrading)

@@ -75,7 +75,7 @@ ENV PATH="/app/.venv/bin:${PATH}" UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     UV_PYTHON_PREFERENCE=only-managed PYTHONDONTWRITEBYTECODE=1 \
     R_LIBS_SITE=/opt/rafiq-r RENV_CONFIG_CACHE_ENABLED=false
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev \
+RUN uv sync --locked --no-dev --group analytics \
     && managed_python="$(uv python find --system)" \
     && uv pip uninstall --system --break-system-packages --python "$managed_python" pip setuptools \
     && find /opt/uv-python -type f -path '*/ensurepip/_bundled/*.whl' -delete
@@ -83,7 +83,7 @@ COPY fixture ./fixture
 COPY r ./r
 
 FROM worker-base AS worker-test
-RUN uv sync --locked
+RUN uv sync --locked --group analytics
 COPY tests ./tests
 USER 10001:10001
 

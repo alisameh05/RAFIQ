@@ -1,7 +1,12 @@
 import { privatePath } from '../account-entry/return';
 
+export type GateRequestOptions = {
+  idempotencyKey?: string;
+  onRetryAfter?: (value: string | null) => void;
+};
+
 export type GateRequest = (
-  path: string, signal: AbortSignal, method?: string, body?: unknown,
+  path: string, signal: AbortSignal, method?: string, body?: unknown, options?: GateRequestOptions,
 ) => Promise<Record<string, unknown>>;
 
 export class GateProblem extends Error {
