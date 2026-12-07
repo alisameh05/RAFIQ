@@ -25,6 +25,7 @@ from fixture.account_lifecycle import (
 )
 from fixture.analytics import analytics_status
 from fixture.analytics_jobs import AnalyticsStart, MAX_START_BYTES, job_response, read_analysis, start_analysis
+from fixture.dashboard import dashboard
 from fixture import emergency_dispatch, emergency_dispatch_routes
 from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
 from fixture.disposition import reaching_disposition
@@ -895,6 +896,15 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         pending = value.get("state") == "pending" and value.get("job") is not None
         return JSONResponse(value, status_code=202 if started and pending else 200,
                             headers={"Retry-After": "2"} if pending else None)
+
+    @app.get("/api/v1/dashboard", operation_id="getDashboard")
+    def get_dashboard(request: Request, authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=SYNC_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            durable_jobs = settings.local_fixture and schema_revision(connection, "api") == ANALYTICS_SCHEMA_REVISION
+            return dashboard(connection, row["id"], durable_jobs=durable_jobs)
 
     @app.get("/api/v1/sessions/{session_id}/analytics", operation_id="getSessionAnalytics")
     def get_session_analytics(session_id: str, request: Request,

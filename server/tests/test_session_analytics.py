@@ -394,3 +394,49 @@ def test_analysis_database_roles_isolate_requests_and_worker_inputs(accounts, pu
             connection.execute(text(query))
         assert denied.value.orig.sqlstate == "42501"
     assert process_analysis_claim(worker, claim_for(worker, job)) == "ready"
+
+def test_dashboard_uses_latest_validated_result_while_newer_work_is_pending(accounts, published_conditions,
+                                                                          worker, admin):
+    client, session, _ = accounts
+    driver, owner = admitted_driver(client, session)
+    other, _ = admitted_driver(client, session)
+    dashboard = "/api/v1/dashboard"
+
+    assert client.get(dashboard).status_code == 401
+    empty = client.get(dashboard, headers=driver)
+    assert empty.headers["cache-control"] == "private, no-store"
+    assert empty.json() == {"state": "empty", "latestReady": None, "newestPending": None}
+
+    older, older_job = queue_analysis(client, driver, owner)
+    assert client.get(dashboard, headers=driver).json()["state"] == "pending"
+    assert process_analysis_claim(worker, claim_for(worker, older_job)) == "ready"
+    newer, newer_job = queue_analysis(client, driver, owner)
+    old_id, new_id = older.split("/")[-2], newer.split("/")[-2]
+
+    pending = client.get(dashboard, headers=driver).json()
+    assert pending["latestReady"]["sessionId"] == old_id
+    assert pending["newestPending"]["sessionId"] == new_id
+    assert client.get(dashboard, headers=other).json() == empty.json()
+    assert client.get(older, headers=other).status_code == 404
+
+    assert process_analysis_claim(worker, claim_for(worker, newer_job)) == "ready"
+    ready = client.get(dashboard, headers=driver).json()
+    assert ready["latestReady"]["sessionId"] == new_id
+    assert ready["newestPending"] is None
+    metrics = exact_result(client.get(older, headers=driver).json()["result"])
+    assert metrics["usableMs"]["value"] == 90000
+    assert metrics["incidentsPerHour"]["value"] == 36
+    assert metrics["incidentsPerHour"]["unit"] == "incidents/hour"
+    assert metrics["behaviorTimeShare"]["value"] == 0.4
+
+    assert client.delete(newer.rsplit("/", 1)[0], headers=driver).status_code == 204
+    assert client.get(dashboard, headers=driver).json()["latestReady"]["sessionId"] == old_id
+    assert client.get(newer, headers=driver).status_code == 404
+    with admin.begin() as connection:
+        connection.execute(text("""
+            UPDATE rafiq_fixture.sessions
+            SET ended_at = statement_timestamp() - interval '2160 hours'
+            WHERE id = :session
+        """), {"session": old_id})
+    assert client.get(older, headers=driver).status_code == 404
+    assert client.get(dashboard, headers=driver).json()["latestReady"] is None

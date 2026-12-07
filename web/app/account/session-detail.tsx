@@ -549,7 +549,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
   const incidentRate = analyticsReady ? analytics.result?.metrics.find((metric) =>
     ['incidentsPerHour', 'incidentsPerMonitoredHour'].includes(metric.code)) : undefined;
   const behaviorRatio = analyticsReady ? analytics.result?.metrics.find((metric) =>
-    ['detectedBehaviorRatio', 'behaviorDurationRatio'].includes(metric.code)) : undefined;
+    ['behaviorTimeShare', 'detectedBehaviorRatio', 'behaviorDurationRatio'].includes(metric.code)) : undefined;
 
   return <div className="session-detail">
     <p>{startedAt} — {endedAt}</p>

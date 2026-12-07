@@ -11,6 +11,7 @@ import { hasPendingSignOut, listenForPrivateAccess, notifyPrivateAccess, remembe
 import type { AppleLinkResult } from '../account-entry/apple-link-return';
 import { DriverProfile, type ProfileAccount } from './driver-profile';
 import { DriverNavigation, SettingsLayout } from './settings-layout';
+import { DashboardReview } from './dashboard-review';
 import { parseRecordingConsent, RecordingRevisionConflict, type RecordingChange } from './recording-consent';
 import { clearPrivateStores, clearPrivateStoreForOwner } from './private-store';
 import { clearLocalClips } from './clip-private-store';
@@ -302,13 +303,16 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       const historyList = path === '/sessions' || path.startsWith('/sessions?');
       const unavailablePage = historyList && error instanceof GateProblem
         && error.status === 404 && error.code === 'resource_unavailable';
+      const unavailableDashboardSession = view === 'dashboard' && path.startsWith('/sessions/')
+        && path.endsWith('/analytics') && error instanceof GateProblem && error.status === 404;
       const missingLocalKey = path === '/device-keys/unwrap' && error instanceof GateProblem
         && error.status === 404 && error.code === 'resource_unavailable';
       const optionalClipUnavailable = (path.startsWith('/clips/') || path.endsWith('/clip')) && error instanceof GateProblem
         && ['resource_unavailable', 'capture_expired'].includes(error.code);
       const rejectedDeletion = (method === 'DELETE' || path.endsWith('/deletion'))
         && error instanceof GateProblem && error.status === 404;
-      if (!scopedSignal.aborted && !unavailablePage && !missingLocalKey && !optionalClipUnavailable && !rejectedDeletion) {
+      if (!scopedSignal.aborted && !unavailablePage && !unavailableDashboardSession
+        && !missingLocalKey && !optionalClipUnavailable && !rejectedDeletion) {
         showAccessProblem(error);
       }
       throw error;
@@ -976,10 +980,13 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   </div>;
 
   return (
-    <div ref={panel}>
-      {view === 'dashboard' && <DriverNavigation current="dashboard" />}
+    <div ref={panel} className={view === 'dashboard' ? 'driver-private' : undefined}>
+      {view === 'dashboard' && <>
+        <a className="driver-skip" href="#driver-content">Skip to content</a>
+        <DriverNavigation current="dashboard" />
+      </>}
       <p className="entry-status" role="status">{saving ? 'Saving acceptance…' : view === 'checking' ? 'Checking account status…' : verified ? 'Email verified' : ''}</p>
-      <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>
+      <h1 id={view === 'dashboard' ? 'driver-content' : undefined} ref={heading} tabIndex={-1}>{titles[view]}</h1>
       {view === 'onboarding' && <>
         <p role="alert" className="entry-notice">{message}</p>
         {conditions ? (
@@ -995,8 +1002,10 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         ) : message && <button className="entry-action" onClick={retry}>Retry loading conditions</button>}
       </>}
       {view === 'dashboard' && <>
-        <RecentSessions request={request as GateRequest} />
-        <p><Link ref={startSessionLink} href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
+        <p><Link ref={startSessionLink} className="entry-action" href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
+        {currentAccount.current && <DashboardReview key={currentAccount.current} accountId={currentAccount.current}
+          active={sessionReadsActive} request={requestSessionView} />}
+        <RecentSessions request={requestSessionView} />
       </>}
       {view === 'readiness' && <>
         <p>Your account and controlled-use acceptance are current. Set up the camera while stationary.</p>

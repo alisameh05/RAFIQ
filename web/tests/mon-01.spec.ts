@@ -1602,6 +1602,10 @@ test('D01 shows first use and opens the latest owned session from Dashboard', as
   const older = endedRecord(randomUUID(), 20);
   await summaryFixture(page, newest);
   let items: unknown[] = [];
+  await page.route(api + '/dashboard', (route) => route.request().method() === 'OPTIONS'
+    ? respondToPreflight(route) : route.fulfill({ json: items.length
+      ? { state: 'pending', latestReady: null, newestPending: newest }
+      : { state: 'empty', latestReady: null, newestPending: null } }));
   await page.route((url) => url.origin + url.pathname === sessionsApi, (route) => {
     if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
     expect(new URL(route.request().url()).searchParams.get('limit')).toBe('5');
@@ -1637,6 +1641,95 @@ test('D01 reports a malformed history response and keeps Start session accessibl
   const main = page.getByRole('main');
   await expect(main.getByRole('alert')).toHaveText('Recent sessions are unavailable. Open Sessions to retry.');
   await expect(main.getByRole('link', { name: 'Start session' })).toBeVisible();
+});
+
+test('ANA-02 keeps the validated Dashboard session and focus until the driver opens a newer result', async ({ page }) => {
+  await signInFixture(page, 'd01-analytics');
+  await routeApi(page);
+  await page.clock.install();
+  const other = fixtureIdentity('d01-other-driver');
+  const older = { ...endedRecord(randomUUID(), 20), analyticsState: 'ready' };
+  const newer = { ...endedRecord(randomUUID(), 45), analyticsState: 'ready' };
+  const pending = { ...newer, analyticsState: 'pending', state: 'syncing', endedAt: null };
+  let phase: 'syncing' | 'processing' | 'ready' = 'syncing';
+  let expired = false;
+  let holdNext = false;
+  let intercepted = false;
+  const release = Promise.withResolvers<void>();
+
+  await page.route(api + '/dashboard', async (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    if (route.request().headers().authorization === 'Bearer ' + other.token) {
+      return route.fulfill({ json: { state: 'empty', latestReady: null, newestPending: null } });
+    }
+    if (holdNext) {
+      holdNext = false;
+      intercepted = true;
+      await release.promise;
+      await route.fulfill({ json: { state: 'ready', latestReady: older, newestPending: pending } }).catch(() => {});
+      return;
+    }
+    return route.fulfill({ json: { state: 'ready', latestReady: phase === 'ready' ? newer : older,
+      newestPending: phase === 'ready' ? null : phase === 'syncing'
+        ? pending : { ...newer, analyticsState: 'pending' } } });
+  });
+  const metrics = (rows: Array<[string, number, string, number?]>) =>
+    rows.map(([code, value, unit, denominator]) => ({ code, value, unit, denominator: denominator ?? null }));
+  await page.route(sessionsApi + '/' + older.sessionId + '/analytics', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route) : expired
+      ? route.fulfill({ status: 404, json: { code: 'resource_unavailable' } })
+      : route.fulfill({ json: readyAnalytics(older, metrics([
+        ['monitoredMs', 100000, 'ms'], ['usableMs', 80000, 'ms'], ['incidents', 0, 'count'],
+        ['incidentsPerHour', 0, 'incidents/hour'], ['behaviorDurationMs', 40000, 'ms'],
+        ['behaviorTimeShare', 0.4, 'ratio', 100000], ['coverage', 0.8, 'ratio', 100000],
+        ['warnings', 1, 'count'],
+      ])) }));
+  await page.route(sessionsApi + '/' + newer.sessionId + '/analytics', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+      : route.fulfill({ json: readyAnalytics(newer, metrics([['monitoredMs', 0, 'ms'], ['usableMs', 0, 'ms']])) }));
+
+  await page.goto(origin + '/account/dashboard');
+  const cards = page.getByRole('region', { name: 'Full-session metrics' });
+  await expect(cards.getByRole('heading')).toHaveCount(5);
+  for (const value of ['100000 ms', '0 count', '0 incidents/hour', '40000 ms', '40% (0.4 ratio)',
+    '80% (0.8 ratio)', '80000 usable ms / 100000 monitored ms · Low coverage', '1 count']) {
+    await expect(cards.getByText(value, { exact: true })).toBeVisible();
+  }
+  const detail = page.getByRole('link', { name: 'Open session detail' });
+  await expect(detail).toHaveAttribute('href', '/account/detail?session=' + older.sessionId);
+  const status = page.getByRole('link', { name: 'View session status' });
+  await expect(page.getByText('Syncing session records')).toBeVisible();
+  await status.focus();
+  phase = 'processing';
+  await page.clock.fastForward(5_001);
+  await expect(page.getByText('Processing analytics')).toBeVisible();
+  phase = 'ready';
+  await page.clock.fastForward(5_001);
+  const open = page.getByRole('button', { name: 'Open newer session' });
+  await expect(open).toBeVisible();
+  await expect(status).toBeFocused();
+  await expect(cards.getByText('40000 ms', { exact: true })).toBeVisible();
+
+  holdNext = true;
+  try {
+    await page.clock.fastForward(5_001);
+    await expect.poll(() => intercepted).toBe(true);
+    expired = true;
+    await open.focus();
+    await page.keyboard.press('Enter');
+    await expect(detail).toHaveAttribute('href', '/account/detail?session=' + newer.sessionId);
+    await expect(page.getByRole('heading', { name: 'Ready session review' })).toBeFocused();
+    release.resolve();
+    await expect(cards.getByText('No monitored exposure', { exact: true }).first()).toBeVisible();
+    await expect(cards.getByText('Missing data', { exact: true })).toBeVisible();
+    await expect(page.getByText('Syncing session records')).toHaveCount(0);
+    await page.evaluate((driver) => window.dispatchEvent(new CustomEvent('rafiq-fixture-switch', { detail: driver })), other);
+    await expect(page.getByText('No sessions yet.')).toBeVisible();
+    await expect(cards).toHaveCount(0);
+    await expect(detail).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
 });
 
 test('D07 decrypts local timeline evidence and keeps full-session metrics invariant under zoom', async ({ page }) => {
@@ -2821,6 +2914,16 @@ test('ANA-01 starts, polls and reopens a private R result for two drivers', asyn
   await expect(page.getByText(/Ready .*Catalog fixture-catalog-1/)).toBeVisible({ timeout: 40_000 });
   await page.reload();
   await expect(page.getByText(/Ready .*Catalog fixture-catalog-1/)).toBeVisible({ timeout: 40_000 });
+
+  await page.goto(origin + '/account/dashboard');
+  const dashboardMetrics = page.getByRole('region', { name: 'Full-session metrics' });
+  await expect(dashboardMetrics.getByRole('heading')).toHaveCount(5);
+  await expect(dashboardMetrics.getByText('36 incidents/hour', { exact: true })).toBeVisible();
+  await expect(dashboardMetrics.getByText('40% (0.4 ratio)', { exact: true })).toBeVisible();
+  await expect(dashboardMetrics.getByText('90000 usable ms / 100000 monitored ms', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Open session detail' }).click();
+  await expect(page).toHaveURL(detail(analytics.a));
+  await expect(page.getByText(/Ready .*Catalog fixture-catalog-1/)).toBeVisible();
 
   fixtureDriver = 'analytics-b';
   await signInFixture(page, 'analytics-driver-b');

@@ -191,7 +191,7 @@ export function RecentSessions({ request }: { request: GateRequest }) {
 
   if (load === 'loading') return <p role="status">Loading recent sessions…</p>;
   if (load === 'failed') return <p role="alert">Recent sessions are unavailable. Open Sessions to retry.</p>;
-  if (!page || page.items.length === 0) return <p>No sessions yet.</p>;
+  if (!page || page.items.length === 0) return null;
   return <>
     <h2>Recent sessions</h2>
     <ul className="readiness-list">
