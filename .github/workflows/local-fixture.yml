@@ -190,6 +190,7 @@ jobs:
           docker compose exec -T api uv --version
           docker compose exec -T worker python --version
           docker compose exec -T worker uv --version
+          docker compose exec -T worker python -c 'import numpy, pandas; print("numpy", numpy.__version__); print("pandas", pandas.__version__)'
           docker compose exec -T worker Rscript --version
           docker compose exec -T worker Rscript --vanilla -e 'print(packageVersion("renv")); print(packageVersion("jsonlite"))'
           docker compose images
