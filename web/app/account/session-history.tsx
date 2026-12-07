@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { privatePath } from '../account-entry/return';
+import { listenForPrivateAccess } from './private-access';
 import {
   GateProblem, parseSessionList, sessionHref, type GateRequest, type SessionPage, type SessionRecord,
 } from './session-contract';
@@ -171,27 +172,52 @@ export function SessionRow({ record, onOpen, restored }: {
 }
 
 /** D01 recent status; true first use shows the empty state instead of a dead list. */
-export function RecentSessions({ request }: { request: GateRequest }) {
+export function RecentSessions({ accountId, request }: { accountId: string; request: GateRequest }) {
   const [page, setPage] = useState<SessionPage | null>(null);
   const [load, setLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const read = useEffectEvent((signal: AbortSignal) => request('/sessions?limit=5', signal));
 
   useEffect(() => {
-    const controller = new AbortController();
-    request('/sessions?limit=5', controller.signal).then((result) => {
-      if (controller.signal.aborted) return;
-      setPage(parseSessionList(result));
-      setLoad('ready');
-    }).catch(() => {
-      if (!controller.signal.aborted) setLoad('failed');
+    let requestScope: AbortController;
+    let timer: number;
+    let retryAt = 0;
+    async function refresh() {
+      window.clearTimeout(timer);
+      requestScope?.abort();
+      const { signal } = requestScope = new AbortController();
+      retryAt = 0;
+      try {
+        const result = await read(signal);
+        if (signal.aborted) return;
+        setPage(parseSessionList(result));
+        setLoad('ready');
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof GateProblem) retryAt = error.retryAt;
+        setLoad('failed');
+      } finally {
+        if (!signal.aborted) timer = window.setTimeout(() => void refresh(),
+          Math.min(2_147_483_647, Math.max(5_000, retryAt - Date.now())));
+      }
+    }
+    const unsubscribe = listenForPrivateAccess((change) => {
+      if (change.type !== 'sessionDeleted' || change.accountId !== accountId) return;
+      setPage((previous) => previous && {
+        ...previous, items: previous.items.filter((record) => record.sessionId !== change.resourceId),
+      });
+      if (retryAt <= Date.now()) void refresh();
     });
-    return () => controller.abort();
-    // The dashboard summary is fenced by the gate's Clerk session.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    void refresh();
+    return () => {
+      requestScope?.abort();
+      window.clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [accountId]);
 
   if (load === 'loading') return <p role="status">Loading recent sessions…</p>;
   if (load === 'failed') return <p role="alert">Recent sessions are unavailable. Open Sessions to retry.</p>;
-  if (!page || page.items.length === 0) return <p>No sessions yet.</p>;
+  if (!page || page.items.length === 0) return null;
   return <>
     <h2>Recent sessions</h2>
     <ul className="readiness-list">

@@ -80,6 +80,7 @@ class SyncBatch(BaseModel):
 
     keyId: Uuid
     items: list[SyncItem] = Field(max_length=100)
+    ending: bool = False
 
 
 def decode_token(value: str) -> bytes:
@@ -235,6 +236,12 @@ def sync_items(connection: Connection, owner: UUID, session_id: UUID, batch: Syn
     """), {"id": batch.keyId, "owner": owner}).scalar_one_or_none()
     if key is None or key != session["device_id"]:
         raise SessionProblem(409, "device_key_mismatch", "The key is not bound to this session device")
+
+    if batch.ending and session["state"] == "active":
+        connection.execute(text("""
+            UPDATE rafiq_fixture.sessions SET state = 'syncing'
+            WHERE id = :session AND driver_id = :owner
+        """), {"session": session_id, "owner": owner})
 
     receipts: list[dict] = []
     for item in batch.items:

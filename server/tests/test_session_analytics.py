@@ -21,7 +21,7 @@ from test_sessions import SESSIONS, VERSIONS, admitted_driver, start_body
 from test_sync import DEVICE_KEYS, registration, sync_item, token
 
 
-def finalized_fixture(client, headers, owner, *, versions=VERSIONS):
+def finalized_fixture(client, headers, owner, *, versions=VERSIONS, on_ending=None):
     session_id, device = str(uuid4()), str(uuid4())
     path = f"{SESSIONS}/{session_id}"
     finished = datetime.now(timezone.utc)
@@ -65,9 +65,14 @@ def finalized_fixture(client, headers, owner, *, versions=VERSIONS):
                  confidence=0.8, measurementRefs=[])
     incident = add("incident", startMs=20000, endMs=60000, detectionIds=[first, second])
     add("warning", incidentId=incident, detectionIds=[first, second], level=1, atMs=41000)
-    synced = client.put(path + "/sync", headers=headers, json={"keyId": key["keyId"], "items": records})
+    batch = {"keyId": key["keyId"], "items": records}
+    if on_ending:
+        batch["ending"] = True
+    synced = client.put(path + "/sync", headers=headers, json=batch)
     assert synced.status_code == 200, synced.json()
     assert all(row["status"] == "committed" for row in synced.json()["receipts"])
+    if on_ending:
+        on_ending(session_id)
     ended = client.put(path + "/finalization", headers=headers, json={
         "kind": "normal", "endedAt": finished.isoformat(), "elapsedMs": 120000,
         "requiredItemIds": [row["itemId"] for row in records],
@@ -129,8 +134,8 @@ def claim_for(worker, job_id):
         assert process_analysis_claim(worker, claim) == "ready"
 
 
-def queue_analysis(client, headers, owner):
-    path = finalized_fixture(client, headers, owner)
+def queue_analysis(client, headers, owner, **options):
+    path = finalized_fixture(client, headers, owner, **options)
     response = client.post(path, headers={**headers, "Idempotency-Key": str(uuid4())},
                            json={"schemaVersion": 1})
     assert response.status_code == 202, response.json()
@@ -394,3 +399,55 @@ def test_analysis_database_roles_isolate_requests_and_worker_inputs(accounts, pu
             connection.execute(text(query))
         assert denied.value.orig.sqlstate == "42501"
     assert process_analysis_claim(worker, claim_for(worker, job)) == "ready"
+
+def test_dashboard_uses_latest_validated_result_while_newer_work_is_pending(accounts, published_conditions,
+                                                                          worker, admin):
+    client, session, _ = accounts
+    driver, owner = admitted_driver(client, session)
+    other, _ = admitted_driver(client, session)
+    dashboard = "/api/v1/dashboard"
+
+    assert client.get(dashboard).status_code == 401
+    empty = client.get(dashboard, headers=driver)
+    assert empty.headers["cache-control"] == "private, no-store"
+    assert empty.json() == {"state": "empty", "latestReady": None, "newestPending": None}
+
+    older, older_job = queue_analysis(client, driver, owner)
+    assert client.get(dashboard, headers=driver).json()["state"] == "pending"
+    assert process_analysis_claim(worker, claim_for(worker, older_job)) == "ready"
+    def during_end_upload(session_id):
+        syncing = client.get(dashboard, headers=driver).json()
+        assert syncing["latestReady"]["sessionId"] == older.split("/")[-2]
+        assert syncing["newestPending"]["sessionId"] == session_id
+        assert syncing["newestPending"]["state"] == "syncing"
+
+    newer, newer_job = queue_analysis(client, driver, owner, on_ending=during_end_upload)
+    old_id, new_id = older.split("/")[-2], newer.split("/")[-2]
+
+    pending = client.get(dashboard, headers=driver).json()
+    assert pending["latestReady"]["sessionId"] == old_id
+    assert pending["newestPending"]["sessionId"] == new_id
+    assert client.get(dashboard, headers=other).json() == empty.json()
+    assert client.get(older, headers=other).status_code == 404
+
+    assert process_analysis_claim(worker, claim_for(worker, newer_job)) == "ready"
+    ready = client.get(dashboard, headers=driver).json()
+    assert ready["latestReady"]["sessionId"] == new_id
+    assert ready["newestPending"] is None
+    metrics = exact_result(client.get(older, headers=driver).json()["result"])
+    assert metrics["usableMs"]["value"] == 90000
+    assert metrics["incidentsPerHour"]["value"] == 36
+    assert metrics["incidentsPerHour"]["unit"] == "incidents/hour"
+    assert metrics["behaviorTimeShare"]["value"] == 0.4
+
+    assert client.delete(newer.rsplit("/", 1)[0], headers=driver).status_code == 204
+    assert client.get(dashboard, headers=driver).json()["latestReady"]["sessionId"] == old_id
+    assert client.get(newer, headers=driver).status_code == 404
+    with admin.begin() as connection:
+        connection.execute(text("""
+            UPDATE rafiq_fixture.sessions
+            SET ended_at = statement_timestamp() - interval '2160 hours'
+            WHERE id = :session
+        """), {"session": old_id})
+    assert client.get(older, headers=driver).status_code == 404
+    assert client.get(dashboard, headers=driver).json()["latestReady"] is None

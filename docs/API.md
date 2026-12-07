@@ -1571,7 +1571,7 @@ paths:
     get:
       operationId: "getSessionAnalytics"
       tags: ["M06"]
-      description: "Return the current authorized R result for the supplied behavior filters. Query parameters do not change timeline zoom. For an eligible calculation in progress return poll status using this same route and filter."
+      description: "Return the current authorized R result for the supplied behavior filters. Query parameters do not change timeline zoom. For an eligible calculation in progress return poll status using this same route and filter. The local session-summary v1 read projects usable milliseconds, incident rate and behavior share from the validated R coverage, counts, durations and exposure, including for stored v1 results."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathSession"},{"$ref":"#/components/parameters/Behaviors"}]
       responses:
@@ -3914,6 +3914,9 @@ components:
           type: "string"
           format: "uuid"
         versions: {"$ref":"#/components/schemas/Versions"}
+        ending:
+          type: "boolean"
+          description: "The driver stopped monitoring and is uploading the final required records. An accepted owner- and device-bound batch can move the session to syncing. Finalization still requires durable receipts. Omit this flag during live monitoring."
         items:
           type: "array"
           items: {"$ref":"#/components/schemas/SyncItem"}

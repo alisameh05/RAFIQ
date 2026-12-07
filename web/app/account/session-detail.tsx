@@ -14,7 +14,8 @@ import { historyBackHref, sessionStateLabel } from './session-history';
 import {
   canRetryRead, GateProblem, parseSession, retryAfterTime, sessionHref, type GateRequest, type SessionRecord,
 } from './session-contract';
-import { parseAnalyticsStatus, type AnalyticsStatus, type ValidatedAnalytics } from './evaluation';
+import { parseAnalyticsStatus, type AnalyticsStatus } from './evaluation';
+import { SessionMetricCards } from './session-metrics';
 import {
   createIndexedDbPrivateStore, PrivateEvidenceReadError, privateStoreCallbacks,
   type SessionEvidenceRead,
@@ -37,13 +38,9 @@ const behaviorLabels: Record<string, string> = {
   drinking: 'Drinking',
 };
 
-const metricCards = [
-  { title: 'Monitored time', codes: ['monitoredTime', 'monitoredMs'] },
-  { title: 'Incidents', codes: ['incidents', 'incidentCount'] },
-  { title: 'Time with detected behavior', codes: ['detectedBehaviorTime', 'behaviorDurationMs'] },
-  { title: 'Observation coverage', codes: ['observationCoverage', 'coverage'] },
-  { title: 'Warnings', codes: ['warnings', 'warningCount'] },
-] as const;
+const metricTitles = [
+  'Monitored time', 'Incidents', 'Time with detected behavior', 'Observation coverage', 'Warnings',
+];
 
 const unavailableEvidence: SessionEvidenceRead = {
   items: [], state: 'unavailable', unavailableRecords: 0, reason: 'no-local-records',
@@ -118,20 +115,6 @@ function eventLabel(event: TimelineEvent, items: LocalItem[]) {
   return `${combined}: ${behaviorText}`;
 }
 
-function metricValue(metric: ValidatedAnalytics['metrics'][number]) {
-  if (metric.unit === 'ratio') {
-    return `${(metric.value * 100).toLocaleString(undefined, { maximumFractionDigits: 3 })}% (${metric.value} ratio)`;
-  }
-  return `${metric.value.toLocaleString()} ${metric.unit}`;
-}
-
-function metricDenominator(metric: ValidatedAnalytics['metrics'][number]) {
-  if (metric.denominator === null) return null;
-  return metric.code === 'coverage' || metric.code === 'observationCoverage'
-    ? `Usable-time denominator: ${metric.denominator.toLocaleString()} monitored ms`
-    : `Denominator ${metric.denominator.toLocaleString()}`;
-}
-
 function selectedCenter(selected: TimelineEvent | null) {
   if (!selected) return null;
   return eventTime(selected);
@@ -158,10 +141,6 @@ function pointStyle(atMs: number, range: TimelineRange) {
   const width = range.end - range.start;
   if (atMs < range.start || atMs > range.end || width <= 0) return undefined;
   return { left: `${((atMs - range.start) / width) * 100}%` };
-}
-
-function metricFor(analytics: AnalyticsStatus, codes: readonly string[]) {
-  return analytics.result?.metrics.find((metric) => codes.includes(metric.code));
 }
 
 function spanOrder(left: { startMs: number; itemId: string }, right: { startMs: number; itemId: string }) {
@@ -542,14 +521,6 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     && (selectedStart < range.start || (selectedEnd ?? selectedStart) > range.end);
   const analyticsReady = analytics?.state === 'ready';
   const behaviors = [...new Set(detections.map((detection) => detection.behavior))].sort();
-  const totalMetrics = metricCards.map((card) => ({
-    ...card, metric: analytics && analytics.state === 'ready'
-      ? metricFor(analytics, card.codes) : undefined,
-  }));
-  const incidentRate = analyticsReady ? analytics.result?.metrics.find((metric) =>
-    ['incidentsPerHour', 'incidentsPerMonitoredHour'].includes(metric.code)) : undefined;
-  const behaviorRatio = analyticsReady ? analytics.result?.metrics.find((metric) =>
-    ['detectedBehaviorRatio', 'behaviorDurationRatio'].includes(metric.code)) : undefined;
 
   return <div className="session-detail">
     <p>{startedAt} — {endedAt}</p>
@@ -576,20 +547,12 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     </div>}
 
     <section ref={metricsRegion} tabIndex={-1} aria-label="Full-session metrics" className="session-kpis">
-      {totalMetrics.map(({ title, metric }) => <article key={title}>
-        <h2>{title}</h2>
-        {metric ? <>
-          <strong>{metricValue(metric)}</strong>
-          {title === 'Incidents' && <small>{incidentRate ? metricValue(incidentRate) : 'Rate unavailable · not supplied by analytics'}</small>}
-          {title === 'Time with detected behavior' && behaviorRatio && <small>{metricValue(behaviorRatio)}</small>}
-          {metric.denominator !== null && <small>{metricDenominator(metric)}</small>}
-        </> : <>
+      {analyticsReady && analytics.result ? <SessionMetricCards analytics={analytics.result} heading="h2" />
+        : metricTitles.map((title) => <article key={title}>
+          <h2>{title}</h2>
           <strong>{analyticsLoading || analytics?.state === 'pending' ? 'Pending' : 'Unavailable'}</strong>
-          <small>{analytics?.state === 'ready'
-            ? 'This measure was not supplied by the validated result.'
-            : analyticsMessage(analytics, analyticsFailure, analyticsLoading)}</small>
-        </>}
-      </article>)}
+          <small>{analyticsMessage(analytics, analyticsFailure, analyticsLoading)}</small>
+        </article>)}
     </section>
 
     <section aria-labelledby="timeline-heading">

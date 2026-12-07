@@ -752,7 +752,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       return false;
     }
     try {
-      const result = await store.current.flush(accountId, sessionId, deviceId.current);
+      const result = await store.current.flush(accountId, sessionId, deviceId.current, endingRef.current);
       await refreshCounts();
       const total = counts.committed + counts.duplicate + result.committed;
       setSyncMessage(result.remaining === 0

@@ -519,8 +519,12 @@
 .session-row-data a { display: inline-flex; align-items: center; min-block-size: 2.75rem; }
 .session-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.75rem; }
 .session-kpis article { min-inline-size: 0; padding: 1rem; border: 1px solid #42463e; border-radius: 0.5rem; }
-.session-kpis article h2 { margin: 0 0 0.75rem; font-size: 1rem; }
+.session-kpis article :is(h2, h3) { margin: 0 0 0.75rem; font-size: 1rem; }
 .session-kpis article strong, .session-kpis article span, .session-kpis article small { display: block; overflow-wrap: anywhere; }
+.dashboard-review { margin-block: 1.25rem; }
+.dashboard-session-update { margin-block: 1rem; padding: 1rem; border: 1px solid #42463e; border-radius: 0.5rem; }
+.dashboard-session-update p { margin: 0 0 0.5rem; }
+.dashboard-session-update button { margin-inline-start: 0.75rem; }
 .timeline-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .timeline-scroll,
 .timeline-table-scroll { max-inline-size: 100%; min-inline-size: 0; overflow-x: auto; }
