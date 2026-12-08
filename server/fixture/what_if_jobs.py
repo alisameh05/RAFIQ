@@ -11,7 +11,8 @@ from fixture.data_lifecycle import session_eligibility
 from fixture.sessions import SessionProblem, timestamp
 from fixture.sync import FIXTURE_WRAP_KEY, encode_token
 from fixture.what_if_sources import (
-    CADENCE_MS, page_cursor, parse_cursor, read_evidence, source_unavailable, validate_thresholds,
+    CADENCE_MS, RECORDED_SCORE_POLICIES, page_cursor, parse_cursor, read_evidence, source_unavailable,
+    validate_thresholds,
 )
 
 METHOD_VERSION = "fixture-score-replay-v1"
@@ -126,10 +127,11 @@ def start_run(connection, owner, body, key):
     validate_thresholds(source, {key: body[key] for key in ("sourceRevision", "thresholds")})
     proposed = {item["behavior"]: float(item["score"]) or 0.0 for item in body["thresholds"]}
     scope = []
+    recorded = RECORDED_SCORE_POLICIES[source["versions"]["policy"]]
     for bounds in source["thresholds"]:
         behavior = bounds["behavior"]
         if behavior in proposed:
-            scope.append({"behavior": behavior, "baseline": bounds["initial"], "proposed": proposed[behavior],
+            scope.append({"behavior": behavior, "baseline": float(recorded[behavior]), "proposed": proposed[behavior],
                           **evidence[behavior]})
     source["hasReferenceLabels"] = any(sample["label"] is not None for row in scope for sample in row["samples"])
     accepted = {

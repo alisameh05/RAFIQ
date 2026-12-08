@@ -17,7 +17,7 @@ export async function AccountEntry({ entry, destination, linkId, appleLinkResult
   benchmarkReleaseId?: string;
 }) {
   if (!accountEntryEnabled()) notFound();
-  if (!(await auth()).userId) redirect(signInPath(entry));
+  if (!(await auth()).userId) redirect(signInPath(entry, false, whatIfRunId));
   const appleOrigin = destination === 'profile' ? await socialEntryOrigin('apple') : undefined;
   return <EntryIdentity redirectOrigin={appleOrigin}><EntryShell><AccountGate apiOrigin={accountApiOrigin()} entry={entry}
     destination={destination} linkId={linkId} identityManagementEnabled={profileIdentityEnabled()}

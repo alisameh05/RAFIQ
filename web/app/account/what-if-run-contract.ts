@@ -21,8 +21,14 @@ export function replayRunPath(id: string) {
   return replayRunsPath + '/' + encodeURIComponent(id);
 }
 
-export function whatIfRunHref(id: string) {
-  return privatePath('what-if') + '?runId=' + encodeURIComponent(id);
+export function replayHistoryCursor(value: string | null) {
+  return value && /^[A-Za-z0-9_-]{1,512}$/.test(value) ? value : undefined;
+}
+
+export function whatIfRunHref(id: string, historyCursor?: string) {
+  const query = new URLSearchParams({ runId: id });
+  if (historyCursor) query.set('historyCursor', historyCursor);
+  return privatePath('what-if') + '?' + query;
 }
 
 function invalid(): never {

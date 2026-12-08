@@ -170,8 +170,14 @@ def test_partial_labels_publish_only_supported_metrics_and_incompatible_sources_
     quality = client.get(run["statusPath"], headers=headers).json()["result"]["comparison"][0]["quality"]
     assert quality["baseline"]["recall"] is None and quality["simulated"]["recall"] is None
     assert quality["baseline"]["accuracy"] == 1 and quality["simulated"]["accuracy"] == 0
-    incompatible = retained_session(client, headers, owner, series=labeled, labels={0: "unknown"})
-    assert client.get(f"{SOURCES}/{incompatible}", headers=headers).status_code == 404
+
+    incompatible_label = retained_session(client, headers, owner, series=labeled, labels={0: "unknown"})
+    run = submit(client, headers, draft(client, headers, incompatible_label)).json()
+    assert process_replay_claim(worker, claim(worker, run["job"]["jobId"])) == "ready"
+    comparison = client.get(run["statusPath"], headers=headers).json()["result"]["comparison"][0]
+    assert comparison["quality"] is None and comparison["simulated"]["episodes"] == 1
+
+    incompatible = retained_session(client, headers, owner, series="incompatible-score-v1")
     assert submit(client, headers, {**draft(client, headers, session_id), "sessionId": incompatible}).status_code == 404
 
 
@@ -193,3 +199,25 @@ def test_invalid_output_withholds_results_and_deletion_wins_pending_retry(accoun
     assert client.get(queued["statusPath"], headers=headers).status_code == 404
     assert client.post(queued["statusPath"] + "/retry", headers=headers).status_code == 404
     assert client.get(RUNS, headers=headers).json()["items"] == []
+
+
+def test_expired_lease_is_reclaimed_without_publishing_from_the_old_worker(accounts, published_conditions, worker):
+    client, session, _ = accounts
+    headers, owner = admitted_driver(client, session)
+    session_id = retained_session(client, headers, owner)
+    run = submit(client, headers, draft(client, headers, session_id)).json()
+    original = claim(worker, run["job"]["jobId"])
+    migration = engine_for("migrate")
+    try:
+        with migration.begin() as connection:
+            connection.execute(text("""
+                UPDATE rafiq_fixture.what_if_runs SET lease_until = clock_timestamp() - interval '1 second'
+                WHERE id = :id
+            """), {"id": original.job_id})
+    finally:
+        migration.dispose()
+    replacement = claim(worker, run["job"]["jobId"])
+    assert replacement.holder > original.holder
+    assert process_replay_claim(worker, original) is None
+    assert client.get(run["statusPath"], headers=headers).json()["job"]["state"] == "processing"
+    assert process_replay_claim(worker, replacement) == "ready"

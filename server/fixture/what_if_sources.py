@@ -44,11 +44,12 @@ SOURCE_ROWS = f"""
             AND i.kind = 'measurement' AND r.status = 'committed'
       )
 """
-THRESHOLD_CATALOG = {
-    "drowsiness": ("drowsinessScore", Decimal("0.80")),
-    "phoneUse": ("phoneUseScore", Decimal("0.85")),
+# A fixture source records the policy version, which fixes its baseline at admission.
+RECORDED_SCORE_POLICIES = {
+    "fixture-policy-1": {"drowsiness": Decimal("0.80"), "phoneUse": Decimal("0.85")},
 }
-SCORE_TO_BEHAVIOR = {code: behavior for behavior, (code, _) in THRESHOLD_CATALOG.items()}
+SCORE_TO_BEHAVIOR = {"drowsinessScore": "drowsiness", "phoneUseScore": "phoneUse"}
+THRESHOLD_BEHAVIORS = frozenset(SCORE_TO_BEHAVIOR.values())
 
 
 def source_unavailable():
@@ -107,8 +108,8 @@ def add_measurements(item, end_ms, elapsed, recorded, series_versions):
         if version == LABELED_SERIES_VERSION:
             fields.add("referenceLabel")
         require(type(sample) is dict and sample.keys() == fields)
-        label = sample.get("referenceLabel")
-        require(label is None or type(label) is bool)
+        reference = sample.get("referenceLabel")
+        label = reference if type(reference) is bool else None
         at, score = sample["atMs"], sample["value"]
         behavior = SCORE_TO_BEHAVIOR[sample["code"]]
         require(type(at) is int and previous < at < elapsed and at % CADENCE_MS == 0
@@ -124,7 +125,7 @@ def prepare_measurements(owner, source, rows):
            "keyId": str(source.key_id)}
     key = AESGCM(aes_key_unwrap(FIXTURE_WRAP_KEY, decode_token(source.wrapped_key)))
     observations = []
-    recorded = {behavior: {} for behavior in THRESHOLD_CATALOG}
+    recorded = {behavior: {} for behavior in THRESHOLD_BEHAVIORS}
     series_versions = set()
     for row in rows:
         item = decode_record(key, aad, row, source.versions)
@@ -133,15 +134,15 @@ def prepare_measurements(owner, source, rows):
         else:
             add_measurements(item, row.end_ms, elapsed, recorded, series_versions)
     end = 0
-    expected = {behavior: set() for behavior in THRESHOLD_CATALOG}
-    exposure = dict.fromkeys(THRESHOLD_CATALOG, 0)
-    segment = dict.fromkeys(THRESHOLD_CATALOG, 0)
+    expected = {behavior: set() for behavior in THRESHOLD_BEHAVIORS}
+    exposure = dict.fromkeys(THRESHOLD_BEHAVIORS, 0)
+    segment = dict.fromkeys(THRESHOLD_BEHAVIORS, 0)
     prior = frozenset()
     for interval in sorted(observations, key=lambda value: value.start):
         require(interval.start == end)
         end = interval.end
         first_tick = -(-interval.start // CADENCE_MS) * CADENCE_MS
-        for behavior in interval.observable & THRESHOLD_CATALOG.keys():
+        for behavior in interval.observable & THRESHOLD_BEHAVIORS:
             if behavior not in prior:
                 segment[behavior] += 1
             ticks = range(first_tick, end, CADENCE_MS)
@@ -154,7 +155,7 @@ def prepare_measurements(owner, source, rows):
     require(end == elapsed and all(recorded[key].keys() <= expected[key] for key in recorded))
     thresholds = [
         {"behavior": behavior, "min": 0, "max": 1, "step": 0.01, "precision": 2, "initial": float(initial)}
-        for behavior, (_, initial) in THRESHOLD_CATALOG.items()
+        for behavior, initial in RECORDED_SCORE_POLICIES[source.versions["policy"]].items()
         if len(expected[behavior]) >= MIN_SAMPLES and recorded[behavior].keys() == expected[behavior]
     ]
     if not thresholds:
@@ -273,7 +274,7 @@ def validate_thresholds(source, draft):
         raise source_unavailable()
     thresholds = draft["thresholds"]
     eligible = {row["behavior"]: row for row in source["thresholds"]}
-    if type(thresholds) is not list or not 1 <= len(thresholds) <= len(THRESHOLD_CATALOG):
+    if type(thresholds) is not list or not 1 <= len(thresholds) <= len(THRESHOLD_BEHAVIORS):
         invalid("/thresholds", "invalid")
     seen = set()
     for index, row in enumerate(thresholds):

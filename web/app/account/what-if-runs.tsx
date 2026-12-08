@@ -1,12 +1,13 @@
 'use client';
 
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { privatePath } from '../account-entry/return';
 import { GateProblem, retryAfterTime, type GateRequest } from './session-contract';
-import { isReplaySessionId, replayBehaviorLabels, whatIfSourceHref } from './what-if-contract';
+import { isReplaySessionId, replayBehaviorLabels } from './what-if-contract';
 import {
-  parseReplayHistory, parseReplayRun, replayRunPath, replayRunsPath, replayRunStates, whatIfRunHref,
+  parseReplayHistory, parseReplayRun, replayHistoryCursor, replayRunPath, replayRunsPath, replayRunStates, whatIfRunHref,
   type ReplayComparison, type ReplayRun,
 } from './what-if-run-contract';
 import styles from './what-if.module.css';
@@ -21,9 +22,9 @@ function unavailable(error: unknown) {
   return error instanceof GateProblem && [401, 403, 404].includes(error.status ?? 0);
 }
 
-export function SavedReplays({ request }: { request: GateRequest }) {
+export function SavedReplays({ request, initialCursor }: { request: GateRequest; initialCursor?: string }) {
   const read = useEffectEvent(request);
-  const [position, setPosition] = useState<{ cursor?: string }>({});
+  const [position, setPosition] = useState<{ cursor?: string }>({ cursor: initialCursor });
   const [history, setHistory] = useState<ReturnType<typeof parseReplayHistory> | null>(null);
   const [failed, setFailed] = useState(false);
   const restoredFocus = useRef(false);
@@ -87,7 +88,7 @@ export function SavedReplays({ request }: { request: GateRequest }) {
     </>}
     {history && (history.items.length ? <ul className={styles.history}>
       {history.items.map((run) => <li key={run.jobId}>
-        <Link id={'run-' + run.jobId} href={whatIfRunHref(run.jobId)} prefetch={false}>
+        <Link id={'run-' + run.jobId} href={whatIfRunHref(run.jobId, position.cursor)} prefetch={false}>
           {run.input ? date.format(new Date(run.input.source.startedAt)) : 'Unavailable source'}
         </Link>
         <span>{replayRunStates[run.state]}</span>
@@ -102,7 +103,8 @@ export function SavedReplays({ request }: { request: GateRequest }) {
   </section>;
 }
 
-type ReadState = { state: 'loading' | 'failed' | 'unavailable' } | { state: 'loaded'; run: ReplayRun; reveal: boolean };
+type ReadState = { state: 'loading' | 'unavailable' } | { state: 'failed'; run?: ReplayRun }
+  | { state: 'loaded'; run: ReplayRun; reveal: boolean };
 
 export function SavedReplay({ runId, request }: { runId: string; request: GateRequest }) {
   const read = useEffectEvent(request);
@@ -114,6 +116,7 @@ export function SavedReplay({ runId, request }: { runId: string; request: GateRe
   const poll = useRef<AbortController>(null);
   const valid = isReplaySessionId(runId);
   const path = replayRunPath(runId);
+  const cursor = replayHistoryCursor(useSearchParams().get('historyCursor'));
 
   useEffect(() => () => retry.current?.abort(), []);
   useEffect(() => {
@@ -142,7 +145,11 @@ export function SavedReplay({ runId, request }: { runId: string; request: GateRe
         setView({ state: 'loaded', run, reveal: run.state === 'ready' && announced });
       } catch (error) {
         if (controller.signal.aborted) return;
-        setView({ state: unavailable(error) ? 'unavailable' : 'failed' });
+        setView((previous) => {
+          if (unavailable(error)) return { state: 'unavailable' };
+          const prior = previous.state === 'loaded' || previous.state === 'failed' ? previous.run : undefined;
+          return { state: 'failed', run: prior?.input ? { ...prior, result: null } : undefined };
+        });
       } finally {
         loading = false;
         if (!controller.signal.aborted) timer = window.setTimeout(refresh, delay);
@@ -182,9 +189,16 @@ export function SavedReplay({ runId, request }: { runId: string; request: GateRe
     }
   }
 
-  const run = view.state === 'loaded' ? view.run : null;
+  const run = view.state === 'loaded' || view.state === 'failed' ? view.run : undefined;
   const input = run?.input;
-  const back = input ? whatIfSourceHref(input.source.sessionId) + '#run-' + run.jobId : privatePath('what-if');
+  const query = new URLSearchParams();
+  if (cursor) query.set('historyCursor', cursor);
+  if (input && run) {
+    query.set('sessionId', input.source.sessionId);
+    query.set('editRunId', run.jobId);
+  }
+  const configuration = privatePath('what-if') + (query.size ? '?' + query : '');
+  const back = input && run ? configuration + '#run-' + run.jobId : configuration;
   return <>
     <p><Link href={back} prefetch={false}>Back to What-If</Link></p>
     {(!valid || view.state === 'unavailable' || run?.state === 'unavailable') &&
@@ -193,7 +207,6 @@ export function SavedReplay({ runId, request }: { runId: string; request: GateRe
     {view.state === 'failed' && <>
       <p role="status">Could not load this comparison.</p>
       <button type="button" className="entry-action" onClick={() => {
-        setView({ state: 'loading' });
         setReload((value) => value + 1);
       }}>Retry loading result</button>
     </>}
@@ -224,9 +237,9 @@ export function SavedReplay({ runId, request }: { runId: string; request: GateRe
           ).join(', ')}</dd>
         </dl></div>
       </details>
-      <p><Link href={whatIfSourceHref(input.source.sessionId)} prefetch={false}>Change inputs</Link></p>
+      <p><Link href={configuration} prefetch={false}>Change inputs</Link></p>
       {run.state === 'invalid' && <p>The replay could not validate these inputs. Change inputs to start a new comparison.</p>}
-      {run.state === 'retryable' && <>
+      {view.state === 'loaded' && run.state === 'retryable' && <>
         <p>The simulation was interrupted. Retry with the saved inputs.</p>
         <button type="button" className="entry-action" disabled={retrying}
           onClick={() => void retrySimulation()}>{retrying ? 'Retrying…' : 'Retry simulation'}</button>
@@ -237,8 +250,8 @@ export function SavedReplay({ runId, request }: { runId: string; request: GateRe
       <p>These counts and rates use the recorded thresholds and the proposed thresholds over the same retained scores.
         Episodes are continuous runs of threshold-positive samples. The rate uses observable time for each behavior.</p>
       <p><a href="#what-if-exact-values">View exact values</a></p>
-      {run.result.length > 1 && <EpisodeChart rows={run.result} />}
       {run.result.map((row, index) => <Comparison key={row.behavior} row={row} first={index === 0} />)}
+      {run.result.length > 1 && <EpisodeChart rows={run.result} />}
     </div>}
   </>;
 }

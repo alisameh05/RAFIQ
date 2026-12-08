@@ -56,8 +56,17 @@ export function privatePath(destination: PrivateDestination) {
   return '/account/' + destination;
 }
 
-export function signInPath(entry: EntryContext, recover = false) {
-  return (recover ? '/sign-in/recover' : '/sign-in') + (entry ? '?' + new URLSearchParams({ entry }) : '');
+export function whatIfRunReference(entry: EntryContext, value: unknown) {
+  return entry === 'what-if' && typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+    ? value.toLowerCase() : undefined;
+}
+
+export function signInPath(entry: EntryContext, recover = false, runId?: string) {
+  const query = new URLSearchParams();
+  if (entry) query.set('entry', entry);
+  const comparison = whatIfRunReference(entry, runId);
+  if (comparison) query.set('runId', comparison);
+  return (recover ? '/sign-in/recover' : '/sign-in') + (query.size ? '?' + query : '');
 }
 
 export function accountPath(entry: EntryContext, verified = false) {

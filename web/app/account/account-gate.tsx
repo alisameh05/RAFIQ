@@ -17,6 +17,7 @@ import { forgetOverviewReturn, pendingOverviewReturn } from './overview-contract
 import { Benchmark } from './benchmark';
 import { ExperimentStudio } from './experiment-studio';
 import { WhatIfSources } from './what-if-sources';
+import { forgetPendingReplay, reconcilePendingReplay } from './what-if-pending';
 import { parseRecordingConsent, RecordingRevisionConflict, type RecordingChange } from './recording-consent';
 import { clearPrivateStores, clearPrivateStoreForOwner } from './private-store';
 import { clearLocalClips } from './clip-private-store';
@@ -107,6 +108,7 @@ export function AccountGate(props: GateProps) {
   const previousAuthority = useRef<{ userId: string; sessionId: string } | null>(null);
   useLayoutEffect(() => {
     if (!isLoaded) return;
+    reconcilePendingReplay(sessionId ?? null);
     const previous = previousAuthority.current;
     if (previous && (previous.userId !== userId || previous.sessionId !== sessionId)) {
       clearHistoryReturn();
@@ -121,7 +123,7 @@ export function AccountGate(props: GateProps) {
   }, [isLoaded, sessionId, userId]);
 
   if (!isLoaded) return <p role="status">Checking account status…</p>;
-  if (!userId || !sessionId) return <><h1>Sign in to continue</h1><Link href={signInPath(props.entry)}>Sign in</Link></>;
+  if (!userId || !sessionId) return <><h1>Sign in to continue</h1><Link href={signInPath(props.entry, false, props.whatIfRunId)}>Sign in</Link></>;
   return <SignedInGate key={JSON.stringify([sessionId, userId, props.entry, props.destination, props.linkId])}
     {...props} userId={userId} sessionId={sessionId} />;
 }
@@ -195,7 +197,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       return;
     }
     if (view !== 'checking') heading.current?.focus();
-  }, [view, conditions?.version, appleLinkResult]);
+  }, [view, conditions?.version, appleLinkResult, whatIfRunId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -349,6 +351,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       || next === 'signingOut' || next === 'signOutFailed' || next === 'accountDeleted') {
       clearHistoryReturn();
       clearClipOrigin();
+      forgetPendingReplay();
     }
     currentAccount.current = null;
     setSettingsAccountId(undefined);
@@ -945,7 +948,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         title={destination === 'what-if' && whatIfRunId ? 'What-If comparison' : privateTitles[destination]}>
         <AnalysisNavigation current={destination} />
         {view === 'what-if' && <WhatIfSources key={sessionId} sourceId={whatIfSourceId} runId={whatIfRunId}
-          request={requestSessionView} active={sessionReadsActive} generation={privateReadGeneration} />}
+          authority={sessionId} request={requestSessionView} active={sessionReadsActive} generation={privateReadGeneration} />}
         {view === 'studio' && <ExperimentStudio key={sessionId} active={sessionReadsActive} request={requestSessionView} />}
         {view === 'benchmark' && <Benchmark key={sessionId} releaseId={benchmarkReleaseId}
           request={requestSessionView} active={sessionReadsActive} generation={privateReadGeneration} />}
@@ -1110,7 +1113,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       {view === 'unavailable' && <button className="entry-action" onClick={retry}>Retry account check</button>}
       <div className="entry-actions">
         <button className="entry-action entry-secondary" onClick={() => void exit(
-          view === 'signIn' ? signInPath(scopedEntry.current)
+          view === 'signIn' ? signInPath(scopedEntry.current, false, whatIfRunId)
             : view === 'verification' || view === 'restricted' ? signInPath('account') : '/',
           view === 'signIn',
         )}>

@@ -22,6 +22,7 @@ from test_emergency_dispatch import signed_receipt
 from test_session_analytics import finalized_fixture
 from test_sessions import SESSIONS, VERSIONS, admitted_driver, start_body
 from test_sync import DEVICE_KEYS, registration, sync_item, token
+from test_what_if_sources import retained_session
 
 
 class BrowserRecipient:
@@ -234,7 +235,10 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
     analytics_b, analytics_owner_b = admitted_driver(client, credentials)
     studio_a, _ = admitted_driver(client, credentials)
     studio_b, _ = admitted_driver(client, credentials)
+    replay_a, replay_owner = admitted_driver(client, credentials)
+    replay_b, _ = admitted_driver(client, credentials)
     fixture = {
+        "replaySession": retained_session(client, replay_a, replay_owner),
         "analytics": {
             "a": finalized_fixture(client, analytics_a, analytics_owner_a).split("/")[-2],
             "b": finalized_fixture(client, analytics_b, analytics_owner_b).split("/")[-2],
@@ -277,6 +281,7 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
     credentials_by_driver = {
         "analytics-a": analytics_a, "analytics-b": analytics_b,
         "studio-a": studio_a, "studio-b": studio_b,
+        "replay-a": replay_a, "replay-b": replay_b,
         "a": headers_a, "b": headers_b, "lifecycle-a": lifecycle_a, "lifecycle-b": lifecycle_b,
         "emergency-a": emergency_a, "emergency-b": emergency_b,
         "supervision-a": supervision_a, "supervision-b": supervision_b,

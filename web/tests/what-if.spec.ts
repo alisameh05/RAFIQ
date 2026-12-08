@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import {
   analysisFixtureApi as api, analysisFixtureOrigin as origin, corsHeaders,
   fixtureIdentity, installAnalysisAccount, respondToPreflight, signInFixture,
@@ -204,6 +204,8 @@ test('ANA-04 recovers a lost submission, reopens the same comparison and clears 
   await page.getByRole('textbox', { name: 'Drowsiness exact threshold' }).fill('0.70');
   await page.getByRole('button', { name: 'Run simulation' }).click();
   await expect(page.getByText('Submission could not be confirmed.', { exact: false })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Drowsiness exact threshold' })).toHaveValue('0.70');
   await page.getByRole('button', { name: 'Run simulation' }).click();
   await expect(page).toHaveURL(origin + whatIf + '?runId=' + jobId);
   await expect(page.getByRole('status').filter({ hasText: 'Queued' })).toBeVisible();
@@ -224,6 +226,7 @@ test('ANA-04 recovers a lost submission, reopens the same comparison and clears 
   await page.reload();
   await expect(comparison).toBeVisible();
   await page.getByRole('link', { name: 'Back to What-If' }).click();
+  await expect(page.getByRole('textbox', { name: 'Drowsiness exact threshold' })).toHaveValue('0.70');
   const history = page.getByRole('region', { name: 'Saved comparisons' });
   const saved = history.getByRole('link');
   await expect(saved).toHaveCount(1);
@@ -237,4 +240,58 @@ test('ANA-04 recovers a lost submission, reopens the same comparison and clears 
   await expect(page.getByText(input.methodVersion)).toHaveCount(0);
   await page.goto(origin + whatIf + '?runId=44444444-4444-4444-8444-444444444444');
   await expect(page.getByText('This comparison is unavailable.', { exact: false })).toBeVisible();
+});
+
+
+test('ANA-04 durable browser replay reaches PostgreSQL and R and excludes another account', async ({ page, browser, request }) => {
+  const durableApi = process.env.RAFIQ_DAT04_BROWSER_API;
+  test.skip(!durableApi, 'Requires the authenticated PostgreSQL browser fixture and R worker.');
+  test.setTimeout(120_000);
+
+  async function connectDriver(tab: Page, driver: 'replay-a' | 'replay-b') {
+    const token = await signInFixture(tab, driver);
+    const headers = { ...corsHeaders, 'access-control-expose-headers': 'retry-after' };
+    await tab.route(api + '/**', async (route) => {
+      const request = route.request();
+      if (request.method() === 'OPTIONS') return respondToPreflight(route);
+      expect(request.headers().authorization).toBe('Bearer ' + token);
+      const { pathname, search } = new URL(request.url());
+      const key = request.headers()['idempotency-key'];
+      const response = await route.fetch({ url: durableApi + pathname + search, headers: {
+        'x-rafiq-fixture-driver': driver,
+        'content-type': 'application/json',
+        ...(key && { 'idempotency-key': key }),
+      } });
+      return route.fulfill({ response, headers: { ...response.headers(), ...headers } });
+    });
+  }
+
+  const fixture = await request.get(durableApi + '/fixture');
+  expect(fixture.ok()).toBeTruthy();
+  const { replaySession } = await fixture.json() as { replaySession: string };
+  await connectDriver(page, 'replay-a');
+  await page.goto(origin + whatIf + '?sessionId=' + replaySession);
+  await page.getByRole('textbox', { name: 'Drowsiness exact threshold' }).fill('0.70');
+  await page.getByRole('button', { name: 'Run simulation' }).click();
+  await expect(page).toHaveURL(/\/account\/what-if\?runId=[a-f0-9-]{36}$/);
+  const savedUrl = page.url();
+  const exact = page.getByRole('table', { name: 'Drowsiness descriptive comparison' });
+  await expect(exact.getByRole('row', { name: /Threshold-positive samples/ })).toContainText('+11 samples', { timeout: 40_000 });
+  await page.reload();
+  await expect(exact).toBeVisible();
+
+  const other = await browser.newContext();
+  try {
+    const foreign = await other.newPage();
+    await connectDriver(foreign, 'replay-b');
+    await foreign.goto(savedUrl);
+    await expect(foreign.getByText('This comparison is unavailable.', { exact: false })).toBeVisible();
+    await expect(foreign.getByRole('table')).toHaveCount(0);
+    await other.clearCookies();
+    await foreign.goto(savedUrl);
+    const runId = new URL(savedUrl).searchParams.get('runId');
+    await expect(foreign).toHaveURL(origin + '/sign-in?entry=what-if&runId=' + runId);
+  } finally {
+    await other.close();
+  }
 });
