@@ -13,7 +13,7 @@ export const replayBehaviorLabels = {
   drinking: 'Drinking',
 } as const;
 
-type ReplayBehavior = keyof typeof replayBehaviorLabels;
+export type ReplayBehavior = keyof typeof replayBehaviorLabels;
 export type ReplayThreshold = {
   behavior: ReplayBehavior;
   min: number;

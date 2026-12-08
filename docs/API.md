@@ -1854,6 +1854,7 @@ paths:
         "422": {"$ref":"#/components/responses/Http422"}
         "503": {"$ref":"#/components/responses/Http503"}
   "/api/v1/analysis/what-if/runs":
+    x-fixture-contract: "See Saved What-If comparison fixture for the implemented loopback wire contract."
     post:
       operationId: "startSimulation"
       tags: ["M06"]
@@ -5729,6 +5730,18 @@ The database stores the driver, immutable SHA-256 input identity, encrypted fixt
 
 The start body is capped at 4 KiB. The encrypted snapshot and each encoded R message are capped at 1 MiB. A database-clock lease lasts 30 seconds, with at most three committed claims. Both R invocations share a 10-second execution budget. Nonzero exits and timeouts use the remaining claim budget. Malformed or incompatible output fails the job immediately. The fenced commit rechecks recovery, account restriction and controlled-use authority, source eligibility and generation. The worker pauses claims and fenced commits while recovery is closed. Diagnostics expose fixed reason codes.
 
+#### Saved What-If comparison fixture
+
+The local fixture implements ANA-04 for [#129](https://github.com/alisameh05/RAFIQ/issues/129). The hosted replay and reference-label contracts remain subject to provider and data qualification. The fixture accepts the retained evidence defined for [#128](implementation-artifacts/spec-gh-128-what-if-source.md), with an additional `fixture-what-if-labeled-series-v1` version for synthetic reference evidence. Each score in that version carries `referenceLabel` as true, false or null. All measurement records for a source use a single series version. Labels apply only to the matching behavior and sample on the accepted cadence.
+
+- `POST /api/v1/analysis/what-if/runs` accepts `sessionId`, `sourceRevision`, and `thresholds` in a body of at most 4 KiB. Supply a UUID `Idempotency-Key`. The service rechecks the current owner, source revision, completeness and threshold bounds. Equivalent normalized inputs reuse one run, even with a new key. Reusing a key for changed inputs gives `409`. A changed threshold or source starts a new run with a different key.
+- A pending start or retry returns `202` and `Retry-After: 2`. Read the returned `statusPath` with GET. The response contains `job` with `jobId`, `state` and `updatedAt`, plus `createdAt`, `statusPath`, `input` and `result`. The saved input includes the source, opaque source and input revisions, method and analysis versions, cadence, baseline and proposed thresholds, and per-behavior observation counts and observable duration. The result is null until ready. Terminal and already-ready responses use `200`.
+- `GET /api/v1/analysis/what-if/runs` pages owner-scoped run summaries by creation time and run ID with a default limit of 25 and a maximum of 50. History omits result values. `POST /api/v1/analysis/what-if/runs/{jobId}/retry` has no body and requeues a retryable run after checking the saved revision and current eligibility. A repeat while queued, processing or ready returns its current state. Invalid inputs require a new valid simulation. An expired source can return an owner-visible unavailable state with null inputs and results. Deleted jobs, inaccessible links and foreign cursors use the generic unavailable response.
+- `fixture-score-replay-v1` uses the recorded fixture thresholds of 0.80 for Drowsiness and 0.85 for Phone use. Both sides classify the same score samples using an inclusive threshold. R counts positive samples and contiguous positive episodes within observable intervals, and scales episode counts by the same observable time on each side. This score fixture supplies threshold evidence. Recorded incident, warning and emergency records retain their independent meanings. Each comparison row includes the behavior, sample size, observable duration, both descriptive sides, and a nullable quality comparison. Quality uses the common labeled sample subset and withholds precision or recall when the required denominator is zero. The ready result binds these aggregates to the accepted input revision and a successful independent R rerun.
+- The service stores the accepted input and an encrypted measurement snapshot separately from the result. A 30-second worker lease fences publication by generation. R runs twice within one 10-second budget. A transient runtime error permits an explicit retry of that snapshot. A stopped worker can be reclaimed, with three automatic reclaims before an explicit retry. Publication rechecks recovery, source expiry, account lifecycle and ownership. Session deletion cascades to the saved snapshot and results.
+
+[Approved What-If screens](design/screens/D13-SHAPE.md) · [Fixture API and R tests](../server/tests/test_what_if_runs.py)
+
 ### MCP Streamable HTTP and tools
 
 The #102 qualification fixture exercises the consent and transport contract with synthetic identities on loopback. The local runbook records the client, scope checks and pending Clerk qualification. [Local MCP qualification](PHASE_6_MCP_LOCAL.md)
@@ -6014,7 +6027,7 @@ Use additive backward-compatible v1 response fields and new operation IDs for ne
 | FR-13 / AC-13 | M04 `listClips` and `deleteClip`, M03 `deleteSession`, M01 `deleteAccount`, M07 withdrawal, M10 purge | J2, J6, lifecycle and restore tests |
 | FR-14 / AC-14 | M06 `getDashboard`, `getSessionAnalytics`, `resolvePersonalOverview`, M03 timeline and incident reads | J4, deterministic KPI, chart, comparison and availability fixtures |
 | FR-15 / AC-15 | M06 R provenance, `getStudy` and method-specific eligibility | J5, reproducible estimates, evidence and withholding reasons |
-| FR-16 / AC-16 | M06 `listReplaySources`, `getReplaySource`, `validateReplayThresholds`, `startSimulation`, `listSimulations` and `getSimulation` | J5, owner-scoped selection and paging, threshold and revision validation, compatible replay and reference label checks |
+| FR-16 / AC-16 | M06 `listReplaySources`, `getReplaySource`, `validateReplayThresholds`, `startSimulation`, `listSimulations`, `getSimulation` and fixture `retrySimulation` | J5, owner-scoped selection and paging, threshold and revision validation, compatible replay and reference label checks |
 | FR-17 / AC-17 | M06 dataset and Studio operations, `downloadStudyAggregate` | J5, approved fixtures and suppression across output channels |
 | FR-18 / AC-18 | M06 `getBenchmark` and internal approved benchmark publication | J5, J6, held-out aggregate verification |
 | FR-19 / AC-19 | M07 report-authoring tools, `getReportStatus`, `getReport`, report export operations | J6, evidence checking, snapshot parity and withdrawal |

@@ -9,7 +9,7 @@ const origin = analysisFixtureOrigin;
 export const corsHeaders = {
   'access-control-allow-origin': origin ?? '*',
   'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-  'access-control-allow-headers': 'authorization, content-type',
+  'access-control-allow-headers': 'authorization, content-type, idempotency-key',
 };
 
 export function respondToPreflight(route: Route) {

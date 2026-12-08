@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { privatePath } from '../account-entry/return';
 import { GateProblem, sessionHref, type GateRequest } from './session-contract';
@@ -9,6 +10,8 @@ import {
   replayBehaviorLabels, replaySourcePath, replaySourcesPath,
   type ReplaySource, type ReplayThreshold,
 } from './what-if-contract';
+import { parseReplayRun, replayRunsPath, whatIfRunHref } from './what-if-run-contract';
+import { SavedReplay, SavedReplays } from './what-if-runs';
 import styles from './what-if.module.css';
 
 const unavailableSource = 'This session is unavailable. Choose another eligible session.';
@@ -20,17 +23,22 @@ const sessionDate = new Intl.DateTimeFormat(undefined, {
 type SourcePage = ReturnType<typeof parseReplaySourcePage>;
 type PageRequest = { cursor?: string };
 type Selection = { state: 'loading' | 'failed' | 'unavailable' } | { state: 'ready'; source: ReplaySource };
-type Props = { sourceId?: string; request: GateRequest; active: boolean; generation: number };
+type Props = { sourceId?: string; runId?: string; request: GateRequest; active: boolean; generation: number };
 
 function isUnavailable(error: unknown) {
   return error instanceof GateProblem && error.status === 404;
 }
 
-export function WhatIfSources({ sourceId, request, active, generation }: Props) {
+export function WhatIfSources({ sourceId, runId, request, active, generation }: Props) {
+  if (!active) return null;
   return <div className={styles.workspace}>
-    <p>Try different thresholds on a past session. These thresholds apply only to this simulation.
-      Live monitoring uses the approved release policy.</p>
-    {active && <SourcePicker key={JSON.stringify([generation, sourceId])} sourceId={sourceId} request={request} />}
+    {runId ? <SavedReplay key={JSON.stringify([generation, runId])} runId={runId} request={request} /> :
+      <div key={generation}>
+        <p>Try different thresholds on a past session. These thresholds apply only to this simulation.
+          Live monitoring uses the approved release policy.</p>
+        <SourcePicker key={sourceId} sourceId={sourceId} request={request} />
+        <SavedReplays request={request} />
+      </div>}
   </div>;
 }
 
@@ -211,18 +219,22 @@ function ThresholdForm({ source, request, onUnavailable }: {
   onUnavailable: () => void;
 }) {
   const formId = useId();
+  const router = useRouter();
+  const identity = useRef<{ body: string; key: string }>(null);
   const form = useRef<HTMLFormElement>(null);
   const pending = useRef<AbortController>(null);
   const [drafts, setDrafts] = useState<Draft[]>(() => source.thresholds.map((threshold) => ({
     included: true, exact: threshold.initial.toFixed(threshold.precision), position: threshold.initial,
   })));
   const [status, setStatus] = useState('');
-  const [checking, setChecking] = useState(false);
+  const [action, setAction] = useState<'check' | 'run' | null>(null);
+  const busy = action !== null;
   useEffect(() => () => pending.current?.abort(), []);
 
   function edit(index: number, update: Partial<Draft>) {
     pending.current?.abort();
-    setChecking(false);
+    pending.current = null;
+    setAction(null);
     setStatus('');
     setDrafts((current) => current.map((draft, key) => key === index ? { ...draft, ...update } : draft));
   }
@@ -234,7 +246,9 @@ function ThresholdForm({ source, request, onUnavailable }: {
 
   async function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (checking) return;
+    if (pending.current) return;
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const simulate = submitter instanceof HTMLButtonElement && submitter.value === 'run';
     const thresholds = source.thresholds.flatMap((threshold, index) => drafts[index].included
       ? [{ behavior: threshold.behavior, score: parseExactScore(drafts[index].exact, threshold), index }] : []);
     if (!thresholds.length) {
@@ -251,14 +265,32 @@ function ThresholdForm({ source, request, onUnavailable }: {
     const controller = new AbortController();
     pending.current = controller;
     setStatus('');
-    setChecking(true);
+    setAction(simulate ? 'run' : 'check');
+    const draft = {
+      sourceRevision: source.sourceRevision,
+      thresholds: thresholds.map(({ behavior, score }) => ({ behavior, score })),
+    };
     try {
-      await request(replaySourcePath(source.sessionId) + '/thresholds/validation',
-        controller.signal, 'POST', {
-          sourceRevision: source.sourceRevision,
-          thresholds: thresholds.map(({ behavior, score }) => ({ behavior, score })),
-        });
-      if (!controller.signal.aborted) setStatus('Thresholds checked. This selection is compatible.');
+      if (simulate) {
+        const body = { ...draft, sessionId: source.sessionId };
+        const serialized = JSON.stringify(body);
+        if (identity.current?.body !== serialized) identity.current = { body: serialized, key: crypto.randomUUID() };
+        const run = parseReplayRun(await request(replayRunsPath, controller.signal, 'POST', body,
+          { idempotencyKey: identity.current.key }));
+        if (controller.signal.aborted) return;
+        if (run.input?.source.sourceRevision !== source.sourceRevision
+          || run.input?.source.sessionId !== source.sessionId
+          || run.input.thresholds.length !== draft.thresholds.length
+          || !run.input.thresholds.every(({ behavior, score }) =>
+            draft.thresholds.some((row) => row.behavior === behavior && row.score === score))) {
+          if (run.state === 'unavailable') { onUnavailable(); return; }
+          throw new Error('Simulation response does not match its submission');
+        }
+        router.push(whatIfRunHref(run.jobId));
+      } else {
+        await request(replaySourcePath(source.sessionId) + '/thresholds/validation', controller.signal, 'POST', draft);
+        if (!controller.signal.aborted) setStatus('Thresholds checked. This selection is compatible.');
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       if (isUnavailable(error)) {
@@ -267,9 +299,13 @@ function ThresholdForm({ source, request, onUnavailable }: {
       }
       setStatus(error instanceof GateProblem && error.status === 422
         ? 'The server could not validate these thresholds. Check the selected behaviors and scores.'
-        : 'Thresholds could not be checked. Try again.');
+        : simulate ? 'Submission could not be confirmed. Run simulation again to recover the same comparison.'
+          : 'Thresholds could not be checked. Try again.');
     } finally {
-      if (!controller.signal.aborted) setChecking(false);
+      if (pending.current === controller) {
+        pending.current = null;
+        setAction(null);
+      }
     }
   }
 
@@ -304,7 +340,14 @@ function ThresholdForm({ source, request, onUnavailable }: {
         {invalid && <p id={field + '-error'} className={styles.invalid}>Enter a score from {bounds(threshold)}</p>}
       </fieldset>;
     })}
-    <button type="submit" className="entry-action" disabled={checking}>{checking ? 'Checking thresholds…' : 'Check thresholds'}</button>
+    <div className={styles.actions}>
+      <button type="submit" value="check" className="entry-action" disabled={busy}>
+        {action === 'check' ? 'Checking thresholds…' : 'Check thresholds'}
+      </button>
+      <button type="submit" value="run" className="entry-action" disabled={busy}>
+        {action === 'run' ? 'Submitting simulation…' : 'Run simulation'}
+      </button>
+    </div>
     <p role="status">{status}</p>
   </form>;
 }

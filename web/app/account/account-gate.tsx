@@ -56,6 +56,7 @@ type GateProps = {
   monitoringFixture?: boolean;
   fromReadiness?: boolean;
   whatIfSourceId?: string;
+  whatIfRunId?: string;
   benchmarkReleaseId?: string;
 };
 
@@ -126,7 +127,7 @@ export function AccountGate(props: GateProps) {
 }
 
 function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId, identityManagementEnabled,
-  appleOrigin, appleLinkResult, monitoringFixture = false, fromReadiness, whatIfSourceId, benchmarkReleaseId }: GateProps & {
+  appleOrigin, appleLinkResult, monitoringFixture = false, fromReadiness, whatIfSourceId, whatIfRunId, benchmarkReleaseId }: GateProps & {
   userId: string;
   sessionId: string;
 }) {
@@ -323,7 +324,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       const optionalClipUnavailable = (path.startsWith('/clips/') || path.endsWith('/clip')) && error instanceof GateProblem
         && ['resource_unavailable', 'capture_expired'].includes(error.code);
       const optionalEvidenceUnavailable = error instanceof GateProblem && error.status === 404
-        && (path.startsWith('/analysis/what-if/sources') || path.endsWith('/emergency/sequences')
+        && (path.startsWith('/analysis/what-if/') || path.endsWith('/emergency/sequences')
           || path.startsWith('/analysis/studio/'));
       const rejectedDeletion = (method === 'DELETE' || path.endsWith('/deletion'))
         && error instanceof GateProblem && error.status === 404;
@@ -940,9 +941,10 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
 
   if (destination && isAnalysisEntry(destination) && (view === destination || view === 'checking' || view === 'unavailable')) {
     return <div ref={panel} className="driver-private">
-      <SettingsLayout current="analysis" heading={heading} title={privateTitles[destination]}>
+      <SettingsLayout current="analysis" heading={heading}
+        title={destination === 'what-if' && whatIfRunId ? 'What-If comparison' : privateTitles[destination]}>
         <AnalysisNavigation current={destination} />
-        {view === 'what-if' && <WhatIfSources key={sessionId} sourceId={whatIfSourceId}
+        {view === 'what-if' && <WhatIfSources key={sessionId} sourceId={whatIfSourceId} runId={whatIfRunId}
           request={requestSessionView} active={sessionReadsActive} generation={privateReadGeneration} />}
         {view === 'studio' && <ExperimentStudio key={sessionId} active={sessionReadsActive} request={requestSessionView} />}
         {view === 'benchmark' && <Benchmark key={sessionId} releaseId={benchmarkReleaseId}

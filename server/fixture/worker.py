@@ -16,11 +16,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from fixture.analytics_worker import claim_analysis, process_analysis_claim
 from fixture.database import (
     ANALYTICS_SCHEMA_REVISIONS, FIXTURE_SCHEMA_REVISIONS, OVERVIEW_SCHEMA_REVISIONS, STUDY_SCHEMA_REVISIONS,
-    engine_for, schema_revision,
+    WHAT_IF_SCHEMA_REVISIONS, engine_for, schema_revision,
 )
 from fixture.overview_worker import claim_overview, process_overview_claim
 from fixture.result import SYNTHETIC_SAMPLES, MeanResult
 from fixture.study_worker import claim_study, process_study_claim
+from fixture.what_if_worker import claim_replay, process_replay_claim
 
 HEARTBEAT = Path(gettempdir()) / "rafiq-fixture-worker.heartbeat"
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "synthetic_mean.R"
@@ -77,7 +78,7 @@ def claim_loop(engine, is_stopping: Callable[[], bool]):
                 if is_stopping():
                     return
                 job = connection.execute(CLAIM, {"lease_seconds": LEASE_SECONDS}).mappings().first()
-                analytics_claim = study_claim = overview_claim = None
+                analytics_claim = study_claim = overview_claim = replay_claim = None
                 if (job is None and revision in ANALYTICS_SCHEMA_REVISIONS
                         and os.environ.get("RAFIQ_MODE") == "local-fixture" and not is_stopping()):
                     analytics_claim = claim_analysis(connection)
@@ -85,6 +86,9 @@ def claim_loop(engine, is_stopping: Callable[[], bool]):
                         study_claim = claim_study(connection)
                     if analytics_claim is None and study_claim is None and revision in OVERVIEW_SCHEMA_REVISIONS:
                         overview_claim = claim_overview(connection)
+                    if (analytics_claim is None and study_claim is None and overview_claim is None
+                            and revision in WHAT_IF_SCHEMA_REVISIONS):
+                        replay_claim = claim_replay(connection)
             if backoff:
                 logging.info("Synthetic worker claim loop recovered")
                 backoff = 0
@@ -97,6 +101,9 @@ def claim_loop(engine, is_stopping: Callable[[], bool]):
                 continue
             if overview_claim is not None:
                 process_overview_claim(engine, overview_claim, is_stopping=is_stopping)
+                continue
+            if replay_claim is not None:
+                process_replay_claim(engine, replay_claim, is_stopping=is_stopping)
                 continue
             if job is None:
                 if not is_stopping():
