@@ -4821,8 +4821,9 @@ components:
               maxLength: 80
             behaviors:
               type: "array"
-              items: {"$ref":"#/components/schemas/Behavior"}
-              maxItems: 30
+              items: {"enum":["drowsiness","distraction","phoneUse","eating","drinking"]}
+              uniqueItems: true
+              maxItems: 5
             sessionIds:
               type: "array"
               items:
@@ -4833,7 +4834,7 @@ components:
               not: {"minItems":1,"maxItems":1}
     FixtureOverviewStatus:
       type: "object"
-      description: "D09 filter, period trend and session comparison response. All dates are local calendar dates. Options include owned eligible records across available history so the draft can preview date changes. Options carry sessionId, startedAt, localDate, status, versions and inputRevision, which is null until ready. Invalid selections echo only submitted IDs and withhold the requested figures. A result carries kpis, behaviors, trend, comparison and provenance. The full planned Overview schema also covers rankings, overlaps, exposure bands and period findings."
+      description: "D09 filter, period trend and session comparison response. All dates are local calendar dates. Options include owned eligible records across available history so the draft can preview date changes. Options carry sessionId, startedAt, localDate, status, versions and inputRevision, which is null until ready. Invalid selections echo only submitted IDs and withhold the requested figures. A result carries kpis, behaviors, trend, comparison and provenance. The full planned Overview schema also covers rankings, overlaps, exposure bands and period findings. The fixture worker sends a versioned R request header followed by one bounded JSON record per eligible session, so the Session Detail input cap applies to each record individually."
       required: ["state","scope","periodFrom","periodThrough","today","grouping","options","counts","invalidSessionIds","sourceIds","sourceRevision"]
       additionalProperties: false
       properties:

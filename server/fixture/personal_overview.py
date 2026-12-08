@@ -211,7 +211,7 @@ def overview(connection, owner, scope: OverviewScope, *, retry_failed=False):
         if not retry_failed:
             return {**snapshot, "state": "failed"}
         connection.execute(text("""
-            UPDATE rafiq_fixture.overview_jobs SET state = 'queued', generation = 0, updated_at = clock_timestamp()
+            UPDATE rafiq_fixture.overview_jobs SET state = 'queued', attempts = 0, updated_at = clock_timestamp()
             WHERE id = :id AND driver_id = :owner AND state = 'failed'
         """), {"id": job["id"], "owner": owner})
     return {**snapshot, "state": "pending", "jobId": str(job["id"])}

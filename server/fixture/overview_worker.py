@@ -6,16 +6,25 @@ from math import isclose
 from pathlib import Path
 import subprocess
 from time import monotonic
+from typing import NamedTuple
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from sqlalchemy import text
 
 from fixture.analytics_jobs import FORMAT_VERSION, canonical
-from fixture.analytics_worker import EPSILON, R_TIMEOUT_SECONDS, bounded_int, prepare, require, run_r
+from fixture.analytics_worker import EPSILON, bounded_int, prepare, require, run_r
 from fixture.personal_overview import METHOD
 
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "personal_overview.R"
+OVERVIEW_TIMEOUT_SECONDS = 22
+
+
+class OverviewSource(NamedTuple):
+    session: dict
+    monitored_ms: int
+    usable_ms: int
+    class_exposure: dict[str, int]
 
 
 def same_number(value, expected):
@@ -27,9 +36,9 @@ def same_number(value, expected):
 
 
 def validate_kpis(metrics, records, behaviors):
-    exposure = sum(record[1] for record in records)
-    usable = sum(record[2] for record in records)
-    observed = sum(any(record[3][code] for code in behaviors) for record in records)
+    exposure = sum(record.monitored_ms for record in records)
+    usable = sum(record.usable_ms for record in records)
+    observed = sum(any(record.class_exposure[code] for code in behaviors) for record in records)
     incidents = warnings = 0
     for session, _, _, classes in records:
         matches = {detection["detectionId"] for detection in session["detections"]
@@ -55,13 +64,13 @@ def validate_kpis(metrics, records, behaviors):
 
 def validate_breakdown(rows, records, behaviors):
     require([row["behavior"] for row in rows] == behaviors)
-    exposure = sum(record[1] for record in records)
+    exposure = sum(record.monitored_ms for record in records)
     for row in rows:
         code = row["behavior"]
-        eligible = [record for record in records if record[3][code]]
-        durations = [[event["endMs"] - event["startMs"] for event in record[0]["detections"]
+        eligible = [record for record in records if record.class_exposure[code]]
+        durations = [[event["endMs"] - event["startMs"] for event in record.session["detections"]
                       if event["behavior"] == code] for record in eligible]
-        usable = sum(record[3][code] for record in eligible)
+        usable = sum(record.class_exposure[code] for record in eligible)
         detected = sum(bool(values) for values in durations)
         duration = row["durationMs"]
         require(bounded_int(duration, min(usable, sum(map(sum, durations)))) if eligible else duration is None)
@@ -85,7 +94,7 @@ def validate_overview(response, revision, scope, records):
     validate_breakdown(result["behaviors"], records, behaviors)
     by_day = defaultdict(list)
     for record in records:
-        by_day[record[0]["localDate"]].append(record)
+        by_day[record.session["localDate"]].append(record)
     trend = result["trend"]
     require([[point["from"], point["through"]] for point in trend] == scope["buckets"])
     for point in trend:
@@ -93,7 +102,7 @@ def validate_overview(response, revision, scope, records):
         validate_kpis({key: value for key, value in point.items() if key not in ("from", "through")}, days, behaviors)
 
     compared = records if scope["compare"] else []
-    require([row["sessionId"] for row in result["comparison"]] == [entry[0]["sessionId"] for entry in compared])
+    require([row["sessionId"] for row in result["comparison"]] == [entry.session["sessionId"] for entry in compared])
     for row, record in zip(result["comparison"], compared, strict=True):
         require(set(row) == {"sessionId", "kpis", "behaviors"})
         validate_kpis(row["kpis"], [record], behaviors)
@@ -102,23 +111,31 @@ def validate_overview(response, revision, scope, records):
 
 
 def calculate_overview(rows, runner=run_r):
+    deadline = monotonic() + OVERVIEW_TIMEOUT_SECONDS
     revision, scope = rows[0].overview_revision, rows[0].overview_scope
     records = []
     for row in rows:
-        source = prepare(row.snapshot, row.input_revision, row.scope)
-        source[0]["localDate"] = row.local_day.isoformat()
+        source = OverviewSource(*prepare(row.snapshot, row.input_revision, row.scope))
+        source.session["localDate"] = row.local_day.isoformat()
         records.append(source)
     request = {
         "schemaVersion": FORMAT_VERSION, "kind": "personalOverview", "methodVersion": METHOD,
-        "inputRevision": revision, "inputs": {"scope": scope, "sessions": [entry[0] for entry in records]},
+        "inputRevision": revision, "inputs": {"scope": scope},
     }
-    payload = canonical(request).encode()
-    deadline = monotonic() + R_TIMEOUT_SECONDS
-    first = validate_overview(runner(payload, R_TIMEOUT_SECONDS, script=R_SCRIPT), revision, scope, records)
-    remaining = deadline - monotonic()
-    if remaining <= 0:
-        raise subprocess.TimeoutExpired("Rscript", R_TIMEOUT_SECONDS)
-    second = validate_overview(runner(payload, remaining, script=R_SCRIPT), revision, scope, records)
+
+    def run():
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired("Rscript", OVERVIEW_TIMEOUT_SECONDS)
+
+        def frames():
+            yield canonical(request).encode() + b"\n"
+            for session, *_ in records:
+                yield canonical(session).encode() + b"\n"
+
+        return validate_overview(runner(frames(), remaining, script=R_SCRIPT), revision, scope, records)
+
+    first, second = run(), run()
     # R is deterministic for this scope. Require matching output at full serialized precision.
     require(canonical(first) == canonical(second))
     return canonical({**first, "provenance": {"inputRevision": revision, "methodVersion": METHOD,

@@ -3,10 +3,10 @@ from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 import shutil
-import subprocess
 
 import pytest
 
+from fixture.analytics_worker import run_r
 from fixture.personal_overview import OverviewRequest, resolve_period
 
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "personal_overview.R"
@@ -70,14 +70,12 @@ def test_r_pools_exposure_and_matches_any_behavior_without_double_counting():
     }
     sources = [session("a", 15, "2026-10-03", 2), session("b", 30, "2026-10-05", 1)]
     request = {"schemaVersion": 1, "kind": "personalOverview", "methodVersion": "personal-overview-v1",
-               "inputRevision": "fixture", "inputs": {"scope": scope, "sessions": sources}}
+               "inputRevision": "fixture", "inputs": {"scope": scope}}
 
     def run(behaviors):
         scope["behaviors"] = behaviors
-        process = subprocess.run(["Rscript", "--vanilla", str(R_SCRIPT)], input=json.dumps(request),
-                                 text=True, capture_output=True, timeout=20)
-        assert process.returncode == 0, process.stderr
-        return json.loads(process.stdout)["result"]
+        frames = [(json.dumps(item) + "\n").encode() for item in [request, *sources]]
+        return run_r(iter(frames), 20, script=R_SCRIPT)["result"]
 
     result = run(["drowsiness", "phoneUse", "eating"])
     expected = {"sessions": 2, "monitoredMs": 2700000, "usableMs": 2700000, "coverage": 1,
@@ -102,3 +100,8 @@ def test_r_pools_exposure_and_matches_any_behavior_without_double_counting():
     assert ineligible["kpis"]["incidentRate"] is None
     assert ineligible["kpis"]["behaviorShare"] is None
     assert ineligible["behaviors"][0]["sessionShare"] is None
+
+    # Individually bounded sessions may jointly exceed the Session Detail wire limit.
+    for source in sources:
+        source["detections"][0]["measurements"] = ["a" * 560_000]
+    assert run(["drowsiness", "phoneUse", "eating"]) == result

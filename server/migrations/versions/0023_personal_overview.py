@@ -15,7 +15,8 @@ def upgrade():
             input_revision text NOT NULL,
             scope jsonb NOT NULL,
             state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','processing','ready','failed')),
-            generation integer NOT NULL DEFAULT 0 CHECK (generation BETWEEN 0 AND 3),
+            generation bigint NOT NULL DEFAULT 0 CHECK (generation >= 0),
+            attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 3),
             lease_until timestamptz,
             result jsonb,
             updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -51,13 +52,13 @@ def upgrade():
             WITH CHECK (driver_id IN (SELECT id FROM rafiq_fixture.driver_accounts
                 WHERE clerk_subject = current_setting('rafiq.driver_subject', true)));
         GRANT SELECT (id, driver_id, input_revision, state, result),
-              INSERT (id, driver_id, input_revision, scope), UPDATE (state, generation, updated_at)
+              INSERT (id, driver_id, input_revision, scope), UPDATE (state, attempts, updated_at)
             ON rafiq_fixture.overview_jobs TO rafiq_api;
         GRANT INSERT ON rafiq_fixture.overview_sources TO rafiq_api;
     """)
     op.execute("""
         CREATE FUNCTION rafiq_fixture.claim_overview()
-        RETURNS TABLE (job_id uuid, holder integer)
+        RETURNS TABLE (job_id uuid, holder bigint)
         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
         BEGIN
             IF NOT rafiq_fixture.session_analysis_recovery_open() THEN
@@ -65,7 +66,7 @@ def upgrade():
             END IF;
             WITH expired AS (
                 SELECT id FROM rafiq_fixture.overview_jobs
-                WHERE state = 'processing' AND generation = 3 AND lease_until <= clock_timestamp()
+                WHERE state = 'processing' AND attempts = 3 AND lease_until <= clock_timestamp()
                 ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
             )
             UPDATE rafiq_fixture.overview_jobs j SET state = 'failed', lease_until = NULL
@@ -74,12 +75,12 @@ def upgrade():
             RETURN QUERY
             WITH candidate AS (
                 SELECT id FROM rafiq_fixture.overview_jobs
-                WHERE generation < 3 AND (state = 'queued' OR
+                WHERE attempts < 3 AND (state = 'queued' OR
                     (state = 'processing' AND lease_until <= clock_timestamp()))
                 ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
             )
             UPDATE rafiq_fixture.overview_jobs j
-            SET state = 'processing', generation = j.generation + 1,
+            SET state = 'processing', generation = j.generation + 1, attempts = j.attempts + 1,
                 lease_until = clock_timestamp() + interval '30 seconds', updated_at = clock_timestamp()
             FROM candidate WHERE j.id = candidate.id
             RETURNING j.id, j.generation;
@@ -105,7 +106,7 @@ def upgrade():
         END
         $$;
 
-        CREATE FUNCTION rafiq_fixture.read_overview(job_ref uuid, holder integer)
+        CREATE FUNCTION rafiq_fixture.read_overview(job_ref uuid, holder bigint)
         RETURNS TABLE (overview_revision text, overview_scope jsonb, local_day date,
                        snapshot jsonb, input_revision text, scope jsonb)
         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
@@ -125,7 +126,7 @@ def upgrade():
         END
         $$;
 
-        CREATE FUNCTION rafiq_fixture.finish_overview(job_ref uuid, holder integer, payload jsonb, retryable boolean)
+        CREATE FUNCTION rafiq_fixture.finish_overview(job_ref uuid, holder bigint, payload jsonb, retryable boolean)
         RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
         DECLARE outcome text;
         BEGIN
@@ -138,7 +139,7 @@ def upgrade():
             END IF;
             UPDATE rafiq_fixture.overview_jobs j
             SET state = CASE WHEN payload IS NOT NULL THEN 'ready'
-                             WHEN retryable AND j.generation < 3 THEN 'queued'
+                             WHEN retryable AND j.attempts < 3 THEN 'queued'
                              ELSE 'failed' END,
                 result = payload, lease_until = NULL, updated_at = clock_timestamp()
             WHERE j.id = job_ref AND j.generation = holder AND j.state = 'processing'
@@ -166,10 +167,10 @@ def upgrade():
             EXECUTE FUNCTION rafiq_fixture.withdraw_session_overviews();
 
         REVOKE ALL ON FUNCTION rafiq_fixture.claim_overview(), rafiq_fixture.overview_eligible(uuid),
-            rafiq_fixture.read_overview(uuid, integer), rafiq_fixture.finish_overview(uuid, integer, jsonb, boolean),
+            rafiq_fixture.read_overview(uuid, bigint), rafiq_fixture.finish_overview(uuid, bigint, jsonb, boolean),
             rafiq_fixture.withdraw_session_overviews() FROM PUBLIC;
-        GRANT EXECUTE ON FUNCTION rafiq_fixture.claim_overview(), rafiq_fixture.read_overview(uuid, integer),
-            rafiq_fixture.finish_overview(uuid, integer, jsonb, boolean) TO rafiq_worker;
+        GRANT EXECUTE ON FUNCTION rafiq_fixture.claim_overview(), rafiq_fixture.read_overview(uuid, bigint),
+            rafiq_fixture.finish_overview(uuid, bigint, jsonb, boolean) TO rafiq_worker;
     """)
 
 
@@ -178,8 +179,8 @@ def downgrade():
         DROP TRIGGER withdraw_tombstoned_session_overviews ON rafiq_fixture.sessions;
         DROP TRIGGER withdraw_deleted_session_overviews ON rafiq_fixture.sessions;
         DROP FUNCTION rafiq_fixture.withdraw_session_overviews();
-        DROP FUNCTION rafiq_fixture.finish_overview(uuid, integer, jsonb, boolean);
-        DROP FUNCTION rafiq_fixture.read_overview(uuid, integer);
+        DROP FUNCTION rafiq_fixture.finish_overview(uuid, bigint, jsonb, boolean);
+        DROP FUNCTION rafiq_fixture.read_overview(uuid, bigint);
         DROP FUNCTION rafiq_fixture.overview_eligible(uuid);
         DROP FUNCTION rafiq_fixture.claim_overview();
         DROP TABLE rafiq_fixture.overview_sources;

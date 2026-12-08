@@ -1,7 +1,7 @@
 """Prepare encrypted fixture records, verify R output, and commit one fenced result."""
 
 from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -127,12 +127,16 @@ def prepare(snapshot, input_revision, scope):
     return session, monitored, usable, exposed
 
 
-def run_r(payload: bytes, timeout: float, *, script: Path | None = None) -> object:
-    require(len(payload) <= MAX_R_BYTES)
+def run_r(payload: bytes | Iterable[bytes], timeout: float, *, script: Path | None = None) -> object:
+    # The overview sends a header followed by bounded session records. Session
+    # Detail continues to send one JSON request within the per-record limit.
+    frames = (payload,) if isinstance(payload, bytes) else payload
     command = ["Rscript", "--vanilla", str(script if script is not None else R_SCRIPT)]
     deadline = monotonic() + timeout
     with TemporaryFile() as input_file:
-        input_file.write(payload)
+        for frame in frames:
+            require(len(frame) <= MAX_R_BYTES)
+            input_file.write(frame)
         input_file.seek(0)
         with subprocess.Popen(command, stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
             assert child.stdout is not None

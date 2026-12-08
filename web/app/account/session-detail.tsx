@@ -900,6 +900,6 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
 
     <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
     <div className="session-actions"><Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
-      <Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link>{deleteAction}</div>
+      {fixtureAnalytics && <Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link>}{deleteAction}</div>
   </div>;
 }

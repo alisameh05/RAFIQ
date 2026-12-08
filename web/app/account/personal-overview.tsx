@@ -1,9 +1,11 @@
 
 import Link from 'next/link';
-import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { privatePath } from '../account-entry/return';
 import { listenForPrivateAccess } from './private-access';
 import { behaviorCodes, behaviorNames, dateError, defaultFilters, overviewDates, overviewPath, parseSnapshot,
-  rangeKinds, rangeNames, requestScope, sessionDate, type Filters, type ReadySnapshot, type Snapshot } from './overview-contract';
+  forgetOverviewReturn, pendingOverviewReturn, rangeKinds, rangeNames, rememberOverview, requestScope,
+  sessionDate, sessionScopeLabel, type Filters, type ReadySnapshot, type Snapshot } from './overview-contract';
 import { AppliedScope, OverviewResults } from './overview-results';
 import { GateProblem, canRetryRead, retryAfterTime, sessionHref, type GateRequest } from './session-contract';
 import './personal-overview.css';
@@ -16,13 +18,15 @@ function eligiblePrevious(previous: ReadySnapshot | null, current: Snapshot) {
     && revisions.get(id) === priorRevisions.get(id)) ? previous : null;
 }
 
-export function PersonalOverview({ accountId, active, generation, request }: {
-  accountId: string; active: boolean; generation: number; request: GateRequest;
+export function PersonalOverview({ accountId, authorityId, active, generation, request }: {
+  accountId: string; authorityId: string; active: boolean; generation: number; request: GateRequest;
 }) {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const load = useEffectEvent(request);
-  const [draft, setDraft] = useState(defaultFilters);
-  const [submission, setSubmission] = useState({ filters: defaultFilters, retryFailed: false });
+  const [returnContext] = useState(() => pendingOverviewReturn(accountId, authorityId));
+  const restored = useRef(false);
+  const [draft, setDraft] = useState(returnContext?.filters ?? defaultFilters);
+  const [submission, setSubmission] = useState({ filters: returnContext?.filters ?? defaultFilters, retryFailed: false });
   const [view, setView] = useState<{
     submission: typeof submission; generation: number; snapshot: Snapshot; shown: ReadySnapshot | null;
   }>();
@@ -39,12 +43,37 @@ export function PersonalOverview({ accountId, active, generation, request }: {
   const applied = shown ?? snapshot;
   const options = snapshot?.options ?? [];
   const dateProblem = dateError(draft);
-  const bounds = overviewDates(draft, snapshot?.today ?? new Date().toISOString().slice(0, 10));
+  const today = snapshot?.today ?? new Intl.DateTimeFormat('sv-SE', { timeZone }).format(new Date());
+  const bounds = overviewDates(draft, today);
+  const requested = overviewDates(submission.filters, today);
+  const requestedFrom = requested.from || options.at(-1)?.localDate;
   const inRange = options.filter(option => option.localDate >= bounds.from && option.localDate <= bounds.through);
   const ready = inRange.filter(option => option.status === 'ready');
   const readyIds = new Set(ready.map(option => option.sessionId));
   const invalid = active ? draft.sessionIds.filter(id => !readyIds.has(id)) : [];
   const singlePick = draft.sessionIds.length === 1 ? ready.find(option => option.sessionId === draft.sessionIds[0]) : undefined;
+
+  useLayoutEffect(() => {
+    if (!returnContext || restored.current || !snapshot || snapshot.state === 'pending') return;
+    restored.current = true;
+    forgetOverviewReturn();
+    const link = document.getElementById('compare-link-' + returnContext.sessionId);
+    const table = link?.closest('.overview-table-scroll');
+    if (table) table.scrollLeft = returnContext.tableScroll;
+    (link ?? document.getElementById('driver-content'))?.focus({ preventScroll: true });
+    if (link) window.scrollTo({ top: returnContext.scrollTop });
+  }, [returnContext, snapshot]);
+
+  function rememberComparison(sessionId: string) {
+    if (!shown) return;
+    const { range, behaviors, sessionIds } = shown.scope;
+    const table = document.getElementById('compare-link-' + sessionId)?.closest('.overview-table-scroll');
+    rememberOverview({ accountId, authorityId, sessionId,
+      scrollTop: window.scrollY, tableScroll: table?.scrollLeft ?? 0,
+      filters: { kind: range.kind, from: range.from ?? '', through: range.through ?? '',
+        behaviors: behaviors.length === behaviorCodes.length ? [] : behaviors, sessionIds },
+    });
+  }
 
   function submit(filters: Filters, retryFailed = false) {
     controller.current?.abort();
@@ -193,8 +222,8 @@ export function PersonalOverview({ accountId, active, generation, request }: {
     </form>
     {active && refreshing && !failed && <p role="status">
       {shown ? 'Updating' : 'Loading'} {rangeNames[submission.filters.kind]} · {timeZone}
-      {submission.filters.kind === 'custom' && ' · ' + submission.filters.from + ' through ' + submission.filters.through}
-      {' · ' + (submission.filters.sessionIds.length ? submission.filters.sessionIds.length + ' selected sessions' : 'All eligible sessions')}
+      {requestedFrom && ' · ' + requestedFrom + ' through ' + requested.through + ' (inclusive)'}
+      {' · ' + sessionScopeLabel(submission.filters.sessionIds, options, timeZone)}
       {' · ' + (submission.filters.behaviors.length ? submission.filters.behaviors.map(code => behaviorNames[code]).join(', ') : 'All behaviors')}
     </p>}
     {active && (failed || snapshot?.state === 'failed') && <p role="status">
@@ -202,9 +231,12 @@ export function PersonalOverview({ accountId, active, generation, request }: {
       <button type="button" className="entry-action entry-secondary" onClick={() => submit(submission.filters, snapshot?.state === 'failed')}>Retry overview</button>
     </p>}
     {applied && <AppliedScope snapshot={applied} previous={Boolean(prior)} />}
-    {snapshot?.state === 'empty' && <p role="status">
-      {snapshot.counts.syncing ? 'Session records are syncing or analytics are processing.' : 'No ready analytics in this date range.'}
-    </p>}
-    {shown && <OverviewResults snapshot={shown} />}
+    {snapshot?.state === 'empty' && <div>
+      <p role="status">{snapshot.counts.syncing ? 'Session records are syncing or analytics are processing.'
+        : 'No ready analytics in this date range.'}</p>
+      {snapshot.options.length ? <Link href={privatePath('sessions')} prefetch={false}>View Sessions</Link>
+        : <Link href={privatePath('readiness')} prefetch={false}>Start session</Link>}
+    </div>}
+    {shown && <OverviewResults snapshot={shown} onOpenSession={rememberComparison} />}
   </div>;
 }

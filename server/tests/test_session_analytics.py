@@ -530,7 +530,7 @@ def test_dashboard_uses_latest_validated_result_while_newer_work_is_pending(acco
 
 
 
-def test_overview_reuses_a_validated_scope_and_withdraws_deleted_comparisons(accounts, published_conditions, worker):
+def test_overview_reuses_a_validated_scope_and_withdraws_deleted_comparisons(accounts, published_conditions, worker, admin):
     client, session, _ = accounts
     driver, owner = admitted_driver(client, session)
     other, _ = admitted_driver(client, session)
@@ -577,8 +577,19 @@ def test_overview_reuses_a_validated_scope_and_withdraws_deleted_comparisons(acc
     with worker.begin() as connection:
         claim = claim_overview(connection)
         assert str(claim.job_id) == pending.json()["jobId"]
-    assert client.delete(paths[0], headers=driver).status_code == 204
+    with admin.begin() as connection:
+        connection.execute(text("""
+            UPDATE rafiq_fixture.overview_jobs SET state = 'failed', lease_until = NULL
+            WHERE id = :id
+        """), {"id": claim.job_id})
+    retry = client.post(OVERVIEW, headers=driver, json={**changed, "retryFailed": True})
+    assert retry.status_code == 202 and retry.json()["jobId"] == str(claim.job_id)
+    with worker.begin() as connection:
+        reclaimed = claim_overview(connection)
+    assert reclaimed.job_id == claim.job_id and reclaimed.holder > claim.holder
     assert process_overview_claim(worker, claim) is None
+    assert client.delete(paths[0], headers=driver).status_code == 204
+    assert process_overview_claim(worker, reclaimed) is None
     withdrawn = client.post(OVERVIEW, headers=driver, json=body).json()
     assert withdrawn["state"] == "unavailable" and "result" not in withdrawn
     assert withdrawn["invalidSessionIds"] == [ids[0]]

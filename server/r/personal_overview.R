@@ -6,7 +6,7 @@ source(file.path(dirname(script_path), "session_summary.R"))
 summarize_overview_session <- function(session, behaviors) {
   scoped <- session
   scoped$intervals <- lapply(session$intervals, function(interval) {
-    interval$observableBehaviors <- intersect(unlist(interval$observableBehaviors), behaviors)
+    interval$observableBehaviors <- as.character(intersect(unlist(interval$observableBehaviors), behaviors))
     interval
   })
   scoped$detections <- Filter(function(detection) detection$behavior %in% behaviors, session$detections)
@@ -74,13 +74,20 @@ pool_behaviors <- function(rows, behaviors) {
   })
 }
 
-request <- jsonlite::fromJSON(paste(readLines(file("stdin"), warn = FALSE), collapse = "\n"),
-                              simplifyVector = FALSE)
+input <- file("stdin", open = "r")
+read_frame <- function(line) jsonlite::fromJSON(line, simplifyVector = FALSE)
+request <- read_frame(readLines(input, n = 1L, warn = FALSE))
 stopifnot(identical(request$schemaVersion, 1L), identical(request$kind, "personalOverview"),
           identical(request$methodVersion, "personal-overview-v1"))
 scope <- request$inputs$scope
 behaviors <- unlist(scope$behaviors)
-rows <- lapply(request$inputs$sessions, summarize_overview_session, behaviors = behaviors)
+rows <- list()
+repeat {
+  line <- readLines(input, n = 1L, warn = FALSE)
+  if (!length(line)) break
+  rows[[length(rows) + 1L]] <- summarize_overview_session(read_frame(line), behaviors)
+}
+close(input)
 trend <- lapply(scope$buckets, function(bucket) {
   pooled <- pool_kpis(Filter(function(row) {
     row$localDate >= bucket[[1]] && row$localDate <= bucket[[2]]

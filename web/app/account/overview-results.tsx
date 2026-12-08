@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useRef, useState, type KeyboardEvent } from 'react';
 import { privatePath } from '../account-entry/return';
-import { behaviorNames, rangeNames, sessionDate, trendMetrics, trendNames, type BehaviorRow, type Kpis,
+import { behaviorNames, rangeNames, sessionDate, sessionScopeLabel, trendMetrics, trendNames, type BehaviorRow, type Kpis,
   type ReadySnapshot, type Snapshot, type TrendMetric, type TrendPoint } from './overview-contract';
 import { sessionHref } from './session-contract';
 
@@ -59,14 +59,23 @@ export function AppliedScope({ snapshot, previous = false }: { snapshot: Snapsho
     <p><strong>{rangeNames[scope.range.kind]}</strong>
       {periodFrom && periodThrough ? ' · ' + periodFrom + ' through ' + periodThrough + ' (inclusive)' : ' · No available dates'}
       {' · ' + scope.timeZone}</p>
-    <p>{scope.sessionIds.length ? scope.sessionIds.length + ' selected sessions' : 'All eligible sessions'}
+    <p>{sessionScopeLabel(scope.sessionIds, snapshot.options, scope.timeZone)}
       {' · ' + scope.behaviors.map(code => behaviorNames[code]).join(', ')}</p>
     <p>{counts.ready} ready · {counts.syncing} syncing · {counts.unavailable} unavailable</p>
   </section>;
 }
 
-function bucketLabel(point: TrendPoint) {
-  return point.from === point.through ? point.from : point.from + ' through ' + point.through;
+function bucketLabel(point: TrendPoint, grouping: Snapshot['grouping']) {
+  const dates = point.from === point.through ? point.from : point.from + ' through ' + point.through;
+  const interval = Date.parse(point.through) - Date.parse(point.from);
+  return grouping === 'week' && interval < 6 * 86_400_000 ? dates + ' (partial week)' : dates;
+}
+
+function sourceVersions(snapshot: ReadySnapshot) {
+  const ids = new Set(snapshot.sourceIds);
+  return snapshot.options.filter(option => ids.has(option.sessionId)).map(({ localDate, versions }) => ({
+    localDate, label: 'Catalog ' + versions.catalog + ' · Model ' + versions.model + ' · Policy ' + versions.policy,
+  }));
 }
 
 function PeriodTrend({ snapshot }: { snapshot: ReadySnapshot }) {
@@ -80,8 +89,18 @@ function PeriodTrend({ snapshot }: { snapshot: ReadySnapshot }) {
   const x = (index: number) => 22 + (width - 44) * (points.length === 1 ? 0.5 : index / (points.length - 1));
   const max = Math.max(0, ...points.map(point => point[metric] ?? 0));
   const y = (value: number | null) => value === null ? 146 : 124 - (max > 0 ? value / max * 101 : 0);
-  const path = points.map((point, index) => point[metric] === null ? ''
-    : (index && points[index - 1][metric] !== null ? 'L' : 'M') + x(index) + ' ' + y(point[metric])).join(' ');
+  const versions = sourceVersions(snapshot);
+  const bucketVersions = points.map(point => new Set(versions
+    .filter(version => point.from <= version.localDate && version.localDate <= point.through)
+    .map(version => version.label)));
+  const path = points.map((point, index) => {
+    if (point[metric] === null) return '';
+    const current = bucketVersions[index];
+    const prior = bucketVersions[index - 1];
+    const comparable = index > 0 && points[index - 1][metric] !== null && current.size === 1
+      && prior.size === 1 && prior.has([...current][0]);
+    return (comparable ? 'L' : 'M') + x(index) + ' ' + y(point[metric]);
+  }).join(' ');
   const onPointKey = (event: KeyboardEvent, index: number) => {
     const target = event.key === 'ArrowLeft' ? index - 1 : event.key === 'ArrowRight' ? index + 1
       : event.key === 'Home' ? 0 : event.key === 'End' ? points.length - 1 : null;
@@ -103,6 +122,8 @@ function PeriodTrend({ snapshot }: { snapshot: ReadySnapshot }) {
     </fieldset>
     <p>{snapshot.grouping === 'day' ? 'Daily buckets' : 'Monday-starting weeks · boundary weeks may be partial'}
       {' · ' + snapshot.scope.timeZone}</p>
+    {new Set(versions.map(version => version.label)).size > 1 &&
+      <p>Versions differ in this scope. Trend lines pause where comparability is unverified.</p>}
     {points.length > 0 && <div className="overview-plot-scroll">
       <div className="overview-plot" style={{ minInlineSize: width, aspectRatio: width + ' / 168' }}>
         <svg viewBox={'0 0 ' + width + ' 168'} preserveAspectRatio="none" aria-hidden="true">
@@ -114,7 +135,7 @@ function PeriodTrend({ snapshot }: { snapshot: ReadySnapshot }) {
           className="overview-plot-point" data-gap={point[metric] === null || undefined}
           style={{ insetInlineStart: (x(index) / width * 100) + '%', insetBlockStart: (y(point[metric]) / 168 * 100) + '%' }}
           tabIndex={index === Math.min(inspected, points.length - 1) ? 0 : -1}
-          aria-pressed={pinned === index} aria-label={bucketLabel(point) + ' · ' + trendValue(metric, point)}
+          aria-pressed={pinned === index} aria-label={bucketLabel(point, snapshot.grouping) + ' · ' + trendValue(metric, point)}
           onKeyDown={event => onPointKey(event, index)}
           onFocus={() => { setInspected(index); setPinned(null); }} onPointerEnter={() => setInspected(index)}
           onClick={() => setPinned(pinned === index ? null : index)}><span /></button>)}
@@ -123,7 +144,7 @@ function PeriodTrend({ snapshot }: { snapshot: ReadySnapshot }) {
       </div>
     </div>}
     {selected && <p className="overview-readout" role="status">
-      <strong>{bucketLabel(selected)} · {trendValue(metric, selected)}</strong>
+      <strong>{bucketLabel(selected, snapshot.grouping)} · {trendValue(metric, selected)}</strong>
       {' · ' + exposure(selected) + ' · Coverage ' + coverage(selected)}
       {' · ' + selected.observableSessions + ' observable of ' + selected.sessions + ' ready sessions'}
       {pinned !== null && ' · Pinned'}
@@ -135,7 +156,7 @@ function PeriodTrend({ snapshot }: { snapshot: ReadySnapshot }) {
           <thead><tr><th scope="col">Period</th><th scope="col">{trendNames[metric]}</th>
             <th scope="col">Exposure</th><th scope="col">Coverage</th><th scope="col">Observable / ready sessions</th></tr></thead>
           <tbody>{points.map(point => <tr key={point.from}>
-            <th scope="row">{bucketLabel(point)}</th><td>{trendValue(metric, point)}</td>
+            <th scope="row">{bucketLabel(point, snapshot.grouping)}</th><td>{trendValue(metric, point)}</td>
             <td>{exposure(point)}</td><td>{coverage(point)}</td>
             <td>{point.observableSessions} / {point.sessions}</td>
           </tr>)}</tbody>
@@ -151,7 +172,9 @@ function behaviorCell(row: BehaviorRow | undefined) {
     + row.detectedSessions + ' of ' + row.eligibleSessions + ' observable sessions (' + ratio(row.sessionShare) + ')';
 }
 
-function SessionComparison({ snapshot }: { snapshot: ReadySnapshot }) {
+function SessionComparison({ snapshot, onOpenSession }: {
+  snapshot: ReadySnapshot; onOpenSession: (sessionId: string) => void;
+}) {
   const { result, scope } = snapshot;
   const columns = result.comparison.flatMap(result => {
     const option = snapshot.options.find(option => option.sessionId === result.sessionId);
@@ -169,7 +192,8 @@ function SessionComparison({ snapshot }: { snapshot: ReadySnapshot }) {
             <time dateTime={option.startedAt}>{sessionDate(option, scope.timeZone)}</time>
             <small>{exposure(kpis)} · Coverage {coverage(kpis)}</small>
             <small>Catalog {option.versions.catalog} · Model {option.versions.model} · Policy {option.versions.policy}</small>
-            <Link id={'compare-link-' + sessionId} href={sessionHref('detail', sessionId)} prefetch={false}>Open session detail</Link>
+            <Link id={'compare-link-' + sessionId} href={sessionHref('detail', sessionId)} prefetch={false}
+              onNavigate={() => onOpenSession(sessionId)}>Open session detail</Link>
           </th>)}</tr></thead>
           <tbody>
             {columns[0].rows.map(({ name }, index) => <tr key={name}><th scope="row">{name}</th>
@@ -188,7 +212,9 @@ function SessionComparison({ snapshot }: { snapshot: ReadySnapshot }) {
   </section>;
 }
 
-export function OverviewResults({ snapshot }: { snapshot: ReadySnapshot }) {
+export function OverviewResults({ snapshot, onOpenSession }: {
+  snapshot: ReadySnapshot; onOpenSession: (sessionId: string) => void;
+}) {
   const { kpis, behaviors, provenance } = snapshot.result;
   return <>
     <section aria-label="Overview metrics" className="session-kpis">
@@ -197,7 +223,7 @@ export function OverviewResults({ snapshot }: { snapshot: ReadySnapshot }) {
       </article>)}
     </section>
     <PeriodTrend snapshot={snapshot} />
-    <SessionComparison snapshot={snapshot} />
+    <SessionComparison snapshot={snapshot} onOpenSession={onOpenSession} />
     <section aria-labelledby="overview-behavior">
       <h2 id="overview-behavior">Behavior eligibility</h2>
       <div className="overview-table-scroll" tabIndex={0} role="region" aria-label="Behavior eligibility table">
@@ -214,6 +240,8 @@ export function OverviewResults({ snapshot }: { snapshot: ReadySnapshot }) {
       <details><summary>Analysis method</summary>
         <p>Validated R method {provenance.methodVersion} · Observation unit per session</p>
         <p>Input revision {provenance.inputRevision}</p>
+        <ul>{[...new Set(sourceVersions(snapshot).map(version => version.label))]
+          .map(label => <li key={label}>{label}</li>)}</ul>
       </details>
     </section>
   </>;

@@ -102,12 +102,20 @@ test('D09 applies keyboard filters, keeps exact trend values, and recovers compa
   await expect(page.getByRole('table', { name: 'Selected session metrics' }).getByRole('link',
     { name: /Open session detail/ })).toHaveCount(3);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  const detailLink = page.getByRole('table', { name: 'Selected session metrics' }).getByRole('link',
+    { name: /Open session detail/ }).first();
+  await detailLink.press('Enter');
+  await expect(page).toHaveURL(/\/account\/detail\?session=/);
+  await page.goBack();
+  await expect(detailLink).toBeFocused();
+  await expect(snapshot).toContainText('3 selected sessions');
 
   await page.getByRole('radio', { name: 'Custom range' }).press('Space');
   await page.getByLabel('From', { exact: true }).fill('2026-12-03');
   await page.getByLabel('Through', { exact: true }).fill('2026-12-03');
   await expect(page.getByText(/outside date range/i)).toHaveCount(2);
   await page.getByRole('button', { name: 'Remove unavailable selections' }).press('Enter');
+  if (!await sessions.locator('details').evaluate(node => node instanceof HTMLDetailsElement && node.open)) await sessions.locator('summary').press('Enter');
   await expect(sessions.getByRole('checkbox')).toHaveCount(1);
   await page.getByRole('button', { name: 'Apply' }).press('Enter');
   await expect(page.getByText('Choose at least 2 sessions to compare.')).toBeVisible();

@@ -17,6 +17,24 @@ export const rangeKinds = Object.keys(rangeNames) as RangeKind[];
 export type Filters = { kind: RangeKind; from: string; through: string; behaviors: Behavior[]; sessionIds: string[] };
 export const defaultFilters: Filters = { kind: 'last30Days', from: '', through: '', behaviors: [], sessionIds: [] };
 
+type OverviewReturn = {
+  accountId: string; authorityId: string; filters: Filters;
+  sessionId: string; scrollTop: number; tableScroll: number;
+};
+let overviewReturn: OverviewReturn | undefined;
+
+export function rememberOverview(value: OverviewReturn) {
+  overviewReturn = value;
+}
+
+export function pendingOverviewReturn(accountId: string, authorityId: string) {
+  return overviewReturn?.accountId === accountId && overviewReturn.authorityId === authorityId ? overviewReturn : undefined;
+}
+
+export function forgetOverviewReturn() {
+  overviewReturn = undefined;
+}
+
 export type Scope = {
   range: { kind: RangeKind; from?: string; through?: string };
   timeZone: string;
@@ -190,4 +208,11 @@ export function dateError(filters: Filters) {
 
 export function sessionDate(option: SessionOption, timeZone: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(option.startedAt));
+}
+
+export function sessionScopeLabel(ids: string[], options: SessionOption[], timeZone: string) {
+  if (!ids.length) return 'All eligible sessions';
+  const labels = options.filter(option => ids.includes(option.sessionId)).map(option => sessionDate(option, timeZone));
+  if (labels.length < ids.length) labels.push(ids.length - labels.length + ' unavailable');
+  return ids.length + ' selected sessions (' + labels.join(' · ') + ')';
 }
