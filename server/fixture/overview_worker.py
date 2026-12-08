@@ -13,9 +13,9 @@ from sqlalchemy import text
 
 from fixture.analytics_jobs import FORMAT_VERSION, canonical
 from fixture.analytics_worker import bounded_int, prepare, require, run_r
+from fixture.overview_validation import (matching_detection_ids, matching_incidents, same_number, split_windows,
+                                         validate_bands, validate_overlaps, validate_period_comparison)
 from fixture.personal_overview import METHOD
-from fixture.overview_validation import (same_number, split_windows, validate_bands, validate_overlaps,
-                                         validate_period_comparison)
 
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "personal_overview.R"
 OVERVIEW_TIMEOUT_SECONDS = 22
@@ -34,11 +34,9 @@ def validate_kpis(metrics, records, behaviors):
     observed = sum(any(record.class_exposure[code] for code in behaviors) for record in records)
     incidents = warnings = 0
     for session, _, _, classes in records:
-        matches = {detection["detectionId"] for detection in session["detections"]
-                   if detection["behavior"] in behaviors}
+        matches = matching_detection_ids(session, behaviors)
         if any(classes[code] for code in behaviors):
-            incidents += len({row["incidentId"] for row in session["incidents"]
-                              if matches.intersection(row["detectionIds"])})
+            incidents += len({row["incidentId"] for row in matching_incidents(session, matches)})
         warnings += len({row["warningId"] for row in session["warnings"]
                          if matches.intersection(row["detectionIds"])})
     duration = metrics["behaviorMs"]

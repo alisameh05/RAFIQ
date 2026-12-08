@@ -163,7 +163,7 @@ export function PersonalOverview({ accountId, authorityId, active, generation, r
           onChange={event => changeDraft({ ...draft, through: event.target.value })} /></label>
         <small id="overview-date-help">{error && dateProblem ? dateProblem : 'Both dates are inclusive.'}</small>
       </div>}
-      <fieldset className="overview-controls">
+      <fieldset id="overview-behavior-filter" tabIndex={-1} className="overview-controls">
         <legend>Behaviors</legend>
         {behaviorCodes.map(code => <label key={code}>
           <input type="checkbox" checked={draft.behaviors.includes(code)} onChange={event =>

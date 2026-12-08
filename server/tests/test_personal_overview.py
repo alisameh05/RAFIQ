@@ -194,6 +194,13 @@ def test_elapsed_bands_pool_exposure_and_use_the_monitored_clock_at_each_edge():
     assert no_exposure[0]["incidentRate"] == 0
     assert no_exposure[1]["incidentRate"] is None
 
+    gap = session("gap", 15, "2026-10-03", 0)
+    gap["intervals"] = [interval(0, 300000, behaviors=()),
+                        interval(300000, 900000, "observationLoss", ())]
+    missing = analyze([gap])["bands"]
+    assert [(band["coverage"], band["sessions"], band["observableSessions"], band["incidentRate"])
+            for band in missing[:2]] == [(1, 1, 0, None), (0, 1, 0, None)]
+
 
 @pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript is required")
 @pytest.mark.parametrize(("monitored", "usable", "prior_model", "reason"), [

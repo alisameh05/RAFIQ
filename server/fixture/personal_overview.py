@@ -191,7 +191,7 @@ def overview(connection, owner, scope: OverviewScope, *, retry_failed=False):
     counts = {status: sum(row["status"] == status for row in scoped)
               for status in ("ready", "syncing", "unavailable")}
     invalid = sorted(set(result_scope["sessionIds"]) - {source["sessionId"] for source in sources})
-    contributors = sources + prior_sources if sources and not invalid else sources
+    contributors = sources + prior_sources if not invalid else sources
     snapshot = {"scope": result_scope, "periodFrom": period.from_day.isoformat() if period.from_day else None,
                 "periodThrough": period.through.isoformat() if period.through else None,
                 "grouping": period.grouping, "options": options, "counts": counts,
@@ -199,7 +199,7 @@ def overview(connection, owner, scope: OverviewScope, *, retry_failed=False):
                 "invalidSessionIds": invalid,
                 "sourceIds": [source["sessionId"] for source in contributors],
                 "sourceRevision": revision_for(canonical(contributors))}
-    if invalid or not sources:
+    if invalid or not contributors:
         return {**snapshot, "state": "unavailable" if invalid else "empty"}
 
     prior = ({"from": prior_period.from_day.isoformat(), "through": prior_period.through.isoformat()}

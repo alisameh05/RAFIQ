@@ -78,7 +78,7 @@ export type Overlap = { left: Behavior; right: Behavior; jointSessions: number; 
 export const bandStarts = [0, 300_000, 900_000, 1_800_000, 3_600_000];
 export type Band = {
   fromMs: number; throughMs: number | null; monitoredMs: number; usableMs: number;
-  sessions: number; incidents: number; coverage: number | null; incidentRate: number | null;
+  sessions: number; observableSessions: number; incidents: number; coverage: number | null; incidentRate: number | null;
 };
 export const findingReasons = {
   noPriorWindow: 'There is no bounded prior window for this range.',
@@ -190,7 +190,8 @@ function isOverlap(value: unknown): value is Overlap {
 function isBand(value: unknown): value is Band {
   return record(value) && whole(value.fromMs) && (value.throughMs === null || whole(value.throughMs))
     && whole(value.monitoredMs) && whole(value.usableMs) && whole(value.sessions) && whole(value.incidents)
-    && nullableAmount(value.coverage) && nullableAmount(value.incidentRate);
+    && whole(value.observableSessions) && value.observableSessions <= value.sessions
+    && nullableAmount(value.coverage) && (value.observableSessions ? amount(value.incidentRate) : value.incidentRate === null);
 }
 
 function isSignedValue(value: unknown): value is number | null {

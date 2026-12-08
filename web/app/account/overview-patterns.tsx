@@ -70,12 +70,23 @@ function overlapValue(pair: Overlap) {
     + (pair.jointSessions === 1 ? ' jointly observable session' : ' jointly observable sessions');
 }
 
+export function OverviewJump({ target, label }: { target: string; label: string }) {
+  return <a href={'#' + target} onClick={event => {
+    const destination = document.getElementById(target);
+    if (!destination) return;
+    event.preventDefault();
+    destination.focus({ preventScroll: true });
+    destination.scrollIntoView({ block: 'start' });
+  }}>{label}</a>;
+}
+
 function BehaviorOverlap({ snapshot }: { snapshot: ReadySnapshot }) {
   const behaviors = snapshot.scope.behaviors;
   const pairs = snapshot.result.overlaps;
   return <section aria-labelledby="overview-overlap">
     <h2 id="overview-overlap">Behavior overlap</h2>
-    {behaviors.length < 2 ? <p>Apply at least two behaviors in the filters to inspect overlaps.</p> : <>
+    {behaviors.length < 2 ? <p>Apply at least two behaviors to inspect overlaps.{' '}
+      <OverviewJump target="overview-behavior-filter" label="Adjust behavior filters" /></p> : <>
       <p>Each count shows incidents with simultaneous detections while both behaviors were observable.</p>
       <div className="overview-overlap-matrix overview-table-scroll" tabIndex={0} role="region" aria-label="Overlap matrix">
         <table aria-label="Behavior overlap matrix">
@@ -109,13 +120,15 @@ function bandLabel(band: Band) {
 }
 
 function bandValue(band: Band) {
-  return band.incidentRate === null ? 'Unavailable · No monitored exposure'
-    : quantity(band.incidentRate, 'incidents per monitored hour');
+  if (band.incidentRate !== null) return quantity(band.incidentRate, 'incidents per monitored hour');
+  return band.monitoredMs ? 'Unavailable · No usable observations for the selected behaviors'
+    : 'Unavailable · No monitored exposure';
 }
 
 function bandEvidence(band: Band) {
   return quantity(band.monitoredMs / 60_000, 'monitored minutes') + ' · ' + quantity(band.monitoredMs, 'ms')
-    + ' · Coverage ' + coverage(band) + ' · ' + band.sessions + ' contributing sessions · ' + band.incidents + ' incidents';
+    + ' · Coverage ' + coverage(band) + ' · ' + band.sessions + ' contributing sessions'
+    + ' · ' + band.observableSessions + ' with usable observations · ' + band.incidents + ' recorded incidents';
 }
 
 function ElapsedRates({ bands }: { bands: Band[] }) {
@@ -158,7 +171,7 @@ function PeriodFindings({ snapshot }: { snapshot: ReadySnapshot }) {
   const { kpis, behaviors, periodComparison } = snapshot.result;
   const { prior, currentVersions, priorVersions, findings } = periodComparison;
   const recurring = behaviors.filter(row => row.detectedSessions >= 2);
-  return <section id="overview-findings" aria-labelledby="overview-findings-title">
+  return <section id="overview-findings" tabIndex={-1} aria-labelledby="overview-findings-title">
     <h2 id="overview-findings-title">Findings</h2>
     {recurring.length > 0 && <ul aria-label="Behaviors recorded in multiple sessions">
       {recurring.map(row => <li key={row.behavior}><strong>{behaviorNames[row.behavior]}</strong>

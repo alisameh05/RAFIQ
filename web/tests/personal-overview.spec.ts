@@ -23,6 +23,7 @@ test('D09 applies keyboard filters, keeps exact chart values, and recovers compa
   const driverB = fixtureIdentity('overview-b');
   let deleted = '';
   let pauseSevenDays = true;
+  let compatibleVersions = true;
   let release!: () => void;
   const blocked = new Promise<void>(resolve => { release = resolve; });
   await page.route(analysisFixtureApi + '/analysis/personal-overview', async route => {
@@ -44,7 +45,17 @@ test('D09 applies keyboard filters, keeps exact chart values, and recovers compa
     options: candidates, invalidSessionIds, sourceIds: selected.map(item => item.sessionId),
     sourceRevision: selected.map(item => item.inputRevision).join(',') || 'empty' };
     const behaviors = common.scope.behaviors as string[];
-    const withhold = scope.range.kind === 'allHistory' ? 'noPriorWindow' : scope.range.kind === 'last7Days' ? 'priorLowCoverage' : null;
+    const dayMs = 86_400_000;
+    const dayLabel = (time: number) => new Date(time).toISOString().slice(0, 10);
+    const priorBounds = { from: dayLabel(2 * Date.parse(from) - Date.parse(through) - dayMs),
+      through: dayLabel(Date.parse(from) - dayMs) };
+    const withhold = scope.range.kind === 'allHistory' ? 'noPriorWindow' : scope.sessionIds?.length ? 'priorNoSessions'
+      : !compatibleVersions ? 'versionsUnverified' : scope.range.kind === 'last7Days' ? 'priorLowCoverage' : null;
+    const priorKpis = withhold === 'priorNoSessions'
+      ? { sessions: 0, monitoredMs: 0, usableMs: 0, observableSessions: 0, incidents: null, warnings: null,
+        incidentRate: null, warningRate: null, behaviorMs: null, behaviorShare: null, coverage: null }
+      : { ...metrics, incidents: 0, warnings: 0, incidentRate: 0, warningRate: 0, behaviorMs: 0, behaviorShare: 0,
+        ...(withhold === 'priorLowCoverage' ? { coverage: 0.89, usableMs: 801000 } : {}) };
     const result = { kpis: { ...metrics, sessions: selected.length },
       trend: [{ ...metrics, from: '2026-12-01', through: '2026-12-01' }],
       behaviors: behaviors.map(behavior => behavior === 'drowsiness'
@@ -59,15 +70,16 @@ test('D09 applies keyboard filters, keeps exact chart values, and recovers compa
         return { left, right, jointSessions: observed ? 2 : 0, incidents: observed ? 0 : null };
       })),
       bands: [0, 300000, 900000, 1800000, 3600000].map((start, index, starts) => ({
-        fromMs: start, throughMs: starts[index + 1] ?? null, monitoredMs: index === 0 ? 300000 : 0,
-        usableMs: index === 0 ? 270000 : 0, sessions: index === 0 ? 2 : 0, incidents: index === 0 ? 2 : 0,
-        coverage: index === 0 ? 0.9 : null, incidentRate: index === 0 ? 24 : null,
+        fromMs: start, throughMs: starts[index + 1] ?? null,
+        usableMs: index === 0 ? 270000 : 0, sessions: index <= 1 ? 2 : 0, incidents: index === 0 ? 2 : 0,
+        observableSessions: index === 0 ? 2 : 0, monitoredMs: index === 0 ? 300000 : index === 1 ? 600000 : 0,
+        coverage: index === 0 ? 0.9 : index === 1 ? 0 : null, incidentRate: index === 0 ? 24 : null,
       })),
       periodComparison: {
-        prior: scope.range.kind === 'allHistory' ? null : { from: '2026-10-10', through: '2026-11-08',
-          kpis: { ...metrics, incidents: 0, warnings: 0, incidentRate: 0, warningRate: 0, behaviorShare: 0,
-            ...(withhold === 'priorLowCoverage' ? { coverage: 0.89, usableMs: 801000 } : {}) } },
-        currentVersions: [options[0].versions], priorVersions: scope.range.kind === 'allHistory' ? [] : [options[0].versions],
+        prior: scope.range.kind === 'allHistory' ? null : { ...priorBounds, kpis: priorKpis },
+        currentVersions: [options[0].versions],
+        priorVersions: withhold === 'noPriorWindow' || withhold === 'priorNoSessions' ? []
+          : [{ ...options[0].versions, model: compatibleVersions ? options[0].versions.model : 'other-model' }],
         findings: ['incidentRate', 'warningRate', 'behaviorShare'].map((metric, index) => ({
           metric, reason: withhold,
           absoluteChange: withhold ? null : [8, 4, 0.05][index],
@@ -131,6 +143,7 @@ test('D09 applies keyboard filters, keeps exact chart values, and recovers compa
     await expect(listed.nth(index)).toContainText(evidence);
   }
   const findings = page.getByRole('region', { name: 'Findings' });
+  await expect(elapsed.getByRole('cell', { name: 'Unavailable · No usable observations for the selected behaviors' })).toBeVisible();
   await expect(findings.getByText('Prior period · 0 incidents per monitored hour')).toBeVisible();
   await expect(findings.getByText('Absolute change · +8 incidents per monitored hour')).toBeVisible();
   await page.setViewportSize({ width: 320, height: 760 });
@@ -150,6 +163,15 @@ test('D09 applies keyboard filters, keeps exact chart values, and recovers compa
   await page.getByRole('button', { name: 'Apply' }).press('Enter');
   await expect(findings.getByText('Change unavailable · The prior period had less than 90% observation coverage.')).toHaveCount(3);
   await expect(findings.getByText('Selected period · 4 warnings per monitored hour')).toBeVisible();
+  await expect(findings.getByText('2026-11-25 through 2026-12-01')).toBeVisible();
+  compatibleVersions = false;
+  await page.getByRole('checkbox', { name: 'Drowsiness' }).press('Space');
+  await page.getByRole('button', { name: 'Apply' }).press('Enter');
+  await expect(findings.getByText('Change unavailable · Version comparability is unverified for this measure.')).toHaveCount(3);
+  await expect(findings.getByText('Prior period · 0 incidents per monitored hour')).toBeVisible();
+  await overlap.getByRole('link', { name: 'Adjust behavior filters' }).press('Enter');
+  await expect(page.getByRole('group', { name: 'Behaviors' })).toBeFocused();
+  compatibleVersions = true;
   await page.getByRole('button', { name: 'Clear filters' }).press('Enter');
   await expect(snapshot).toContainText('Last 30 days');
 
@@ -163,6 +185,8 @@ test('D09 applies keyboard filters, keeps exact chart values, and recovers compa
     await page.getByRole('button', { name: 'Apply' }).press('Enter');
     await expect(page.getByRole('table', { name: 'Selected session metrics' }).getByRole('link',
       { name: /Open session detail/ })).toHaveCount(count);
+    await expect(findings.getByText('Change unavailable · The prior period has no eligible completed sessions under the applied filters.'))
+      .toHaveCount(3);
   }
   await sessions.getByRole('checkbox').nth(4).press('Space');
   await expect(page.getByText('Up to 4 sessions can be compared. Remove a session to make room.')).toBeVisible();

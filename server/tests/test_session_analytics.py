@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
@@ -645,6 +645,12 @@ def test_overview_keeps_prior_evidence_in_the_same_owner_and_filter_scope(accoun
     assert result["periodComparison"]["prior"]["kpis"]["behaviorMs"] == 20000
     assert result["periodComparison"]["prior"]["kpis"]["sessions"] == 1
     assert result["periodComparison"]["findings"][0]["reason"] == "currentLowExposure"
+
+    next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    empty_current = materialize({**scope, "range": {"kind": "custom", "from": next_day, "through": next_day}})["result"]
+    assert empty_current["kpis"]["sessions"] == 0
+    assert empty_current["periodComparison"]["prior"]["kpis"] == result["kpis"]
+    assert empty_current["periodComparison"]["findings"][0]["reason"] == "currentNoSessions"
 
     filtered = materialize({**scope, "sessionIds": [session_id(current), session_id(selected)]})
     assert filtered["result"]["periodComparison"]["prior"]["kpis"]["sessions"] == 0

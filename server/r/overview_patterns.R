@@ -47,7 +47,9 @@ session_bands <- function(session, observed) {
   order_by_start <- order(start)
   start <- start[order_by_start]
   end <- end[order_by_start]
-  state <- vapply(intervals[order_by_start], `[[`, character(1), "state")
+  intervals <- intervals[order_by_start]
+  state <- vapply(intervals, `[[`, character(1), "state")
+  observable <- vapply(intervals, function(interval) length(interval$observableBehaviors) > 0, logical(1))
   advancing <- state != "deliberatePause"
   clock_end <- cumsum((end - start) * advancing)
   clock_start <- head(c(0, clock_end), length(start))
@@ -60,7 +62,8 @@ session_bands <- function(session, observed) {
     exposure <- pmax(0, pmin(clock_end, band_ends[index]) - pmax(clock_start, band_starts[index]))
     monitored <- sum(exposure)
     list(monitoredMs = monitored, usableMs = sum(exposure[state == "usable"]),
-         incidents = counts[index], sessions = as.integer(monitored > 0))
+         incidents = counts[index], sessions = as.integer(monitored > 0),
+         observableSessions = as.integer(any(exposure[observable] > 0)))
   })
 }
 
@@ -70,10 +73,11 @@ pool_bands <- function(rows) {
     monitored <- sum_metric(in_band, "monitoredMs")
     usable <- sum_metric(in_band, "usableMs")
     incidents <- sum_metric(in_band, "incidents")
+    observable <- sum_metric(in_band, "observableSessions")
     list(fromMs = band_starts[index], throughMs = if (is.finite(band_ends[index])) band_ends[index],
-         monitoredMs = monitored, usableMs = usable, incidents = incidents,
+         monitoredMs = monitored, usableMs = usable, incidents = incidents, observableSessions = observable,
          sessions = sum_metric(in_band, "sessions"), coverage = if (monitored > 0) usable / monitored,
-         incidentRate = if (monitored > 0) incidents / (monitored / 3600000))
+         incidentRate = if (observable > 0) incidents / (monitored / 3600000))
   })
 }
 

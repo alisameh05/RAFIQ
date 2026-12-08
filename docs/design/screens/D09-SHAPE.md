@@ -54,7 +54,7 @@ Use pooled counts over pooled monitored hours and coverage over pooled monitored
 
 ### Time since monitoring began
 
-Show ordered bars with a common zero baseline for incidents per monitored hour. Label the bands **0–<5**, **5–<15**, **15–<30**, **30–<60**, and **60+ monitored minutes**. For each band show the exact rate, pooled monitored minutes, coverage and count of sessions with positive exposure in that band. Assign each incident once by its start in cumulative monitored time. Deliberate pauses stop that clock and observation-loss pauses advance it. A band without exposure has an unavailable rate. Include all five bands and their reasons in the exact-value table. [Time-axis contract](../../TRD.md#51-personal-dashboard-fr-14)
+Show ordered bars with a common zero baseline for incidents per monitored hour. Label the bands **0–<5**, **5–<15**, **15–<30**, **30–<60**, and **60+ monitored minutes**. For each band show the exact rate, pooled monitored minutes, coverage and count of sessions with positive exposure in that band. Assign each incident once by its start in cumulative monitored time. Deliberate pauses stop that clock and observation-loss pauses advance it. An elapsed band needs usable observation for at least one selected behavior to report a rate. Keep monitored exposure and overall coverage visible when behavior cues are unavailable. Include all five bands and their reasons in the exact-value table. [Time-axis contract](../../TRD.md#51-personal-dashboard-fr-14)
 
 ### Findings
 

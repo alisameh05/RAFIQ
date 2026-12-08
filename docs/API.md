@@ -4877,16 +4877,17 @@ components:
               maxItems: 5
               items:
                 type: "object"
-                required: ["fromMs","throughMs","monitoredMs","usableMs","sessions","incidents","coverage","incidentRate"]
+                required: ["fromMs","throughMs","monitoredMs","usableMs","sessions","observableSessions","incidents","coverage","incidentRate"]
                 properties:
                   fromMs: {"type":"integer","minimum":0,"description":"Inclusive cumulative monitored time."}
                   throughMs: {"type":["integer","null"],"minimum":0,"description":"Exclusive upper edge. Null for 60 minutes and later."}
                   monitoredMs: {"type":"integer","minimum":0}
                   usableMs: {"type":"integer","minimum":0}
                   sessions: {"type":"integer","minimum":0,"description":"Sessions with positive exposure in this band."}
+                  observableSessions: {"type":"integer","minimum":0,"description":"Sessions with usable observation for any selected behavior in this band."}
                   incidents: {"type":"integer","minimum":0}
                   coverage: {"type":["number","null"],"minimum":0,"maximum":1}
-                  incidentRate: {"type":["number","null"],"minimum":0,"description":"Incidents per pooled monitored hour. Null when there is no exposure."}
+                  incidentRate: {"type":["number","null"],"minimum":0,"description":"Incidents per pooled monitored hour. Null when there is no usable observation for the selected behaviors in the band."}
             periodComparison:
               type: "object"
               description: "The prior period immediately precedes the selected period and contains the same number of calendar days. Exact session IDs stay fixed, so a concrete current selection yields an empty prior period. Only the same single supported catalog/model/policy tuple in both windows is comparable in this fixture. Both windows need an available measure, an eligible session, at least 900000 monitored ms and unrounded coverage of at least 0.9."
@@ -4898,7 +4899,7 @@ components:
                   properties:
                     from: {"type":"string","format":"date"}
                     through: {"type":"string","format":"date"}
-                    kpis: {"type":"object","description":"The same KPI shape as the selected window, including available figures when change is withheld."}
+                    kpis: {"type":"object","description":"The same KPI shape as the selected window. Eligible prior figures remain available even if the selected window is empty."}
                 currentVersions: {"type":"array","items":{"$ref":"#/components/schemas/Versions"}}
                 priorVersions: {"type":"array","items":{"$ref":"#/components/schemas/Versions"}}
                 findings:

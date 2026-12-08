@@ -6,7 +6,7 @@ import { behaviorNames, rangeNames, sessionDate, sessionScopeLabel, trendMetrics
   type ReadySnapshot, type Snapshot, type TrendMetric, type TrendPoint } from './overview-contract';
 import { sessionHref } from './session-contract';
 import { coverage, exact, exposure, quantity, ratio, trendValue } from './overview-format';
-import { OverviewPatterns } from './overview-patterns';
+import { OverviewJump, OverviewPatterns } from './overview-patterns';
 
 function kpiRows(metric: Kpis) {
   return [
@@ -86,7 +86,7 @@ function PeriodTrend({ snapshot }: { snapshot: ReadySnapshot }) {
     <div className="overview-section-header">
       <h2 id="overview-trend">Period trend</h2>
       <nav aria-label="Analysis sections">
-        <a href="#overview-compare">Compare sessions</a> · <a href="#overview-findings">Findings</a>
+        <OverviewJump target="overview-compare" label="Compare sessions" /> · <OverviewJump target="overview-findings" label="Findings" />
       </nav>
     </div>
     <fieldset className="overview-controls">
@@ -156,9 +156,9 @@ function SessionComparison({ snapshot, onOpenSession }: {
     const option = snapshot.options.find(option => option.sessionId === result.sessionId);
     return option ? [{ ...result, option, rows: kpiRows(result.kpis) }] : [];
   });
-  return <section aria-labelledby="overview-compare">
+  return <section aria-labelledby="overview-compare-title" id="overview-compare" tabIndex={-1}>
     <div className="overview-section-header">
-      <h2 id="overview-compare">Compare sessions</h2>
+      <h2 id="overview-compare-title">Compare sessions</h2>
       <Link href={privatePath('sessions')} prefetch={false}>Back to Sessions</Link>
     </div>
     {columns.length < 2 ? <p>Choose two to four ready sessions in the Sessions filter to compare.</p>

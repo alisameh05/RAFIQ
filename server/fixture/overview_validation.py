@@ -19,6 +19,14 @@ def same_number(value, expected):
     return value == expected if type(expected) is int else isclose(value, expected, rel_tol=0, abs_tol=EPSILON)
 
 
+def matching_detection_ids(session, behaviors):
+    return {item["detectionId"] for item in session["detections"] if item["behavior"] in behaviors}
+
+
+def matching_incidents(session, detection_ids):
+    return (incident for incident in session["incidents"] if detection_ids.intersection(incident["detectionIds"]))
+
+
 def split_windows(scope, records):
     prior = scope["prior"]
     if prior is None:
@@ -69,44 +77,50 @@ def overlaps_while_observed(left, right, intervals, ends):
 def validate_bands(rows, records, behaviors):
     require(len(rows) == len(BANDS))
     bounds = list(zip(BANDS, (*BANDS[1:], None), strict=True))
-    exposure, usable, sessions, incidents = Counter(), Counter(), Counter(), Counter()
+    exposure, usable, sessions, incidents, observable = (Counter() for _ in range(5))
+    selected_behaviors = set(behaviors)
     for record in records:
         session = record.session
         pauses = [interval for interval in session["intervals"] if interval["state"] == "deliberatePause"]
         pause_ends = [pause["endMs"] for pause in pauses]
         pause_totals = list(accumulate((pause["endMs"] - pause["startMs"] for pause in pauses), initial=0))
-        monitored, covered = 0, Counter()
+        monitored, covered, observed_bands = 0, Counter(), set()
         for interval in session["intervals"]:
             if interval["state"] == "deliberatePause":
                 continue
             end = monitored + interval["endMs"] - interval["startMs"]
             if interval["state"] == "usable":
+                class_observed = selected_behaviors.intersection(interval["observableBehaviors"])
                 for start, stop in bounds:
-                    covered[start] += max(0, min(end, stop if stop is not None else end) - max(start, monitored))
+                    duration = max(0, min(end, stop if stop is not None else end) - max(start, monitored))
+                    covered[start] += duration
+                    if duration and class_observed:
+                        observed_bands.add(start)
             monitored = end
         for start, stop in bounds:
             if monitored > start:
                 exposure[start] += min(monitored, stop if stop is not None else monitored) - start
                 usable[start] += covered[start]
                 sessions[start] += 1
+        observable.update(observed_bands)
 
         if any(record.class_exposure[code] for code in behaviors):
-            selected = {item["detectionId"] for item in session["detections"] if item["behavior"] in behaviors}
-            for incident in session["incidents"]:
-                if selected.intersection(incident["detectionIds"]):
-                    wall_start = incident["startMs"]
-                    finished = bisect_right(pause_ends, wall_start)
-                    paused = pause_totals[finished]
-                    if finished < len(pauses):
-                        paused += max(0, wall_start - pauses[finished]["startMs"])
-                    incidents[BANDS[bisect_right(BANDS, wall_start - paused) - 1]] += 1
+            selected = matching_detection_ids(session, selected_behaviors)
+            for incident in matching_incidents(session, selected):
+                wall_start = incident["startMs"]
+                finished = bisect_right(pause_ends, wall_start)
+                paused = pause_totals[finished]
+                if finished < len(pauses):
+                    paused += max(0, wall_start - pauses[finished]["startMs"])
+                incidents[BANDS[bisect_right(BANDS, wall_start - paused) - 1]] += 1
 
     for row, (start, stop) in zip(rows, bounds, strict=True):
         monitored = exposure[start]
         expected = {"fromMs": start, "throughMs": stop, "monitoredMs": monitored,
                     "usableMs": usable[start], "sessions": sessions[start], "incidents": incidents[start],
+                    "observableSessions": observable[start],
                     "coverage": usable[start] / monitored if monitored else None,
-                    "incidentRate": incidents[start] / (monitored / 3_600_000) if monitored else None}
+                    "incidentRate": incidents[start] / (monitored / 3_600_000) if observable[start] else None}
         require(set(row) == set(expected) and all(same_number(row[key], value) for key, value in expected.items()))
 
 
