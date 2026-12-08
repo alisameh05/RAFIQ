@@ -8,7 +8,7 @@ from fixture.analytics_worker import run_r
 from fixture.studies import FIXTURES, fixture_inputs, selection
 from fixture.study_worker import synthetic_rows, validate_result
 from test_accounts import accounts, published_conditions  # noqa: F401
-from test_paired_study import STUDIO, schedule, study_worker  # noqa: F401
+from test_paired_study import STUDIO, assert_download_problem, schedule, study_worker  # noqa: F401
 from test_sessions import admitted_driver
 
 
@@ -145,6 +145,7 @@ def test_independent_run_rechecks_access_and_retries_saved_inputs(accounts, publ
     assert (quiet["incidentParticipants"], quiet["measure"]["denominator"]) == (11, 30)
     assert (standard["incidentParticipants"], standard["measure"]["denominator"]) == (5, 24)
     assert result["inference"]["pValue"] == pytest.approx(0.243316819431284, abs=1e-6)
+    assert_download_problem(client.get(path + "/export", headers=owner), 409, "study_export_unavailable")
     assert client.get(f"{STUDIO}/runs", headers=owner).json()["items"] == [reopened.json()]
 
     monkeypatch.delitem(FIXTURES, dataset_id)

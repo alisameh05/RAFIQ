@@ -47,6 +47,47 @@ def test_studio_accepts_safe_ordered_inputs_and_private_reopening(accounts, publ
     assert client.get(f"{STUDIO}/runs", headers=stranger).json()["items"] == []
 
 
+def test_studio_download_sends_only_a_private_problem_while_format_approval_is_pending(
+    accounts, published_conditions, monkeypatch,
+):
+    from fixture.studies import FIXTURES
+
+    client, sessions, _ = accounts
+    subject, credentials = sessions()
+    owner, _ = admitted_driver(client, lambda: (subject, credentials))
+    other, _ = admitted_driver(client, sessions)
+    _, revoked = sessions(subject=subject, status="revoked")
+
+    run = schedule(client, owner, "synthetic-paired").json()
+    path = run["statusPath"] + "/export"
+    for target, headers, status, code in (
+        (path, owner, 409, "study_export_unavailable"),
+        (path, other, 404, "resource_unavailable"),
+        (f"{STUDIO}/runs/{uuid4()}/export", owner, 404, "resource_unavailable"),
+        (f"{STUDIO}/runs/invalid/export", owner, 404, "resource_unavailable"),
+        (path, revoked, 401, "authentication_required"),
+        (path, {}, 401, "authentication_required"),
+    ):
+        assert_download_problem(client.get(target, headers=headers), status, code)
+
+    source, _ = FIXTURES["synthetic-paired"]
+    with monkeypatch.context() as changed:
+        changed.setitem(FIXTURES, "synthetic-paired", (source, "0" * 64))
+        assert_download_problem(client.get(path, headers=owner), 404, "resource_unavailable")
+    monkeypatch.delitem(FIXTURES, "synthetic-paired")
+    assert_download_problem(client.get(path, headers=owner), 404, "resource_unavailable")
+
+
+def assert_download_problem(reply, status, code):
+    assert reply.status_code == status
+    assert reply.headers["Content-Type"] == "application/problem+json"
+    assert reply.headers["Cache-Control"] == "private, no-store"
+    assert "Content-Disposition" not in reply.headers
+    problem = reply.json()
+    assert problem["code"] == code
+    assert set(problem) == {"code", "requestId", "status", "title", "type"}
+
+
 @pytest.fixture
 def study_worker():
     worker = engine_for("worker")
@@ -83,6 +124,8 @@ def test_studio_r_result_reopens_with_exact_aggregate_and_complementary_suppress
     assert result["input"]["conditionIds"] == list(direction)
     assert result["provenance"]["seed"] == 20261120
     assert result["exportAvailable"] is False
+    assert_download_problem(client.get(response["statusPath"] + "/export", headers=driver),
+                            409, "study_export_unavailable")
     assert [group["conditionId"] for group in result["groups"]] == list(direction)
     by_condition = {group["conditionId"]: group["measure"] for group in result["groups"]}
     assert by_condition["baseline"]["value"] == 0
