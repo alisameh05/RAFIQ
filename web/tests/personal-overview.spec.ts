@@ -17,7 +17,7 @@ const options = [1, 2, 3, 4, 5].map(index => ({
 const metrics = { sessions: 1, monitoredMs: 900000, usableMs: 900000, coverage: 1, incidents: 2,
   incidentRate: 8, warnings: 1, warningRate: 4, behaviorMs: 45000, behaviorShare: 0.05, observableSessions: 1 };
 
-test('D09 applies keyboard filters, keeps exact trend values, and recovers comparisons', async ({ page }) => {
+test('D09 applies keyboard filters, keeps exact chart values, and recovers comparisons', async ({ page }) => {
   const token = await signInFixture(page, 'overview-a');
   await installAnalysisAccount(page);
   const driverB = fixtureIdentity('overview-b');
@@ -43,12 +43,39 @@ test('D09 applies keyboard filters, keeps exact trend values, and recovers compa
     grouping: 'day', counts: { ready: selected.length, syncing: 0, unavailable: 0 },
     options: candidates, invalidSessionIds, sourceIds: selected.map(item => item.sessionId),
     sourceRevision: selected.map(item => item.inputRevision).join(',') || 'empty' };
+    const behaviors = common.scope.behaviors as string[];
+    const withhold = scope.range.kind === 'allHistory' ? 'noPriorWindow' : scope.range.kind === 'last7Days' ? 'priorLowCoverage' : null;
     const result = { kpis: { ...metrics, sessions: selected.length },
       trend: [{ ...metrics, from: '2026-12-01', through: '2026-12-01' }],
-      behaviors: [{ behavior: 'drowsiness', usableMs: 900000, coverage: 1, eligibleSessions: 1,
-        detectedSessions: 1, sessionShare: 1, count: 2, durationMs: 45000 }],
+      behaviors: behaviors.map(behavior => behavior === 'drowsiness'
+        ? { behavior, usableMs: 900000, coverage: 1, eligibleSessions: 1,
+          detectedSessions: 1, sessionShare: 1, count: 2, durationMs: 20000 }
+        : behavior === 'phoneUse' ? { behavior, usableMs: 900000, coverage: 1, eligibleSessions: 2,
+          detectedSessions: 1, sessionShare: 0.5, count: 1, durationMs: 30000 }
+        : { behavior, usableMs: 0, coverage: 0, eligibleSessions: 0,
+          detectedSessions: 0, sessionShare: null, count: null, durationMs: null }),
+      overlaps: behaviors.flatMap((left, index) => behaviors.slice(index + 1).map(right => {
+        const observed = left === 'drowsiness' && right === 'phoneUse';
+        return { left, right, jointSessions: observed ? 2 : 0, incidents: observed ? 0 : null };
+      })),
+      bands: [0, 300000, 900000, 1800000, 3600000].map((start, index, starts) => ({
+        fromMs: start, throughMs: starts[index + 1] ?? null, monitoredMs: index === 0 ? 300000 : 0,
+        usableMs: index === 0 ? 270000 : 0, sessions: index === 0 ? 2 : 0, incidents: index === 0 ? 2 : 0,
+        coverage: index === 0 ? 0.9 : null, incidentRate: index === 0 ? 24 : null,
+      })),
+      periodComparison: {
+        prior: scope.range.kind === 'allHistory' ? null : { from: '2026-10-10', through: '2026-11-08',
+          kpis: { ...metrics, incidents: 0, warnings: 0, incidentRate: 0, warningRate: 0, behaviorShare: 0,
+            ...(withhold === 'priorLowCoverage' ? { coverage: 0.89, usableMs: 801000 } : {}) } },
+        currentVersions: [options[0].versions], priorVersions: scope.range.kind === 'allHistory' ? [] : [options[0].versions],
+        findings: ['incidentRate', 'warningRate', 'behaviorShare'].map((metric, index) => ({
+          metric, reason: withhold,
+          absoluteChange: withhold ? null : [8, 4, 0.05][index],
+          relativeChange: null,
+        })),
+      },
       comparison: scope.sessionIds?.length ? selected.map(item => ({ sessionId: item.sessionId, kpis: metrics, behaviors: [] })) : [],
-      provenance: { methodVersion: 'personal-overview-v1', inputRevision: 'r1', independentRerun: true, observationUnit: 'session' } };
+      provenance: { methodVersion: 'personal-overview-v2', inputRevision: 'r1', independentRerun: true, observationUnit: 'session' } };
     if (scope.range.kind === 'last7Days' && pauseSevenDays) {
       pauseSevenDays = false;
       await blocked;
@@ -69,6 +96,47 @@ test('D09 applies keyboard filters, keeps exact trend values, and recovers compa
   await page.getByRole('radio', { name: 'Warnings per monitored hour' }).press('Space');
   await expect(page.getByRole('table', { name: 'Trend exact values' }).getByRole('cell', { name: '4 warnings per monitored hour' })).toBeVisible();
 
+  const ranking = page.getByRole('region', { name: 'Behavior ranking' });
+  await ranking.getByText('View ranking data').press('Enter');
+  const exactRankings = ranking.getByRole('table', { name: 'Ranking exact values' });
+  for (const [measure, first, value] of [
+    ['Detection count', 'Drowsiness', '2 detections · 1 observable session'],
+    ['Usable duration', 'Phone use', '30,000 ms · 2 observable sessions'],
+    ['Share of eligible sessions', 'Drowsiness', '1 of 1 observable session (100% (1 ratio))'],
+  ]) {
+    await ranking.getByRole('radio', { name: measure }).press('Space');
+    const chartItem = ranking.getByRole('list', { name: measure + ' ranking' }).getByRole('listitem').first();
+    await expect(chartItem).toContainText(first);
+    await expect(chartItem).toContainText(value);
+    await expect(exactRankings.getByRole('row', { name: new RegExp(first) }).getByRole('cell', { name: value })).toBeVisible();
+  }
+  const overlap = page.getByRole('region', { name: 'Behavior overlap' });
+  await expect(overlap.getByRole('definition').filter({ hasText: '0 overlaps · 2 jointly observable sessions' })).toBeVisible();
+  await expect(overlap.getByRole('definition').filter({ hasText: 'Unavailable · 0 jointly observable sessions' }).first()).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(overlap.getByRole('table')).toBeVisible();
+  await expect(overlap.getByRole('cell', { name: '0 overlaps · 2 jointly observable sessions' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 760 });
+
+  const elapsed = page.getByRole('region', { name: 'Time since monitoring began' });
+  await elapsed.getByText('View elapsed-time data').press('Enter');
+  const listed = elapsed.getByRole('list').getByRole('listitem');
+  const tabulated = elapsed.getByRole('row').filter({ has: page.getByRole('rowheader') });
+  await expect(listed).toHaveCount(5);
+  await expect(tabulated).toHaveCount(5);
+  for (const index of [0, 1, 2, 3, 4]) {
+    const rate = await tabulated.nth(index).getByRole('cell').first().innerText();
+    const evidence = await tabulated.nth(index).getByRole('cell').last().innerText();
+    await expect(listed.nth(index)).toContainText(rate);
+    await expect(listed.nth(index)).toContainText(evidence);
+  }
+  const findings = page.getByRole('region', { name: 'Findings' });
+  await expect(findings.getByText('Prior period · 0 incidents per monitored hour')).toBeVisible();
+  await expect(findings.getByText('Absolute change · +8 incidents per monitored hour')).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 760 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.setViewportSize({ width: 390, height: 760 });
+
   await page.getByRole('radio', { name: 'Last 7 days' }).press('Space');
   await page.getByRole('checkbox', { name: 'Drowsiness' }).press('Space');
   await page.getByRole('button', { name: 'Apply' }).press('Enter');
@@ -77,6 +145,12 @@ test('D09 applies keyboard filters, keeps exact trend values, and recovers compa
   await page.getByRole('button', { name: 'Clear filters' }).press('Enter');
   await expect(snapshot).toContainText('Last 30 days');
   release();
+  await expect(snapshot).toContainText('Last 30 days');
+  await page.getByRole('radio', { name: 'Last 7 days' }).press('Space');
+  await page.getByRole('button', { name: 'Apply' }).press('Enter');
+  await expect(findings.getByText('Change unavailable · The prior period had less than 90% observation coverage.')).toHaveCount(3);
+  await expect(findings.getByText('Selected period · 4 warnings per monitored hour')).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters' }).press('Enter');
   await expect(snapshot).toContainText('Last 30 days');
 
   const sessions = page.getByRole('group', { name: 'Sessions', exact: true });
@@ -123,6 +197,8 @@ test('D09 applies keyboard filters, keeps exact trend values, and recovers compa
   await page.getByRole('radio', { name: 'All available history' }).press('Space');
   await page.getByRole('button', { name: 'Apply' }).press('Enter');
   await expect(snapshot).toContainText('All available history');
+  await expect(findings.getByText('Change unavailable · There is no bounded prior window for this range.')).toHaveCount(3);
+  await expect(findings.getByRole('heading', { name: 'Prior period' })).toHaveCount(0);
 
   await installAnalysisAccount(page, { accountId: 'overview-driver-b' });
   await page.evaluate(({ userId, sessionId, token }) => {

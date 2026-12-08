@@ -2,7 +2,6 @@
 """Run and validate the durable Personal Overview computation."""
 
 from collections import defaultdict
-from math import isclose
 from pathlib import Path
 import subprocess
 from time import monotonic
@@ -13,8 +12,10 @@ from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from sqlalchemy import text
 
 from fixture.analytics_jobs import FORMAT_VERSION, canonical
-from fixture.analytics_worker import EPSILON, bounded_int, prepare, require, run_r
+from fixture.analytics_worker import bounded_int, prepare, require, run_r
 from fixture.personal_overview import METHOD
+from fixture.overview_validation import (same_number, split_windows, validate_bands, validate_overlaps,
+                                         validate_period_comparison)
 
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "personal_overview.R"
 OVERVIEW_TIMEOUT_SECONDS = 22
@@ -25,14 +26,6 @@ class OverviewSource(NamedTuple):
     monitored_ms: int
     usable_ms: int
     class_exposure: dict[str, int]
-
-
-def same_number(value, expected):
-    if expected is None:
-        return value is None
-    if type(value) not in (int, float):
-        return False
-    return value == expected if type(expected) is int else isclose(value, expected, rel_tol=0, abs_tol=EPSILON)
 
 
 def validate_kpis(metrics, records, behaviors):
@@ -89,8 +82,13 @@ def validate_overview(response, revision, scope, records):
     require(set(response) == {*envelope, "result"} and all(response[key] == value for key, value in envelope.items()))
     result = response["result"]
     behaviors = scope["behaviors"]
-    require(set(result) == {"kpis", "behaviors", "trend", "comparison"})
+    require(set(result) == {"kpis", "behaviors", "trend", "comparison", "overlaps", "bands", "periodComparison"})
+    records, prior = split_windows(scope, records)
     validate_kpis(result["kpis"], records, behaviors)
+    validate_period_comparison(result["periodComparison"], result["kpis"], scope["prior"], records, prior,
+                               behaviors, validate_kpis)
+    validate_overlaps(result["overlaps"], records, behaviors)
+    validate_bands(result["bands"], records, behaviors)
     validate_breakdown(result["behaviors"], records, behaviors)
     by_day = defaultdict(list)
     for record in records:

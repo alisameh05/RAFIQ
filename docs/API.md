@@ -1747,7 +1747,7 @@ paths:
     post:
       operationId: "resolvePersonalOverview"
       tags: ["M06"]
-      description: "Read or durably resolve D09 filters and comparisons in the local fixture. Poll pending work using the same body and honor Retry-After. Identical eligible source revisions, canonical scopes and method versions reuse one job. Defaults are the last 30 days and all behaviors in the supplied IANA time zone. Empty session IDs use all in-range sessions. Two to four selected ready sessions scope both the overview and the comparison."
+      description: "Read or durably resolve D09 filters and comparisons in the local fixture. Poll pending work using the same body and honor Retry-After. Identical eligible source revisions, canonical scopes and method versions reuse one job. Defaults are the last 30 days and all behaviors in the supplied IANA time zone. Empty session IDs use all in-range sessions. Two to four selected ready sessions scope both the overview and the comparison. Both windows apply the same time zone, behavior codes and exact session ID filter. All available history has no bounded prior window."
       x-authority: "Verified eligible driver · current owner and action"
       requestBody:
         required: true
@@ -4834,7 +4834,7 @@ components:
               not: {"minItems":1,"maxItems":1}
     FixtureOverviewStatus:
       type: "object"
-      description: "D09 filter, period trend and session comparison response. All dates are local calendar dates. Options include owned eligible records across available history so the draft can preview date changes. Options carry sessionId, startedAt, localDate, status, versions and inputRevision, which is null until ready. Invalid selections echo only submitted IDs and withhold the requested figures. A result carries kpis, behaviors, trend, comparison and provenance. The full planned Overview schema also covers rankings, overlaps, exposure bands and period findings. The fixture worker sends a versioned R request header followed by one bounded JSON record per eligible session, so the Session Detail input cap applies to each record individually."
+      description: "D09 overview response. All dates are inclusive local calendar dates. Options include owned eligible records across available history so the draft can preview date changes. Options carry sessionId, startedAt, localDate, status, versions and inputRevision, which is null until ready. Invalid selections echo submitted IDs and withhold the requested figures. The fixture worker sends a versioned R request header followed by one bounded JSON record per eligible session, including contributors to the prior period."
       required: ["state","scope","periodFrom","periodThrough","today","grouping","options","counts","invalidSessionIds","sourceIds","sourceRevision"]
       additionalProperties: false
       properties:
@@ -4853,13 +4853,64 @@ components:
             unavailable: {"type":"integer","minimum":0}
         options: {"type":"array","items":{"type":"object"}}
         invalidSessionIds: {"type":"array","items":{"type":"string","format":"uuid"}}
-        sourceIds: {"type":"array","items":{"type":"string","format":"uuid"}}
-        sourceRevision: {"type":"string"}
+        sourceIds: {"type":"array","items":{"type":"string","format":"uuid"},"description":"Eligible contributors to the selected or prior window."}
+        sourceRevision: {"type":"string","description":"Identity of the contributor inputs across both windows."}
         jobId: {"type":"string","format":"uuid","description":"Present while pending."}
         result:
           type: "object"
           description: "Present when ready. Each KPI block returns counts, monitored and usable milliseconds, ratio units for coverage and behavior share, and incident and warning rates per monitored hour. Null metrics are unavailable. Trend rows add inclusive from and through dates. Comparison rows contain sessionId and the same KPI and behavior definitions. Behavior rows include eligible and detected session counts, exposure, count, duration and session share."
-          required: ["kpis","behaviors","trend","comparison","provenance"]
+          required: ["kpis","behaviors","trend","comparison","overlaps","bands","periodComparison","provenance"]
+          properties:
+            overlaps:
+              type: "array"
+              items:
+                type: "object"
+                required: ["left","right","jointSessions","incidents"]
+                properties:
+                  left: {"$ref":"#/components/schemas/Behavior"}
+                  right: {"$ref":"#/components/schemas/Behavior"}
+                  jointSessions: {"type":"integer","minimum":0}
+                  incidents: {"type":["integer","null"],"minimum":0,"description":"Distinct incidents with positive overlap during joint observability. Null when jointSessions is zero."}
+            bands:
+              type: "array"
+              minItems: 5
+              maxItems: 5
+              items:
+                type: "object"
+                required: ["fromMs","throughMs","monitoredMs","usableMs","sessions","incidents","coverage","incidentRate"]
+                properties:
+                  fromMs: {"type":"integer","minimum":0,"description":"Inclusive cumulative monitored time."}
+                  throughMs: {"type":["integer","null"],"minimum":0,"description":"Exclusive upper edge. Null for 60 minutes and later."}
+                  monitoredMs: {"type":"integer","minimum":0}
+                  usableMs: {"type":"integer","minimum":0}
+                  sessions: {"type":"integer","minimum":0,"description":"Sessions with positive exposure in this band."}
+                  incidents: {"type":"integer","minimum":0}
+                  coverage: {"type":["number","null"],"minimum":0,"maximum":1}
+                  incidentRate: {"type":["number","null"],"minimum":0,"description":"Incidents per pooled monitored hour. Null when there is no exposure."}
+            periodComparison:
+              type: "object"
+              description: "The prior period immediately precedes the selected period and contains the same number of calendar days. Exact session IDs stay fixed, so a concrete current selection yields an empty prior period. Only the same single supported catalog/model/policy tuple in both windows is comparable in this fixture. Both windows need an available measure, an eligible session, at least 900000 monitored ms and unrounded coverage of at least 0.9."
+              required: ["prior","currentVersions","priorVersions","findings"]
+              properties:
+                prior:
+                  type: ["object","null"]
+                  required: ["from","through","kpis"]
+                  properties:
+                    from: {"type":"string","format":"date"}
+                    through: {"type":"string","format":"date"}
+                    kpis: {"type":"object","description":"The same KPI shape as the selected window, including available figures when change is withheld."}
+                currentVersions: {"type":"array","items":{"$ref":"#/components/schemas/Versions"}}
+                priorVersions: {"type":"array","items":{"$ref":"#/components/schemas/Versions"}}
+                findings:
+                  type: "array"
+                  items:
+                    type: "object"
+                    required: ["metric","reason","absoluteChange","relativeChange"]
+                    properties:
+                      metric: {"enum":["incidentRate","warningRate","behaviorShare"]}
+                      reason: {"enum":[null,"noPriorWindow","currentNoSessions","priorNoSessions","currentLowExposure","priorLowExposure","currentLowCoverage","priorLowCoverage","unavailableValue","versionsUnverified"]}
+                      absoluteChange: {"type":["number","null"],"description":"Selected minus prior in metric units. Behavior share is a ratio. Null when withheld."}
+                      relativeChange: {"type":["number","null"],"description":"Absolute change divided by prior. Null when withheld or prior is a measured zero."}
     SimulationThreshold:
       type: "object"
       additionalProperties: false

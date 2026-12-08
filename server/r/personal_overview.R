@@ -2,8 +2,9 @@
 # Filter and pool the same observations and KPI definitions used by Session Detail.
 script_path <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))
 source(file.path(dirname(script_path), "session_summary.R"))
+source(file.path(dirname(script_path), "overview_patterns.R"))
 
-summarize_overview_session <- function(session, behaviors) {
+summarize_overview_session <- function(session, behaviors, pairs) {
   scoped <- session
   scoped$intervals <- lapply(session$intervals, function(interval) {
     interval$observableBehaviors <- as.character(intersect(unlist(interval$observableBehaviors), behaviors))
@@ -36,7 +37,9 @@ summarize_overview_session <- function(session, behaviors) {
   list(sessionId = session$sessionId, localDate = session$localDate, monitoredMs = kpis$monitoredMs,
        usableMs = usable, observed = observed, incidents = kpis$incidents$value,
        warnings = length(unique(warning_ids)), behaviorMs = kpis$behaviorDurationMs$value,
-       breakdown = breakdown)
+       breakdown = breakdown, versions = session$versions,
+       overlaps = if (!is.null(pairs)) session_overlaps(scoped, pairs),
+       bands = if (!is.null(pairs)) session_bands(scoped, observed))
 }
 
 sum_metric <- function(rows, metric) {
@@ -78,14 +81,20 @@ input <- file("stdin", open = "r")
 read_frame <- function(line) jsonlite::fromJSON(line, simplifyVector = FALSE)
 request <- read_frame(readLines(input, n = 1L, warn = FALSE))
 stopifnot(identical(request$schemaVersion, 1L), identical(request$kind, "personalOverview"),
-          identical(request$methodVersion, "personal-overview-v1"))
+          identical(request$methodVersion, "personal-overview-v2"))
 scope <- request$inputs$scope
 behaviors <- unlist(scope$behaviors)
+pairs <- overview_pairs(behaviors)
 rows <- list()
+prior <- list()
 repeat {
   line <- readLines(input, n = 1L, warn = FALSE)
   if (!length(line)) break
-  rows[[length(rows) + 1L]] <- summarize_overview_session(read_frame(line), behaviors)
+  session <- read_frame(line)
+  in_prior <- !is.null(scope$prior) && session$localDate >= scope$prior$from &&
+    session$localDate <= scope$prior$through
+  summary <- summarize_overview_session(session, behaviors, if (!in_prior) pairs)
+  if (in_prior) prior[[length(prior) + 1L]] <- summary else rows[[length(rows) + 1L]] <- summary
 }
 close(input)
 trend <- lapply(scope$buckets, function(bucket) {
@@ -97,8 +106,10 @@ trend <- lapply(scope$buckets, function(bucket) {
 comparison <- if (scope$compare) lapply(rows, function(row) {
   list(sessionId = row$sessionId, kpis = pool_kpis(list(row)), behaviors = pool_behaviors(list(row), behaviors))
 }) else list()
-result <- list(kpis = pool_kpis(rows), behaviors = pool_behaviors(rows, behaviors),
-               trend = trend, comparison = comparison)
+kpis <- pool_kpis(rows)
+result <- list(kpis = kpis, behaviors = pool_behaviors(rows, behaviors),
+               trend = trend, comparison = comparison, overlaps = pool_overlaps(rows, pairs),
+               bands = pool_bands(rows), periodComparison = compare_periods(rows, prior, scope$prior, kpis))
 cat(jsonlite::toJSON(
   list(schemaVersion = 1L, kind = request$kind, methodVersion = request$methodVersion,
        inputRevision = request$inputRevision, result = result),

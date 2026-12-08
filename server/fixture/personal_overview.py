@@ -14,7 +14,7 @@ from fixture.analytics_jobs import BEHAVIORS, FIXTURE_VERSIONS, RESULT_VERSION, 
 from fixture.analytics_jobs import revision_for, scoped_response
 from fixture.data_lifecycle import session_eligibility
 
-METHOD = "personal-overview-v1"
+METHOD = "personal-overview-v2"
 PATH = "/api/v1/analysis/personal-overview"
 MAX_PERIOD_DAYS = 3660
 Behavior = Literal["drowsiness", "distraction", "phoneUse", "eating", "drinking"]
@@ -119,6 +119,16 @@ def resolve_period(scope: OverviewScope, now: datetime, starts: list[datetime]) 
     return Period(zone, today - timedelta(days=days_back), today)
 
 
+def preceding_period(scope: OverviewScope, current: Period) -> Period | None:
+    if scope.range.kind == "allHistory" or current.from_day is None or current.through is None:
+        return None
+    length = (current.through - current.from_day).days + 1
+    if current.from_day.toordinal() <= length:
+        return None
+    return Period(current.zone, current.from_day - timedelta(days=length),
+                  current.from_day - timedelta(days=1))
+
+
 def candidate_sessions(connection, owner, authority):
     return connection.execute(text(f"""
         SELECT s.id AS session_id, s.started_at, s.state AS session_state, s.versions,
@@ -153,7 +163,8 @@ def overview(connection, owner, scope: OverviewScope, *, retry_failed=False):
     period = resolve_period(scope, now, [row["started_at"] for row in candidates])
     behaviors = [code for code in BEHAVIORS if not scope.behaviors or code in scope.behaviors]
     session_ids = set(scope.sessionIds)
-    scoped, sources, options = [], [], []
+    prior_period = preceding_period(scope, period)
+    scoped, sources, prior_sources, options = [], [], [], []
     for row in candidates:
         day = period.local_date(row["started_at"])
         status = candidate_state(row)
@@ -161,11 +172,18 @@ def overview(connection, owner, scope: OverviewScope, *, retry_failed=False):
                   "localDate": day.isoformat(), "status": status, "versions": row["versions"],
                   "inputRevision": row["input_revision"] if status == "ready" else None}
         options.append(option)
-        if period.includes(day) and (not session_ids or row["session_id"] in session_ids):
+        if session_ids and row["session_id"] not in session_ids:
+            continue
+        if period.includes(day):
             scoped.append(option)
-            if status == "ready":
-                sources.append({"jobId": str(row["id"]), "sessionId": str(row["session_id"]),
-                                "inputRevision": row["input_revision"], "localDate": day.isoformat()})
+            window_sources = sources
+        elif prior_period is not None and prior_period.includes(day):
+            window_sources = prior_sources
+        else:
+            continue
+        if status == "ready":
+            window_sources.append({"jobId": str(row["id"]), "sessionId": str(row["session_id"]),
+                                   "inputRevision": row["input_revision"], "localDate": day.isoformat()})
 
     result_scope = {"range": scope.range.model_dump(by_alias=True, mode="json"),
                     "timeZone": scope.timeZone, "behaviors": behaviors,
@@ -173,19 +191,22 @@ def overview(connection, owner, scope: OverviewScope, *, retry_failed=False):
     counts = {status: sum(row["status"] == status for row in scoped)
               for status in ("ready", "syncing", "unavailable")}
     invalid = sorted(set(result_scope["sessionIds"]) - {source["sessionId"] for source in sources})
+    contributors = sources + prior_sources if sources and not invalid else sources
     snapshot = {"scope": result_scope, "periodFrom": period.from_day.isoformat() if period.from_day else None,
                 "periodThrough": period.through.isoformat() if period.through else None,
                 "grouping": period.grouping, "options": options, "counts": counts,
                 "today": period.local_date(now).isoformat(),
                 "invalidSessionIds": invalid,
-                "sourceIds": [source["sessionId"] for source in sources],
-                "sourceRevision": revision_for(canonical(sources))}
+                "sourceIds": [source["sessionId"] for source in contributors],
+                "sourceRevision": revision_for(canonical(contributors))}
     if invalid or not sources:
         return {**snapshot, "state": "unavailable" if invalid else "empty"}
 
-    r_scope = {"buckets": period.buckets, "behaviors": behaviors, "compare": bool(session_ids)}
+    prior = ({"from": prior_period.from_day.isoformat(), "through": prior_period.through.isoformat()}
+             if prior_period else None)
+    r_scope = {"buckets": period.buckets, "behaviors": behaviors, "compare": bool(session_ids), "prior": prior}
     revision = revision_for(canonical({"method": METHOD, "scope": result_scope, "rScope": r_scope,
-                                       "sources": sources, "authority": authority}))
+                                       "sources": contributors, "authority": authority}))
     job = connection.execute(text("""
         SELECT id, state, result FROM rafiq_fixture.overview_jobs
         WHERE driver_id = :owner AND input_revision = :revision
@@ -200,11 +221,12 @@ def overview(connection, owner, scope: OverviewScope, *, retry_failed=False):
             INSERT INTO rafiq_fixture.overview_sources (overview_id, driver_id, source_id, position, local_day)
             VALUES (:id, :owner, :source, :position, :day)
         """), [{"id": job_id, "owner": owner, "source": UUID(source["jobId"]), "position": position,
-                "day": date.fromisoformat(source["localDate"])} for position, source in enumerate(sources)])
+                "day": date.fromisoformat(source["localDate"])} for position, source in enumerate(contributors)])
         return {**snapshot, "state": "pending", "jobId": str(job_id)}
     if job["state"] == "ready":
         result = job["result"]
-        if result.get("provenance", {}).get("inputRevision") == revision:
+        if (result.get("provenance", {}).get("inputRevision") == revision
+                and result["provenance"].get("methodVersion") == METHOD):
             return {**snapshot, "state": "ready", "result": result}
         return {**snapshot, "state": "failed"}
     if job["state"] == "failed":
