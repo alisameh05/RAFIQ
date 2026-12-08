@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { Fragment, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { canRetryRead, GateProblem, retryAfterTime, type GateRequest } from './session-contract';
 import './experiment-studio.css';
 
@@ -9,8 +9,26 @@ const base = '/analysis/studio';
 const studio = '/account/studio';
 const minimum = 10;
 const formatSigned = (value: number) => value > 0 ? '+' + value : String(value);
-const method = 'Two-sided paired permutation test';
-const pairUnit = 'One participant measured in both conditions';
+const studyMethods = {
+  pairedPermutation: {
+    label: 'Two-sided paired permutation test',
+    design: 'Paired',
+    unit: 'One participant measured in both conditions',
+    outcome: 'Compare the mean of each participant’s incident rate in the second condition minus their rate in the first condition.',
+    requirement: `Inference requires at least ${minimum} complete eligible pairs.`,
+    interval: '95% paired bootstrap percentile interval · 10,000 draws · Seed 20261120.',
+  },
+  fishersExact: {
+    label: 'Two-sided Fisher’s exact test',
+    design: 'Independent groups',
+    unit: 'One participant in a single group',
+    outcome: 'Compare the share of participants with at least one incident. Each group has different participants.',
+    requirement: `Inference requires at least ${minimum} eligible participants per arm.`,
+    interval: '95% Wilson interval for each arm’s proportion.',
+  },
+};
+const formatPercent = new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 6 }).format;
+type StudyMethod = keyof typeof studyMethods;
 
 type Condition = { conditionId: string; label: string };
 type Dataset = {
@@ -18,11 +36,12 @@ type Dataset = {
   version: string;
   name: string;
   conditions: Condition[];
+  methods: [StudyMethod];
 };
 type StudyInput = {
   datasetId: string;
   version: string;
-  method: 'pairedPermutation';
+  method: StudyMethod;
   conditionIds: [string, string];
 };
 type AcceptedInputs = StudyInput & {
@@ -31,14 +50,17 @@ type AcceptedInputs = StudyInput & {
   methodVersion: string;
   analysisVersion: string;
 };
+type Interval = { lower: number; upper: number };
 type Group = {
   conditionId: string;
+  incidentParticipants?: number | null;
+  interval?: Interval | null;
   measure: { status: 'available'; value: number; sampleSize: number }
     | { status: 'suppressed'; value: null; sampleSize: null };
 };
-type Inference = {
+type PairedInference = {
   estimate: { value: number; sampleSize: number };
-  interval: { lower: number; upper: number };
+  interval: Interval;
   pValue: number;
 };
 type StudyRun = {
@@ -48,7 +70,7 @@ type StudyRun = {
   retryable: boolean;
   result: {
     groups: Group[];
-    inference: Inference | null;
+    inference: PairedInference | { pValue: number } | null;
     limitations: string[];
     provenance: { inputRevision: string };
   } | null;
@@ -124,7 +146,8 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
   const [first, setFirst] = useState('');
   const [second, setSecond] = useState('');
   const [message, setMessage] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [operation, setOperation] = useState<'submit' | 'restore' | null>(null);
+  const submitting = operation !== null;
   const sending = useRef<AbortController | null>(null);
   const submission = useRef<{ input: string; key: string } | null>(null);
   const origin = useRef<{ id: string; scroll: number } | null>(null);
@@ -133,6 +156,7 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
   const dataset = catalog.load.state === 'ready'
     ? catalog.load.value.items.find((item) => item.datasetId === datasetId) : undefined;
   const duplicates = Boolean(first && second && first === second);
+  const method = dataset ? studyMethods[dataset.methods[0]] : undefined;
 
   useEffect(() => {
     if (!active) return;
@@ -161,14 +185,14 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
   async function submit() {
     if (!active || !dataset || !first || !second || duplicates || sending.current) return;
     const body: StudyInput = { datasetId: dataset.datasetId, version: dataset.version,
-      method: 'pairedPermutation', conditionIds: [first, second] };
+      method: dataset.methods[0], conditionIds: [first, second] };
     const input = JSON.stringify(body);
     const prior = submission.current;
     const key = prior?.input === input ? prior.key : crypto.randomUUID();
     submission.current = { input, key };
     const control = new AbortController();
     sending.current = control;
-    setSubmitting(true);
+    setOperation('submit');
     setMessage('');
     try {
       const run = await request(base + '/runs', control.signal, 'POST', body, { idempotencyKey: key }) as StudyRun;
@@ -181,7 +205,9 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
         setMessage('This dataset revision is unavailable. Choose an eligible dataset.');
         catalog.reload();
       } else if (error instanceof GateProblem && (error.status === 409 || error.status === 422)) {
-        setMessage('Check the dataset and choose two distinct supported conditions.');
+        setMessage(error.code === 'invalid_study_method'
+          ? 'The study method is unavailable for this dataset. Choose an eligible dataset.'
+          : 'Check the dataset and choose two distinct supported conditions.');
         submission.current = null;
       } else {
         setMessage('The submission could not be confirmed. Run study again to check the same request.');
@@ -189,25 +215,42 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
     } finally {
       if (sending.current === control) {
         sending.current = null;
-        setSubmitting(false);
+        setOperation(null);
       }
     }
   }
 
-  function loadSetup(run: StudyRun) {
-    const saved = run.acceptedInputs;
-    if (catalog.load.state !== 'ready' || !catalog.load.value.items.some(
-      (item) => item.datasetId === saved.datasetId && item.version === saved.version
-        && saved.conditionIds.every((id) => item.conditions.some((condition) => condition.conditionId === id)),
-    )) {
-      setMessage('This saved setup is unavailable.');
-      return;
+  async function loadSetup(run: StudyRun) {
+    if (!active || sending.current) return;
+    const control = new AbortController();
+    sending.current = control;
+    setOperation('restore');
+    setMessage('Checking saved setup…');
+    try {
+      const current = await request(base + '/runs/' + encodeURIComponent(run.job.jobId), control.signal) as StudyRun;
+      if (control.signal.aborted) return;
+      const saved = current.acceptedInputs;
+      if (catalog.load.state !== 'ready' || !catalog.load.value.items.some(
+        (item) => item.datasetId === saved.datasetId && item.version === saved.version && item.methods.includes(saved.method)
+          && saved.conditionIds.every((id) => item.conditions.some((condition) => condition.conditionId === id)),
+      )) {
+        setMessage('This saved setup is unavailable.');
+        return;
+      }
+      setDatasetId(saved.datasetId);
+      setFirst(saved.conditionIds[0]);
+      setSecond(saved.conditionIds[1]);
+      setMessage('Saved setup loaded.');
+      window.requestAnimationFrame(() => document.getElementById('study-dataset')?.focus());
+    } catch (error) {
+      if (control.signal.aborted) return;
+      setMessage(canRetryRead(error) ? 'Couldn’t check the saved setup. Try again.' : 'This saved setup is unavailable.');
+    } finally {
+      if (sending.current === control) {
+        sending.current = null;
+        setOperation(null);
+      }
     }
-    setDatasetId(saved.datasetId);
-    setFirst(saved.conditionIds[0]);
-    setSecond(saved.conditionIds[1]);
-    setMessage('Saved setup loaded.');
-    document.getElementById('study-dataset')?.focus();
   }
 
   function requestSavedSetup(run: StudyRun) {
@@ -216,7 +259,7 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
       setReplacement(run);
       confirmation.current?.showModal();
     } else {
-      loadSetup(run);
+      void loadSetup(run);
     }
   }
 
@@ -229,6 +272,7 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
   return <div className="studio-workspace">
     <section aria-labelledby="study-setup-heading">
       <h2 id="study-setup-heading">Study setup</h2>
+      <p role="status">{message}</p>
       {catalog.load.state === 'loading' && <p role="status">Loading study datasets…</p>}
       {catalog.load.state === 'error' && pageFailure(catalog.load.retryable, 'datasets', catalog.reload)}
       {catalog.load.state === 'ready' && (catalog.load.value.items.length ? (
@@ -245,14 +289,14 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
               {item.name}
             </option>)}
           </select>
-          {dataset && <>
+          {dataset && method && <>
             <dl className="studio-facts">
               <div><dt>Dataset revision</dt><dd>{dataset.version}</dd></div>
-              <div><dt>Design</dt><dd>Paired · Synthetic fixture</dd></div>
-              <div><dt>Observation unit</dt><dd>{pairUnit}</dd></div>
+              <div><dt>Design</dt><dd>{method.design} · Synthetic fixture</dd></div>
+              <div><dt>Observation unit</dt><dd>{method.unit}</dd></div>
             </dl>
             <fieldset aria-describedby={duplicates ? 'study-condition-error' : undefined} disabled={submitting}>
-              <legend>Conditions in comparison order</legend>
+              <legend>{dataset.methods[0] === 'fishersExact' ? 'Study arms in comparison order' : 'Conditions in comparison order'}</legend>
               <div className="studio-conditions">
                 <label>First condition
                   <select value={first} onChange={(event) => { setFirst(event.target.value); setMessage(''); }}>
@@ -273,18 +317,17 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
               </div>
               {duplicates && <p id="study-condition-error" role="alert">Choose two distinct conditions.</p>}
             </fieldset>
-            <p>Compare each participant’s incident rate in the second condition minus their rate in the first condition.</p>
+            <p>{method.outcome}</p>
             <p>Exploratory · α = 0.05</p>
-            <MethodDetails />
+            <MethodDetails method={dataset.methods[0]} />
           </>}
           <button className="entry-action" id="study-submit" disabled={!dataset || !first || !second || duplicates || submitting}>
-            {submitting ? 'Submitting…' : 'Run study'}
+            {operation === 'submit' ? 'Submitting…' : 'Run study'}
           </button>
         </form>
       ) : <p>No study datasets are available.</p>)}
       {catalog.load.state === 'ready' && catalog.load.value.nextCursor && <button type="button" onClick={catalog.more}
         disabled={catalog.loadingMore}>Load more datasets</button>}
-      <p role="status">{message}</p>
     </section>
     <section aria-labelledby="study-history-heading">
       <h2 id="study-history-heading">Saved studies</h2>
@@ -296,7 +339,7 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
           return <li key={run.job.jobId}>
             <h3>{run.acceptedInputs.datasetName}</h3>
             <p>{run.acceptedInputs.version} · {run.acceptedInputs.conditions.map((condition) => condition.label).join(' → ')}</p>
-            <p>{method} · {formatDate(run.createdAt)}</p>
+            <p>{studyMethods[run.acceptedInputs.method].label} · {formatDate(run.createdAt)}</p>
             <p>{statusLabel[run.job.state]}</p>
             <div className="studio-actions">
               <button id={id} type="button" onClick={() => open(run.job.jobId, id)} disabled={submitting}>Open study</button>
@@ -313,18 +356,19 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
         <button type="button" onClick={() => confirmation.current?.close()}>Keep editing</button>
         <button type="button" onClick={() => {
           confirmation.current?.close();
-          if (replacement) loadSetup(replacement);
+          if (replacement) void loadSetup(replacement);
         }}>Replace with saved setup</button>
       </div>
     </dialog>
   </div>;
 }
 
-function MethodDetails({ run }: { run?: StudyRun }) {
-  return <details>
+function MethodDetails({ method, run }: { method: StudyMethod; run?: StudyRun }) {
+  const details = studyMethods[method];
+  return <details key={method}>
     <summary>Method details</summary>
-    <p>{method} of the mean within-participant rate difference. Inference requires at least {minimum} complete pairs.</p>
-    <p>95% paired bootstrap percentile interval · 10,000 draws · Seed 20261120.</p>
+    <p>{details.label}. {details.requirement}</p>
+    <p>{details.interval}</p>
     {run && <>
       <p>Method version {run.acceptedInputs.methodVersion} · Analysis version {run.acceptedInputs.analysisVersion}</p>
       {run.result && <p className="studio-revision">Input revision {run.result.provenance.inputRevision}</p>}
@@ -376,6 +420,7 @@ function StudyResult({ id, request, back }: { id: string; request: GateRequest; 
   }
 
   const run = load.state === 'ready' ? load.value : null;
+  const method = run ? studyMethods[run.acceptedInputs.method] : null;
   return <section aria-labelledby="study-result-heading" className="studio-result">
     <button type="button" onClick={back}>Back to Experiment Studio</button>
     <h2 id="study-result-heading" ref={heading} tabIndex={-1}>Study result</h2>
@@ -384,19 +429,22 @@ function StudyResult({ id, request, back }: { id: string; request: GateRequest; 
       <p role="alert">{load.retryable ? 'Couldn’t read the study result.' : 'This study is unavailable.'}</p>
       {load.retryable && <button type="button" onClick={() => reload(false)}>Retry result read</button>}
     </>}
-    {run && <>
+    {run && method && <>
       <p role="status">{statusLabel[run.job.state]}</p>
       <dl className="studio-facts">
         <div><dt>Dataset</dt><dd>{run.acceptedInputs.datasetName} · {run.acceptedInputs.version}</dd></div>
-        <div><dt>Design</dt><dd>Paired · Synthetic fixture</dd></div>
-        <div><dt>Observation unit</dt><dd>{pairUnit}</dd></div>
-        <div><dt>Comparison</dt><dd>{run.acceptedInputs.conditions[1].label} minus {run.acceptedInputs.conditions[0].label}</dd></div>
+        <div><dt>Design</dt><dd>{method.design} · Synthetic fixture</dd></div>
+        <div><dt>Observation unit</dt><dd>{method.unit}</dd></div>
+        <div><dt>Analysis version</dt><dd>{run.acceptedInputs.analysisVersion}</dd></div>
+        <div><dt>Comparison</dt><dd>{run.acceptedInputs.method === 'fishersExact'
+          ? run.acceptedInputs.conditions.map((condition) => condition.label).join(' → ')
+          : run.acceptedInputs.conditions[1].label + ' minus ' + run.acceptedInputs.conditions[0].label}</dd></div>
       </dl>
-      <p>{method} · Exploratory · α = 0.05</p>
+      <p>{method.label} · Exploratory · α = 0.05</p>
       {run.job.state === 'failed' && <p>The calculation was unavailable.</p>}
       {run.retryable && <button type="button" onClick={() => reload(true)}>Retry calculation</button>}
       {run.result && <StudyEvidence run={run} />}
-      <MethodDetails run={run} />
+      <MethodDetails method={run.acceptedInputs.method} run={run} />
       {run.result && <p>Aggregate downloads aren’t available yet.</p>}
     </>}
   </section>;
@@ -404,32 +452,53 @@ function StudyResult({ id, request, back }: { id: string; request: GateRequest; 
 
 function StudyEvidence({ run }: { run: StudyRun }) {
   const result = run.result!;
+  const method = run.acceptedInputs.method;
+  const independent = method === 'fishersExact';
   const inference = result.inference;
+  const paired = inference && 'estimate' in inference ? inference : null;
+  const groups = result.groups.map((group) => ({
+    ...group,
+    label: run.acceptedInputs.conditions.find((condition) => condition.conditionId === group.conditionId)!.label,
+  }));
   return <>
-    {inference ? <IntervalPlot inference={inference} /> :
-      <p>Inference requires at least {minimum} complete eligible pairs. Available descriptive evidence appears below.</p>}
+    {paired && <IntervalPlot inference={paired} />}
+    {independent && inference && <ProportionPlot groups={groups} />}
+    {!inference && <p>{studyMethods[method].requirement} Available descriptive evidence appears below.</p>}
     <div className="studio-table" role="region" aria-label="Exact study values" tabIndex={0}>
       <table>
         <caption>Study evidence</caption>
         <thead><tr><th scope="col">Measure</th><th scope="col">Exact value</th><th scope="col">Sample</th></tr></thead>
         <tbody>
-          {result.groups.map((group) => <tr key={group.conditionId}>
-            <th scope="row">{run.acceptedInputs.conditions.find((condition) => condition.conditionId === group.conditionId)?.label}
-              {' mean participant incident rate'}</th>
-            <td>{group.measure.status === 'suppressed' ? 'Hidden to protect participant privacy.'
-              : group.measure.value + ' incidents per monitored hour'}</td>
-            <td>{group.measure.status === 'available' ? group.measure.sampleSize + ' participants' : 'Hidden'}</td>
-          </tr>)}
-          {inference && <>
+          {groups.map(({ conditionId, label, measure, interval, incidentParticipants }) => (
+            <Fragment key={conditionId}>
+              <tr>
+                <th scope="row">{label}{independent ? ' with at least one incident' : ' mean participant incident rate'}</th>
+                <td>{measure.status === 'suppressed' ? 'Hidden to protect participant privacy.'
+                  : independent ? formatPercent(measure.value) : measure.value + ' incidents per monitored hour'}</td>
+                <td>{measure.status === 'suppressed' ? 'Hidden' : independent
+                  ? `${incidentParticipants} of ${measure.sampleSize} participants` : measure.sampleSize + ' participants'}</td>
+              </tr>
+              {independent && inference && interval && measure.status === 'available' &&
+                <tr>
+                  <th scope="row">{label} 95% Wilson interval</th>
+                  <td>{formatPercent(interval.lower)} to {formatPercent(interval.upper)}</td>
+                  <td>{measure.sampleSize} participants</td>
+                </tr>}
+            </Fragment>
+          ))}
+          {paired && <>
             <tr><th scope="row">Mean paired difference</th>
-              <td>{formatSigned(inference.estimate.value)} incidents per monitored hour</td>
-              <td>{inference.estimate.sampleSize} complete pairs</td></tr>
+              <td>{formatSigned(paired.estimate.value)} incidents per monitored hour</td>
+              <td>{paired.estimate.sampleSize} complete pairs</td></tr>
             <tr><th scope="row">95% paired bootstrap interval</th>
-              <td>{formatSigned(inference.interval.lower)} to {formatSigned(inference.interval.upper)}</td>
-              <td>{inference.estimate.sampleSize} complete pairs</td></tr>
-            <tr><th scope="row">Permutation test p-value</th><td>{inference.pValue}</td>
-              <td>{inference.estimate.sampleSize} complete pairs</td></tr>
+              <td>{formatSigned(paired.interval.lower)} to {formatSigned(paired.interval.upper)}</td>
+              <td>{paired.estimate.sampleSize} complete pairs</td></tr>
+            <tr><th scope="row">Permutation test p-value</th><td>{paired.pValue}</td>
+              <td>{paired.estimate.sampleSize} complete pairs</td></tr>
           </>}
+          {independent && inference && <tr>
+            <th scope="row">Fisher’s exact test p-value</th><td>{inference.pValue}</td><td>Both arms</td>
+          </tr>}
         </tbody>
       </table>
     </div>
@@ -437,7 +506,29 @@ function StudyEvidence({ run }: { run: StudyRun }) {
   </>;
 }
 
-function IntervalPlot({ inference }: { inference: Inference }) {
+function ProportionPlot({ groups }: { groups: (Group & { label: string })[] }) {
+  return <figure className="studio-plot">
+    <figcaption>Participants with at least one incident · 95% Wilson intervals</figcaption>
+    {groups.map(({ conditionId, label, measure, interval, incidentParticipants }) => {
+      if (measure.status !== 'available' || !interval) return null;
+      const estimate = formatPercent(measure.value);
+      const bounds = `${formatPercent(interval.lower)} to ${formatPercent(interval.upper)}`;
+      return <div key={conditionId} role="img"
+        aria-label={`${label}, ${estimate}, ${incidentParticipants} of ${measure.sampleSize} participants; 95% Wilson interval ${bounds}`}>
+        <p aria-hidden="true">{label} · {estimate} · {bounds}</p>
+        <div className="studio-plot-axis" aria-hidden="true">
+          <div className="studio-plot-interval" style={{
+            left: formatPercent(interval.lower), width: formatPercent(interval.upper - interval.lower),
+          }} />
+          <div className="studio-plot-estimate" style={{ left: estimate }} />
+        </div>
+      </div>;
+    })}
+    <div className="studio-plot-labels" aria-hidden="true"><span>0%</span><span>50%</span><span>100%</span></div>
+  </figure>;
+}
+
+function IntervalPlot({ inference }: { inference: PairedInference }) {
   const { interval, estimate } = inference;
   const bound = Math.max(1, Math.abs(interval.lower), Math.abs(interval.upper), Math.abs(estimate.value)) * 1.125;
   const position = (value: number) => (value / bound + 1) * 50;

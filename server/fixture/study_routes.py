@@ -1,4 +1,4 @@
-"""Authenticated local/CI endpoints for the versioned paired study fixture."""
+"""Authenticated local/CI endpoints for the versioned synthetic study fixtures."""
 
 from typing import Annotated
 from uuid import UUID
