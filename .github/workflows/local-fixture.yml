@@ -9,7 +9,7 @@ permissions:
 jobs:
   fixture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       COMPOSE_PROJECT_NAME: fixture-${{ github.run_id }}-${{ github.run_attempt }}
       COMPOSE_ENV_FILES: .env.fixture.example
@@ -251,10 +251,34 @@ jobs:
           curl --fail --silent --show-error \
             -H 'Authorization: Bearer local-driver-a' http://127.0.0.1:8000/api/v1/local-fixtures/current \
             | jq -e '.status == "completed" and .result == {"version":1,"method":"synthetic-mean-v1","count":3,"mean":4}'
-      - name: Render and compare PDF and Word from the persisted fixture
+      - name: Install document verification tools
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libreoffice-writer poppler-utils fontconfig fonts-dejavu-core
+          runner_sources=/etc/apt/sources.list.d/ubuntu.sources
+          sources="$(mktemp --suffix=.sources)"
+          trap 'rm -f -- "$sources"' EXIT
+          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
+            -o Acquire::Retries=1 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10)
+          packages=(libreoffice-writer poppler-utils fontconfig fonts-dejavu-core)
+
+          download_tools() {
+            sudo timeout --kill-after=5s 75s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update &&
+              sudo timeout --kill-after=5s 150s apt-get "${apt_options[@]}" install \
+                --download-only -y --no-install-recommends "${packages[@]}"
+          }
+
+          # Keep the runner's suites and signing key while avoiding its regional archive first.
+          sed -E 's@https?://([[:alnum:].-]+\.)?archive\.ubuntu\.com/ubuntu@https://archive.ubuntu.com/ubuntu@g' \
+            "$runner_sources" > "$sources"
+          if ! download_tools; then
+            echo "::warning::Ubuntu archive download failed or timed out. Retrying with the runner's Ubuntu mirror."
+            cp -- "$runner_sources" "$sources"
+            download_tools
+          fi
+          sudo apt-get "${apt_options[@]}" install --no-download -y --no-install-recommends "${packages[@]}"
+      - name: Render and compare PDF and Word from the persisted fixture
+        timeout-minutes: 8
+        run: |
           docker compose --profile render build renderer
           bash ops/fixture-render/smoke.sh
       - name: Upload synthetic render evidence
