@@ -16,7 +16,8 @@ SOURCES = "/api/v1/analysis/what-if/sources"
 SERIES = "fixture-what-if-series-v1"
 
 
-def retained_session(client, headers, owner, *, age=1, series=SERIES, incomplete=False, versions=VERSIONS):
+def retained_session(client, headers, owner, *, age=1, series=SERIES, incomplete=False, versions=VERSIONS,
+                     labels=None):
     session_id, device = str(uuid4()), str(uuid4())
     path = f"{SESSIONS}/{session_id}"
     started = datetime.now(timezone.utc) - timedelta(minutes=age)
@@ -44,6 +45,9 @@ def retained_session(client, headers, owner, *, age=1, series=SERIES, incomplete
 
     samples = [{"atMs": at, "code": "drowsinessScore", "value": 0.72, "unit": "score"}
                for at in range(0, 1100, 100) if not incomplete or at != 700]
+    if labels is not None:
+        for sample in samples:
+            sample["referenceLabel"] = labels.get(sample["atMs"])
     records = [
         record("observationInterval", 1100, startMs=0, endMs=1100, status="usable",
                observableBehaviors=["drowsiness"], reason=None),

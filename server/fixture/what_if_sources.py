@@ -20,6 +20,7 @@ from fixture.sessions import SessionProblem, timestamp
 from fixture.sync import FIXTURE_WRAP_KEY, decode_token, encode_token
 
 SERIES_VERSION = "fixture-what-if-series-v1"
+LABELED_SERIES_VERSION = "fixture-what-if-labeled-series-v1"
 CADENCE_MS = 100
 MIN_SAMPLES = 10
 MAX_ELAPSED_MS = 600_000
@@ -43,11 +44,12 @@ SOURCE_ROWS = f"""
             AND i.kind = 'measurement' AND r.status = 'committed'
       )
 """
-THRESHOLD_CATALOG = {
-    "drowsiness": ("drowsinessScore", Decimal("0.80")),
-    "phoneUse": ("phoneUseScore", Decimal("0.85")),
+# A fixture source records the policy version, which fixes its baseline at admission.
+RECORDED_SCORE_POLICIES = {
+    "fixture-policy-1": {"drowsiness": Decimal("0.80"), "phoneUse": Decimal("0.85")},
 }
-SCORE_TO_BEHAVIOR = {code: behavior for behavior, (code, _) in THRESHOLD_CATALOG.items()}
+SCORE_TO_BEHAVIOR = {"drowsinessScore": "drowsiness", "phoneUseScore": "phoneUse"}
+THRESHOLD_BEHAVIORS = frozenset(SCORE_TO_BEHAVIOR.values())
 
 
 def source_unavailable():
@@ -93,49 +95,78 @@ def read_observation(item, end_ms, elapsed):
     return Observation(start, end, frozenset(codes))
 
 
-def add_measurements(item, end_ms, elapsed, recorded):
+def add_measurements(item, end_ms, elapsed, recorded, series_versions):
     samples = item["samples"]
-    require(item["seriesVersion"] == SERIES_VERSION and end_ms is None
+    version = item["seriesVersion"]
+    require(version in (SERIES_VERSION, LABELED_SERIES_VERSION))
+    series_versions.add(version)
+    require(len(series_versions) == 1 and end_ms is None
             and type(samples) is list and 1 <= len(samples) <= MAX_SAMPLES_PER_RECORD)
     previous = -1
     for sample in samples:
-        require(set(sample) == {"atMs", "code", "unit", "value"})
+        fields = {"atMs", "code", "unit", "value"}
+        if version == LABELED_SERIES_VERSION:
+            fields.add("referenceLabel")
+        require(type(sample) is dict and sample.keys() == fields)
+        reference = sample.get("referenceLabel")
+        label = reference if type(reference) is bool else None
         at, score = sample["atMs"], sample["value"]
         behavior = SCORE_TO_BEHAVIOR[sample["code"]]
         require(type(at) is int and previous < at < elapsed and at % CADENCE_MS == 0
                 and sample["unit"] == "score" and type(score) in (int, float) and 0 <= score <= 1
                 and at not in recorded[behavior])
-        recorded[behavior].add(at)
+        recorded[behavior][at] = {"atMs": at, "score": score, "label": label}
         previous = at
 
 
-def adjustable_thresholds(owner, source, rows):
+def prepare_measurements(owner, source, rows):
     elapsed = source.elapsed_ms
     aad = {"ownerId": str(owner), "sessionId": str(source.id), "deviceId": str(source.device_id),
            "keyId": str(source.key_id)}
     key = AESGCM(aes_key_unwrap(FIXTURE_WRAP_KEY, decode_token(source.wrapped_key)))
     observations = []
-    recorded = {behavior: set() for behavior in THRESHOLD_CATALOG}
+    recorded = {behavior: {} for behavior in THRESHOLD_BEHAVIORS}
+    series_versions = set()
     for row in rows:
         item = decode_record(key, aad, row, source.versions)
         if row.kind == "observationInterval":
             observations.append(read_observation(item, row.end_ms, elapsed))
         else:
-            add_measurements(item, row.end_ms, elapsed, recorded)
+            add_measurements(item, row.end_ms, elapsed, recorded, series_versions)
     end = 0
-    expected = {behavior: set() for behavior in THRESHOLD_CATALOG}
+    expected = {behavior: set() for behavior in THRESHOLD_BEHAVIORS}
+    exposure = dict.fromkeys(THRESHOLD_BEHAVIORS, 0)
+    segment = dict.fromkeys(THRESHOLD_BEHAVIORS, 0)
+    prior = frozenset()
     for interval in sorted(observations, key=lambda value: value.start):
         require(interval.start == end)
         end = interval.end
         first_tick = -(-interval.start // CADENCE_MS) * CADENCE_MS
-        for behavior in interval.observable & THRESHOLD_CATALOG.keys():
-            expected[behavior].update(range(first_tick, end, CADENCE_MS))
-    require(end == elapsed and all(recorded[key] <= expected[key] for key in recorded))
-    return [
+        for behavior in interval.observable & THRESHOLD_BEHAVIORS:
+            if behavior not in prior:
+                segment[behavior] += 1
+            ticks = range(first_tick, end, CADENCE_MS)
+            expected[behavior].update(ticks)
+            exposure[behavior] += interval.end - interval.start
+            for tick in ticks:
+                if tick in recorded[behavior]:
+                    recorded[behavior][tick]["segment"] = segment[behavior]
+        prior = interval.observable
+    require(end == elapsed and all(recorded[key].keys() <= expected[key] for key in recorded))
+    thresholds = [
         {"behavior": behavior, "min": 0, "max": 1, "step": 0.01, "precision": 2, "initial": float(initial)}
-        for behavior, (_, initial) in THRESHOLD_CATALOG.items()
-        if len(expected[behavior]) >= MIN_SAMPLES and recorded[behavior] == expected[behavior]
+        for behavior, initial in RECORDED_SCORE_POLICIES[source.versions["policy"]].items()
+        if len(expected[behavior]) >= MIN_SAMPLES and recorded[behavior].keys() == expected[behavior]
     ]
+    if not thresholds:
+        raise IncompatibleSeries()
+    evidence = {
+        row["behavior"]: {
+            "observableMs": exposure[row["behavior"]],
+            "samples": [sample for _, sample in sorted(recorded[row["behavior"]].items())],
+        } for row in thresholds
+    }
+    return thresholds, next(iter(series_versions)), evidence
 
 
 def project(connection, owner, source):
@@ -150,10 +181,8 @@ def project(connection, owner, source):
     if not rows or len(rows) > MAX_RECORDS:
         return None
     try:
-        thresholds = adjustable_thresholds(owner, source, rows)
+        thresholds, version, evidence = prepare_measurements(owner, source, rows)
     except (ValueError, KeyError, TypeError, InvalidTag, InvalidUnwrap):
-        return None
-    if not thresholds:
         return None
     digest = sha256(source.finalization_fingerprint.encode())
     for row in rows:
@@ -161,24 +190,31 @@ def project(connection, owner, source):
         digest.update(sha256(row.payload.encode()).digest())
     return {
         "sessionId": str(source.id), "startedAt": timestamp(source.started_at),
-        "versions": source.versions, "seriesVersion": SERIES_VERSION, "sourceRevision": "sha256:" + digest.hexdigest(),
-        "hasReferenceLabels": False, "thresholds": thresholds,
+        "versions": source.versions, "seriesVersion": version, "sourceRevision": "sha256:" + digest.hexdigest(),
+        "hasReferenceLabels": any(sample["label"] is not None for row in evidence.values() for sample in row["samples"]),
+        "thresholds": thresholds,
         "adjustableBehaviors": [entry["behavior"] for entry in thresholds],
-    }
+    }, evidence
 
 
-def read_source(connection, owner, session_id):
+def read_evidence(connection, owner, session_id, *, lock=False):
     try:
         reference = UUID(session_id)
     except ValueError:
         raise source_unavailable() from None
+    locking = "FOR SHARE OF s" if lock else ""
     source = connection.execute(text(f"""
-        SELECT {SOURCE_FIELDS} {SOURCE_ROWS} AND s.id = :session
+        SELECT {SOURCE_FIELDS} {SOURCE_ROWS} AND s.id = :session {locking}
     """), {"owner": owner, "versions": canonical(FIXTURE_VERSIONS), "session": reference}).one_or_none()
     result = project(connection, owner, source) if source is not None else None
     if result is None:
         raise source_unavailable()
-    return result
+    display, evidence = result
+    return display, evidence, source.finalization_fingerprint
+
+
+def read_source(connection, owner, session_id):
+    return read_evidence(connection, owner, session_id)[0]
 
 
 def parse_cursor(cursor, secret, owner):
@@ -219,7 +255,7 @@ def list_sources(connection, owner, secret, limit, cursor):
         if result is not None and len(items) == limit:
             return {"items": items, "nextCursor": page_cursor(secret, owner, last_scanned)}
         if result is not None:
-            items.append(result)
+            items.append(result[0])
         last_scanned = source
     return {
         "items": items,
@@ -238,7 +274,7 @@ def validate_thresholds(source, draft):
         raise source_unavailable()
     thresholds = draft["thresholds"]
     eligible = {row["behavior"]: row for row in source["thresholds"]}
-    if type(thresholds) is not list or not 1 <= len(thresholds) <= len(THRESHOLD_CATALOG):
+    if type(thresholds) is not list or not 1 <= len(thresholds) <= len(THRESHOLD_BEHAVIORS):
         invalid("/thresholds", "invalid")
     seen = set()
     for index, row in enumerate(thresholds):

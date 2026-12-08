@@ -17,6 +17,7 @@ export type ClerkSignIn = ReturnType<typeof useSignIn>['signIn'];
 type Props = {
   entry: EntryContext;
   recover: boolean;
+  comparison?: string;
   registrationOpen: boolean;
   supportContact?: string;
   googleOrigin?: string;
@@ -25,16 +26,16 @@ type Props = {
   appleReturn?: SocialResult;
 };
 
-export function DriverAccess({ entry, recover, ...props }: Props) {
+export function DriverAccess({ entry, recover, comparison, ...props }: Props) {
   const { isLoaded, isSignedIn } = useAuth();
   const { signIn } = useSignIn();
   if (!isLoaded || !signIn) return <p role="status">Loading secure account access…</p>;
-  if (isSignedIn) return <Link href={accountPath(entry)}>Check account status</Link>;
+  if (isSignedIn) return <Link href={comparison ?? accountPath(entry)}>Check account status</Link>;
   return recover ? <RecoverAccess signIn={signIn} entry={entry} />
-    : <PasswordSignIn signIn={signIn} entry={entry} {...props} />;
+    : <PasswordSignIn signIn={signIn} entry={entry} comparison={comparison} {...props} />;
 }
 
-function PasswordSignIn({ signIn, entry, registrationOpen, supportContact, googleOrigin, googleReturn, appleOrigin, appleReturn }: Omit<Props, 'recover'>
+function PasswordSignIn({ signIn, entry, comparison, registrationOpen, supportContact, googleOrigin, googleReturn, appleOrigin, appleReturn }: Omit<Props, 'recover'>
   & { signIn: ClerkSignIn }) {
   const { pending, throttled, run } = useEntryRequest();
   const [socialPending, setSocialPending] = useState(false);
@@ -69,7 +70,7 @@ function PasswordSignIn({ signIn, entry, registrationOpen, supportContact, googl
       navigate: ({ session, decorateUrl }) => {
         if (!session || session.currentTask) return;
         navigating = true;
-        window.location.assign(decorateUrl(accountPath(entry, verified)));
+        window.location.assign(decorateUrl(comparison ?? accountPath(entry, verified)));
       },
     }));
     return navigating;
