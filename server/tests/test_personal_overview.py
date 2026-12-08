@@ -7,7 +7,8 @@ import shutil
 import pytest
 
 from fixture.analytics_worker import run_r
-from fixture.personal_overview import OverviewRequest, resolve_period
+from fixture.overview_worker import OverviewSource, validate_overview
+from fixture.personal_overview import METHOD, OverviewRequest, preceding_period, resolve_period
 
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "personal_overview.R"
 UTC = timezone.utc
@@ -69,7 +70,7 @@ def test_r_pools_exposure_and_matches_any_behavior_without_double_counting():
         "behaviors": ["drowsiness", "phoneUse", "eating"], "compare": True,
     }
     sources = [session("a", 15, "2026-10-03", 2), session("b", 30, "2026-10-05", 1)]
-    request = {"schemaVersion": 1, "kind": "personalOverview", "methodVersion": "personal-overview-v1",
+    request = {"schemaVersion": 1, "kind": "personalOverview", "methodVersion": "personal-overview-v2",
                "inputRevision": "fixture", "inputs": {"scope": scope}}
 
     def run(behaviors):
@@ -83,6 +84,12 @@ def test_r_pools_exposure_and_matches_any_behavior_without_double_counting():
                 "behaviorMs": 60000, "behaviorShare": 60000 / 2700000, "observableSessions": 2}
     for key, value in expected.items():
         assert result["kpis"][key] == pytest.approx(value)
+    assert result["comparison"][0]["kpis"]["behaviorMs"] == 50000
+    assert result["overlaps"] == [
+        {"left": "drowsiness", "right": "phoneUse", "incidents": 1, "jointSessions": 2},
+        {"left": "drowsiness", "right": "eating", "incidents": None, "jointSessions": 0},
+        {"left": "phoneUse", "right": "eating", "incidents": None, "jointSessions": 0},
+    ]
     assert result["trend"][1]["incidentRate"] is None
     assert result["trend"][1]["monitoredMs"] == 0
     assert result["comparison"][0]["kpis"]["incidentRate"] == 8
@@ -105,3 +112,134 @@ def test_r_pools_exposure_and_matches_any_behavior_without_double_counting():
     for source in sources:
         source["detections"][0]["measurements"] = ["a" * 560_000]
     assert run(["drowsiness", "phoneUse", "eating"]) == result
+
+
+def test_previous_window_uses_equal_inclusive_local_days_and_all_history_withholds():
+    now = datetime(2026, 11, 2, tzinfo=UTC)
+    scope = OverviewRequest.model_validate({"scope": {"timeZone": "America/New_York", "range": {
+        "kind": "custom", "from": "2026-10-31", "through": "2026-11-02",
+    }}}).scope
+    prior = preceding_period(scope, resolve_period(scope, now, []))
+    assert prior.zone.key == "America/New_York"
+    assert (prior.from_day, prior.through) == (date(2026, 10, 28), date(2026, 10, 30))
+    history = OverviewRequest.model_validate({"scope": {"timeZone": "UTC", "range": {"kind": "allHistory"}}}).scope
+    assert preceding_period(history, resolve_period(history, now, [now])) is None
+
+
+def analyze(sources, *, prior=None):
+    behaviors = ["drowsiness", "phoneUse", "eating"]
+    scope = {"buckets": [["2026-10-03", "2026-10-03"]], "behaviors": behaviors, "compare": False, "prior": prior}
+    request = {"schemaVersion": 1, "kind": "personalOverview", "methodVersion": METHOD,
+               "inputRevision": "fixture", "inputs": {"scope": scope}}
+    frames = [(json.dumps(row) + "\n").encode() for row in [request, *sources]]
+    response = run_r(iter(frames), 20, script=R_SCRIPT)
+    records = []
+    for source in sources:
+        observed = {code: sum(interval["endMs"] - interval["startMs"] for interval in source["intervals"]
+                              if code in interval["observableBehaviors"]) for code in behaviors}
+        usable = sum(interval["endMs"] - interval["startMs"] for interval in source["intervals"]
+                     if interval["state"] == "usable")
+        monitored = source["elapsedMs"] - sum(interval["endMs"] - interval["startMs"]
+                                               for interval in source["intervals"]
+                                               if interval["state"] == "deliberatePause")
+        records.append(OverviewSource(source, monitored, usable, observed))
+    return validate_overview(response, "fixture", scope, records)
+
+
+def interval(start, end, state="usable", behaviors=("drowsiness", "phoneUse")):
+    return {"startMs": start, "endMs": end, "state": state, "observableBehaviors": list(behaviors)}
+
+
+@pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript is required")
+def test_overlap_requires_positive_joint_observation_and_counts_the_incident_once():
+    actual = session("actual", 15, "2026-10-03", 2)
+    actual["detections"].pop()
+    actual["incidents"].pop()
+    actual["warnings"].pop()
+    result = analyze([actual])
+    assert result["kpis"]["behaviorMs"] == 40000
+    assert result["overlaps"][0] == {"left": "drowsiness", "right": "phoneUse", "jointSessions": 1, "incidents": 1}
+
+    # A second intersecting constituent still belongs to the same incident.
+    actual["detections"].append({"detectionId": "another", "behavior": "phoneUse", "startMs": 41000, "endMs": 59000})
+    actual["incidents"][0]["detectionIds"].append("another")
+    assert analyze([actual])["overlaps"][0]["incidents"] == 1
+    actual["intervals"] = [interval(0, 41000, behaviors=("drowsiness",)),
+                           interval(41000, 50000, behaviors=("phoneUse",)),
+                           interval(50000, 900000)]
+    assert analyze([actual])["overlaps"][0]["incidents"] == 0
+    actual["intervals"].pop()
+    actual["intervals"].append(interval(50000, 900000, behaviors=("phoneUse",)))
+    assert analyze([actual])["overlaps"][0]["incidents"] is None
+
+
+@pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript is required")
+def test_elapsed_bands_pool_exposure_and_use_the_monitored_clock_at_each_edge():
+    long = session("long", 61, "2026-10-03", 0)
+    long["elapsedMs"] = 3720000
+    long["intervals"] = [interval(0, 120000), interval(120000, 180000, "deliberatePause", ()),
+                         interval(180000, 300000, "observationLoss", ()), interval(300000, 3720000)]
+    for index, start in enumerate((359999, 360000, 959999, 960000, 1859999, 1860000, 3659999, 3660000)):
+        key = str(index)
+        long["detections"].append({"detectionId": key, "behavior": "drowsiness", "startMs": start, "endMs": start + 1})
+        long["incidents"].append({"incidentId": key, "startMs": start, "endMs": start + 1, "detectionIds": [key]})
+    short = session("short", 5, "2026-10-03", 0)
+    bands = analyze([long, short])["bands"]
+    assert [band["incidents"] for band in bands] == [1, 2, 2, 2, 1]
+    assert [band["monitoredMs"] for band in bands] == [600000, 600000, 900000, 1800000, 60000]
+    assert [band["sessions"] for band in bands] == [2, 1, 1, 1, 1]
+    assert [band["coverage"] for band in bands] == [0.8, 1, 1, 1, 1]
+    assert [band["incidentRate"] for band in bands] == [6, 12, 8, 4, 60]
+    no_exposure = analyze([short])["bands"]
+    assert no_exposure[0]["incidentRate"] == 0
+    assert no_exposure[1]["incidentRate"] is None
+
+    gap = session("gap", 15, "2026-10-03", 0)
+    gap["intervals"] = [interval(0, 300000, behaviors=()),
+                        interval(300000, 900000, "observationLoss", ())]
+    missing = analyze([gap])["bands"]
+    assert [(band["coverage"], band["sessions"], band["observableSessions"], band["incidentRate"])
+            for band in missing[:2]] == [(1, 1, 0, None), (0, 1, 0, None)]
+
+
+@pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript is required")
+@pytest.mark.parametrize(("monitored", "usable", "prior_model", "reason"), [
+    (899999, 899999, "m1", "priorLowExposure"),
+    (900000, 809999, "m1", "priorLowCoverage"),
+    (900000, 810000, "m1", None),
+    (900000, 810000, "m2", "versionsUnverified"),
+])
+def test_period_gate_preserves_figures_and_uses_absolute_change_from_a_measured_zero(monitored, usable, prior_model, reason):
+    current = session("current", 15, "2026-10-03", 1)
+    current["intervals"] = [interval(0, 810000), interval(810000, 900000, "observationLoss", ())]
+    prior = session("prior", 15, "2026-10-02", 0)
+    prior["elapsedMs"] = monitored
+    prior["versions"]["model"] = prior_model
+    prior["intervals"] = [interval(0, usable)]
+    if usable < monitored:
+        prior["intervals"].append(interval(usable, monitored, "observationLoss", ()))
+    result = analyze([current, prior], prior={"from": "2026-10-02", "through": "2026-10-02"})
+    assert result["kpis"]["incidentRate"] == 4
+    assert result["kpis"]["coverage"] == 0.9
+    assert result["periodComparison"]["prior"]["kpis"]["incidentRate"] == 0
+    assert result["periodComparison"]["findings"][0] == {
+        "metric": "incidentRate", "reason": reason, "absoluteChange": 4 if reason is None else None,
+        "relativeChange": None,
+    }
+
+
+@pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript is required")
+def test_period_findings_distinguish_no_window_empty_prior_and_unavailable_values():
+    current = session("current", 15, "2026-10-03", 1)
+    result = analyze([current])
+    assert result["periodComparison"]["prior"] is None
+    assert result["periodComparison"]["findings"][0]["reason"] == "noPriorWindow"
+    window = {"from": "2026-10-02", "through": "2026-10-02"}
+    result = analyze([current], prior=window)
+    assert result["periodComparison"]["prior"]["kpis"]["sessions"] == 0
+    assert result["periodComparison"]["findings"][0]["reason"] == "priorNoSessions"
+    cue_gap = session("prior", 15, "2026-10-02", 0)
+    cue_gap["intervals"] = [interval(0, 900000, behaviors=())]
+    result = analyze([current, cue_gap], prior=window)
+    assert result["periodComparison"]["prior"]["kpis"]["coverage"] == 1
+    assert result["periodComparison"]["findings"][0]["reason"] == "unavailableValue"

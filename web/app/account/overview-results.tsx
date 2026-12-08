@@ -5,38 +5,8 @@ import { privatePath } from '../account-entry/return';
 import { behaviorNames, rangeNames, sessionDate, sessionScopeLabel, trendMetrics, trendNames, type BehaviorRow, type Kpis,
   type ReadySnapshot, type Snapshot, type TrendMetric, type TrendPoint } from './overview-contract';
 import { sessionHref } from './session-contract';
-
-function exact(value: number) {
-  return value.toLocaleString(undefined, { maximumSignificantDigits: 21 });
-}
-
-function quantity(value: number | null, unit: string) {
-  return value === null ? 'Unavailable' : exact(value) + ' ' + unit;
-}
-
-function ratio(value: number | null) {
-  return value === null ? 'Unavailable' : (value * 100).toLocaleString(undefined, { maximumFractionDigits: 3 }) + '% (' + exact(value) + ' ratio)';
-}
-
-function coverage(metric: Kpis) {
-  return ratio(metric.coverage) + (metric.coverage !== null && metric.coverage < 0.9 ? ' · Low coverage' : '');
-}
-
-function availability(metric: Kpis) {
-  return !metric.monitoredMs ? 'No monitored exposure' : !metric.observableSessions ? 'No usable observations' : '';
-}
-
-function exposure(metric: Kpis) {
-  const hours = (metric.monitoredMs / 3_600_000).toLocaleString(undefined, { maximumFractionDigits: 3 });
-  return hours + ' monitored hours · ' + quantity(metric.monitoredMs, 'ms');
-}
-
-function trendValue(metric: TrendMetric, values: Kpis) {
-  const value = values[metric];
-  if (value === null) return 'Unavailable · ' + availability(values);
-  if (metric === 'behaviorShare') return ratio(value);
-  return quantity(value, trendNames[metric].toLowerCase());
-}
+import { coverage, exact, exposure, quantity, ratio, trendValue } from './overview-format';
+import { OverviewJump, OverviewPatterns } from './overview-patterns';
 
 function kpiRows(metric: Kpis) {
   return [
@@ -73,9 +43,13 @@ function bucketLabel(point: TrendPoint, grouping: Snapshot['grouping']) {
 
 function sourceVersions(snapshot: ReadySnapshot) {
   const ids = new Set(snapshot.sourceIds);
-  return snapshot.options.filter(option => ids.has(option.sessionId)).map(({ localDate, versions }) => ({
-    localDate, label: 'Catalog ' + versions.catalog + ' · Model ' + versions.model + ' · Policy ' + versions.policy,
-  }));
+  const { periodFrom, periodThrough } = snapshot;
+  if (!periodFrom || !periodThrough) return [];
+  return snapshot.options
+    .filter(option => ids.has(option.sessionId) && option.localDate >= periodFrom && option.localDate <= periodThrough)
+    .map(({ localDate, versions }) => ({
+      localDate, label: 'Catalog ' + versions.catalog + ' · Model ' + versions.model + ' · Policy ' + versions.policy,
+    }));
 }
 
 function PeriodTrend({ snapshot }: { snapshot: ReadySnapshot }) {
@@ -111,7 +85,9 @@ function PeriodTrend({ snapshot }: { snapshot: ReadySnapshot }) {
   return <section aria-labelledby="overview-trend">
     <div className="overview-section-header">
       <h2 id="overview-trend">Period trend</h2>
-      <a href="#overview-compare">Compare sessions</a>
+      <nav aria-label="Analysis sections">
+        <OverviewJump target="overview-compare" label="Compare sessions" /> · <OverviewJump target="overview-findings" label="Findings" />
+      </nav>
     </div>
     <fieldset className="overview-controls">
       <legend>Measure</legend>
@@ -180,9 +156,9 @@ function SessionComparison({ snapshot, onOpenSession }: {
     const option = snapshot.options.find(option => option.sessionId === result.sessionId);
     return option ? [{ ...result, option, rows: kpiRows(result.kpis) }] : [];
   });
-  return <section aria-labelledby="overview-compare">
+  return <section aria-labelledby="overview-compare-title" id="overview-compare" tabIndex={-1}>
     <div className="overview-section-header">
-      <h2 id="overview-compare">Compare sessions</h2>
+      <h2 id="overview-compare-title">Compare sessions</h2>
       <Link href={privatePath('sessions')} prefetch={false}>Back to Sessions</Link>
     </div>
     {columns.length < 2 ? <p>Choose two to four ready sessions in the Sessions filter to compare.</p>
@@ -215,7 +191,7 @@ function SessionComparison({ snapshot, onOpenSession }: {
 export function OverviewResults({ snapshot, onOpenSession }: {
   snapshot: ReadySnapshot; onOpenSession: (sessionId: string) => void;
 }) {
-  const { kpis, behaviors, provenance } = snapshot.result;
+  const { kpis, provenance } = snapshot.result;
   return <>
     <section aria-label="Overview metrics" className="session-kpis">
       {kpiRows(kpis).map(row => <article key={row.name}>
@@ -224,25 +200,12 @@ export function OverviewResults({ snapshot, onOpenSession }: {
     </section>
     <PeriodTrend snapshot={snapshot} />
     <SessionComparison snapshot={snapshot} onOpenSession={onOpenSession} />
-    <section aria-labelledby="overview-behavior">
-      <h2 id="overview-behavior">Behavior eligibility</h2>
-      <div className="overview-table-scroll" tabIndex={0} role="region" aria-label="Behavior eligibility table">
-        <table aria-label="Behavior breakdown">
-          <thead><tr><th scope="col">Behavior</th><th scope="col">Observation coverage</th>
-            <th scope="col">Detections, duration and eligible sessions</th></tr></thead>
-          <tbody>{behaviors.map(row => <tr key={row.behavior}>
-            <th scope="row">{behaviorNames[row.behavior]}</th>
-            <td>{ratio(row.coverage)} · {quantity(row.usableMs, 'usable ms')}</td>
-            <td>{behaviorCell(row)}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>
-      <details><summary>Analysis method</summary>
-        <p>Validated R method {provenance.methodVersion} · Observation unit per session</p>
-        <p>Input revision {provenance.inputRevision}</p>
-        <ul>{[...new Set(sourceVersions(snapshot).map(version => version.label))]
-          .map(label => <li key={label}>{label}</li>)}</ul>
-      </details>
-    </section>
+    <OverviewPatterns snapshot={snapshot} />
+    <details><summary>Analysis method</summary>
+      <p>Validated R method {provenance.methodVersion} · Observation unit per session</p>
+      <p>Input revision {provenance.inputRevision}</p>
+      <ul>{[...new Set(sourceVersions(snapshot).map(version => version.label))]
+        .map(label => <li key={label}>{label}</li>)}</ul>
+    </details>
   </>;
 }

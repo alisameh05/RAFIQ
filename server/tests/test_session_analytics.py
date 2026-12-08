@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
@@ -594,3 +594,69 @@ def test_overview_reuses_a_validated_scope_and_withdraws_deleted_comparisons(acc
     assert withdrawn["state"] == "unavailable" and "result" not in withdrawn
     assert withdrawn["invalidSessionIds"] == [ids[0]]
     assert ids[0] not in [option["sessionId"] for option in withdrawn["options"]]
+
+
+def test_overview_keeps_prior_evidence_in_the_same_owner_and_filter_scope(accounts, published_conditions, worker, admin):
+    client, session, _ = accounts
+    driver, owner = admitted_driver(client, session)
+    other, other_owner = admitted_driver(client, session)
+
+    def publish(headers, account):
+        path, job = queue_analysis(client, headers, account)
+        assert process_analysis_claim(worker, claim_for(worker, job)) == "ready"
+        return path.removesuffix("/analytics")
+
+    current, selected = [publish(driver, owner) for _ in range(2)]
+    prior = publish(driver, owner)
+    outside = publish(driver, owner)
+    unowned = publish(other, other_owner)
+
+    def session_id(path):
+        return path.rsplit("/", 1)[1]
+
+    with admin.begin() as connection:
+        for path, days in ((prior, 1), (outside, 2), (unowned, 1)):
+            connection.execute(text("""
+                UPDATE rafiq_fixture.sessions
+                SET started_at = started_at - make_interval(days => :days),
+                    ended_at = ended_at - make_interval(days => :days)
+                WHERE id = :id
+            """), {"id": session_id(path), "days": days})
+        day = connection.execute(text("""
+            SELECT (started_at AT TIME ZONE 'UTC')::date FROM rafiq_fixture.sessions WHERE id = :id
+        """), {"id": session_id(current)}).scalar_one().isoformat()
+
+    scope = {"timeZone": "UTC", "range": {"kind": "custom", "from": day, "through": day},
+             "behaviors": ["phoneUse"]}
+
+    def materialize(request_scope):
+        pending = client.post(OVERVIEW, headers=driver, json={"scope": request_scope})
+        assert pending.status_code == 202
+        with worker.begin() as connection:
+            claim = claim_overview(connection)
+        assert str(claim.job_id) == pending.json()["jobId"]
+        assert process_overview_claim(worker, claim) == "ready"
+        return client.post(OVERVIEW, headers=driver, json={"scope": request_scope}).json()
+
+    overview = materialize(scope)
+    assert set(overview["sourceIds"]) == {session_id(path) for path in (current, selected, prior)}
+    result = overview["result"]
+    assert result["kpis"]["behaviorMs"] == 40000
+    assert result["periodComparison"]["prior"]["kpis"]["behaviorMs"] == 20000
+    assert result["periodComparison"]["prior"]["kpis"]["sessions"] == 1
+    assert result["periodComparison"]["findings"][0]["reason"] == "currentLowExposure"
+
+    next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    empty_current = materialize({**scope, "range": {"kind": "custom", "from": next_day, "through": next_day}})["result"]
+    assert empty_current["kpis"]["sessions"] == 0
+    assert empty_current["periodComparison"]["prior"]["kpis"] == result["kpis"]
+    assert empty_current["periodComparison"]["findings"][0]["reason"] == "currentNoSessions"
+
+    filtered = materialize({**scope, "sessionIds": [session_id(current), session_id(selected)]})
+    assert filtered["result"]["periodComparison"]["prior"]["kpis"]["sessions"] == 0
+    assert session_id(prior) not in filtered["sourceIds"]
+    assert client.delete(prior, headers=driver).status_code == 204
+    refreshed = materialize(scope)
+    assert refreshed["sourceRevision"] != overview["sourceRevision"]
+    assert refreshed["result"]["periodComparison"]["prior"]["kpis"]["sessions"] == 0
+    assert refreshed["result"]["kpis"] == result["kpis"]

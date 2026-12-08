@@ -10,7 +10,7 @@ export const behaviorCodes = Object.keys(behaviorNames) as Behavior[];
 export const rangeNames = {
   last30Days: 'Last 30 days', last7Days: 'Last 7 days', allHistory: 'All available history', custom: 'Custom range',
 };
-type Behavior = keyof typeof behaviorNames;
+export type Behavior = keyof typeof behaviorNames;
 type RangeKind = keyof typeof rangeNames;
 export const rangeKinds = Object.keys(rangeNames) as RangeKind[];
 
@@ -74,8 +74,34 @@ export type BehaviorRow = {
   durationMs: number | null; eligibleSessions: number; detectedSessions: number; sessionShare: number | null;
 };
 type Comparison = { sessionId: string; kpis: Kpis; behaviors: BehaviorRow[] };
+export type Overlap = { left: Behavior; right: Behavior; jointSessions: number; incidents: number | null };
+export const bandStarts = [0, 300_000, 900_000, 1_800_000, 3_600_000];
+export type Band = {
+  fromMs: number; throughMs: number | null; monitoredMs: number; usableMs: number;
+  sessions: number; observableSessions: number; incidents: number; coverage: number | null; incidentRate: number | null;
+};
+export const findingReasons = {
+  noPriorWindow: 'There is no bounded prior window for this range.',
+  currentNoSessions: 'The selected period has no eligible completed sessions.',
+  priorNoSessions: 'The prior period has no eligible completed sessions under the applied filters.',
+  currentLowExposure: 'The selected period had less than 15 monitored minutes.',
+  priorLowExposure: 'The prior period had less than 15 monitored minutes.',
+  currentLowCoverage: 'The selected period had less than 90% observation coverage.',
+  priorLowCoverage: 'The prior period had less than 90% observation coverage.',
+  unavailableValue: 'The measure is unavailable in one or both periods.',
+  versionsUnverified: 'Version comparability is unverified for this measure.',
+};
+type FindingReason = keyof typeof findingReasons;
+type Finding = {
+  metric: TrendMetric; reason: FindingReason | null; absoluteChange: number | null; relativeChange: number | null;
+};
+export type PeriodComparison = {
+  prior: { from: string; through: string; kpis: Kpis } | null;
+  currentVersions: Versions[]; priorVersions: Versions[]; findings: Finding[];
+};
 type Result = {
   kpis: Kpis; behaviors: BehaviorRow[]; trend: TrendPoint[]; comparison: Comparison[];
+  overlaps: Overlap[]; bands: Band[]; periodComparison: PeriodComparison;
   provenance: { methodVersion: string; inputRevision: string; independentRerun: true; observationUnit: 'session' };
 };
 
@@ -125,11 +151,15 @@ function isScope(value: unknown): value is Scope {
     && (value.range.kind !== 'custom' || (isoDay(value.range.from) && isoDay(value.range.through)));
 }
 
+function isVersions(value: unknown): value is Versions {
+  return record(value) && text(value.catalog) && text(value.model) && text(value.policy);
+}
+
 function isOption(value: unknown): value is SessionOption {
   return record(value) && text(value.sessionId) && text(value.startedAt) && Number.isFinite(Date.parse(value.startedAt))
     && isoDay(value.localDate) && (value.status === 'ready' || value.status === 'syncing' || value.status === 'unavailable')
     && (value.status === 'ready' ? text(value.inputRevision) : value.inputRevision === null)
-    && record(value.versions) && text(value.versions.catalog) && text(value.versions.model) && text(value.versions.policy);
+    && isVersions(value.versions);
 }
 
 function isKpis(value: unknown): value is Kpis {
@@ -152,10 +182,45 @@ function isComparison(value: unknown): value is Comparison {
   return record(value) && text(value.sessionId) && isKpis(value.kpis) && list(value.behaviors, isBehaviorRow);
 }
 
+function isOverlap(value: unknown): value is Overlap {
+  return record(value) && behavior(value.left) && behavior(value.right) && value.left !== value.right
+    && whole(value.jointSessions) && (value.jointSessions ? whole(value.incidents) : value.incidents === null);
+}
+
+function isBand(value: unknown): value is Band {
+  return record(value) && whole(value.fromMs) && (value.throughMs === null || whole(value.throughMs))
+    && whole(value.monitoredMs) && whole(value.usableMs) && whole(value.sessions) && whole(value.incidents)
+    && whole(value.observableSessions) && value.observableSessions <= value.sessions
+    && nullableAmount(value.coverage) && (value.observableSessions ? amount(value.incidentRate) : value.incidentRate === null);
+}
+
+function isSignedValue(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value));
+}
+
+function isFinding(value: unknown): value is Finding {
+  return record(value) && text(value.metric) && Object.hasOwn(trendNames, value.metric)
+    && (value.reason === null || (text(value.reason) && Object.hasOwn(findingReasons, value.reason)))
+    && isSignedValue(value.absoluteChange) && isSignedValue(value.relativeChange)
+    && (value.reason === null ? value.absoluteChange !== null
+      : value.absoluteChange === null && value.relativeChange === null);
+}
+
+function isPeriodComparison(value: unknown): value is PeriodComparison {
+  return record(value) && (value.prior === null || (record(value.prior) && isoDay(value.prior.from)
+      && isoDay(value.prior.through) && value.prior.from <= value.prior.through && isKpis(value.prior.kpis)))
+    && list(value.currentVersions, isVersions) && list(value.priorVersions, isVersions)
+    && list(value.findings, isFinding) && value.findings.length === trendMetrics.length
+    && value.findings.every((finding, index) => finding.metric === trendMetrics[index]);
+}
+
 function isResult(value: unknown): value is Result {
   return record(value) && isKpis(value.kpis) && list(value.behaviors, isBehaviorRow) && list(value.trend, isPoint)
-    && list(value.comparison, isComparison) && record(value.provenance) && text(value.provenance.inputRevision)
-    && value.provenance.methodVersion === 'personal-overview-v1' && value.provenance.independentRerun === true
+    && list(value.comparison, isComparison) && list(value.overlaps, isOverlap) && list(value.bands, isBand)
+    && value.bands.length === bandStarts.length && value.bands.every((band, index) =>
+      band.fromMs === bandStarts[index] && band.throughMs === (bandStarts[index + 1] ?? null))
+    && isPeriodComparison(value.periodComparison) && record(value.provenance) && text(value.provenance.inputRevision)
+    && value.provenance.methodVersion === 'personal-overview-v2' && value.provenance.independentRerun === true
     && value.provenance.observationUnit === 'session';
 }
 
