@@ -1,0 +1,112 @@
+
+.driver-layout.driver-layout-overview {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.personal-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  min-inline-size: 0;
+}
+
+.personal-overview h2 { margin: 0; }
+.personal-overview p { margin: 0.5rem 0; }
+
+.overview-filter,
+.overview-applied {
+  padding: 1rem;
+  border: 1px solid #55594e;
+  border-radius: 0.5rem;
+}
+
+.overview-filter { display: grid; gap: 1rem; }
+
+.overview-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1rem;
+  min-inline-size: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.overview-controls legend { font-weight: 700; padding: 0; }
+.overview-controls label { display: inline-flex; align-items: center; gap: 0.35rem; min-block-size: 2.5rem; }
+.overview-controls small { flex-basis: 100%; }
+.overview-controls input:is([type=checkbox], [type=radio]) { accent-color: #fffce1; }
+.overview-dates input {
+  color-scheme: dark;
+  min-block-size: 2.5rem;
+  padding-inline: 0.4rem;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid #777b6e;
+  border-radius: 0.25rem;
+}
+.overview-sessions details { flex-basis: 100%; }
+.personal-overview summary { cursor: pointer; padding-block: 0.55rem; width: fit-content; }
+.overview-session-options {
+  display: grid;
+  gap: 0.2rem;
+  max-block-size: 14rem;
+  overflow: auto;
+}
+.overview-section-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin-block-end: 0.5rem;
+}
+
+.overview-plot-scroll,
+.overview-table-scroll { min-inline-size: 0; inline-size: 100%; overflow-x: auto; }
+
+.overview-plot {
+  position: relative;
+  block-size: 10.5rem;
+  margin-block-end: 1rem;
+  color: #f2e3ac;
+}
+.overview-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.overview-plot svg path { fill: none; stroke: currentColor; stroke-width: 2; }
+.overview-plot svg line { stroke: #828778; }
+.overview-plot-point {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  translate: -50% -50%;
+  width: 2rem;
+  height: 2rem;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.overview-plot-point span { width: 0.55rem; height: 0.55rem; background: currentColor; border-radius: 50%; }
+.overview-plot-point[data-gap] span { width: 0.5rem; height: 2px; background: #adb1a7; border-radius: 0; }
+.overview-plot-point[aria-pressed=true] span { outline: 1px solid currentColor; outline-offset: 4px; }
+.overview-axis-first,
+.overview-axis-last { position: absolute; inset-block-end: -0.9rem; font-size: 0.8rem; color: var(--ink); pointer-events: none; }
+.overview-axis-first { inset-inline-start: 0.5rem; }
+.overview-axis-last { inset-inline-end: 0.5rem; }
+.overview-readout { padding: 0.65rem; border-inline-start: 2px solid #858a7d; overflow-wrap: anywhere; }
+
+.overview-table-scroll table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.overview-table-scroll :is(th, td) {
+  min-inline-size: 7.5rem;
+  padding: 0.55rem 0.8rem 0.55rem 0;
+  border-block-end: 1px solid #55594e;
+  text-align: start;
+  vertical-align: top;
+}
+.overview-table-scroll small,
+.overview-table-scroll time { display: block; margin-block-end: 0.25rem; }
+.overview-table-scroll[aria-label="Comparison table"] :is(th, td):not(:first-child) { min-inline-size: 10rem; }
+.personal-overview details + details { margin-block-start: 0.75rem; }
+.personal-overview :focus-visible { outline: 2px solid #fffce1; outline-offset: 2px; }

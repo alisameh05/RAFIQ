@@ -7,6 +7,7 @@ import { DeleteSessionAction } from './delete-session-action';
 import { clipUuid, readClipOrigin } from './clip-playback-contract';
 
 import Link from 'next/link';
+import { privatePath } from '../account-entry/return';
 import {
   useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject,
 } from 'react';
@@ -898,6 +899,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     <SessionBehaviorAnalysis analysis={behaviorAnalysis} />
 
     <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
-    <div className="session-actions"><Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>{deleteAction}</div>
+    <div className="session-actions"><Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
+      <Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link>{deleteAction}</div>
   </div>;
 }

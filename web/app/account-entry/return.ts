@@ -1,10 +1,11 @@
 export type PrivateDestination = 'dashboard' | 'readiness' | 'session' | 'summary' | 'detail' | 'profile' | 'monitoring'
   | 'emergency-contacts' | 'sessions' | 'privacy' | 'clips' | 'replay'
-  | 'analysis' | 'what-if' | 'studio' | 'benchmark';
+  | 'overview' | 'analysis' | 'what-if' | 'studio' | 'benchmark';
 export type EntryContext = 'account' | PrivateDestination | undefined;
 
 export const privateTitles: Record<PrivateDestination, string> = {
   dashboard: 'Dashboard',
+  overview: 'Personal Overview',
   readiness: 'Stationary readiness',
   session: 'Monitoring session',
   summary: 'Session ended',
@@ -25,6 +26,7 @@ export const privateTitles: Record<PrivateDestination, string> = {
 export function privateDestination(value: unknown): PrivateDestination | undefined {
   switch (value) {
     case 'dashboard':
+    case 'overview':
     case 'readiness':
     case 'session':
     case 'summary':

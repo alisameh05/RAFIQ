@@ -12,6 +12,7 @@ import type { AppleLinkResult } from '../account-entry/apple-link-return';
 import { DriverProfile, type ProfileAccount } from './driver-profile';
 import { AnalysisNavigation, DriverNavigation, SettingsLayout } from './settings-layout';
 import { DashboardReview } from './dashboard-review';
+import { PersonalOverview } from './personal-overview';
 import { Benchmark } from './benchmark';
 import { ExperimentStudio } from './experiment-studio';
 import { WhatIfSources } from './what-if-sources';
@@ -63,7 +64,7 @@ function isAnalysisEntry(view: View) {
 
 function isSettingsEntry(view: View) {
   return view === 'profile' || view === 'monitoring' || view === 'privacy' || view === 'sessions'
-    || view === 'clips' || view === 'replay' || view === 'emergency-contacts' || isAnalysisEntry(view);
+    || view === 'clips' || view === 'replay' || view === 'emergency-contacts' || view === 'overview' || isAnalysisEntry(view);
 }
 
 function profileAccount(result: Record<string, unknown>): ProfileAccount {
@@ -900,6 +901,19 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     </div>;
   }
 
+  if (destination === 'overview' && (view === 'overview' || view === 'checking' || view === 'unavailable')) {
+    return <div ref={panel} className="driver-private">
+      <SettingsLayout current="overview" heading={heading}>
+        {view === 'overview' && settingsAccountId ? <PersonalOverview key={sessionId + ':' + settingsAccountId}
+          accountId={settingsAccountId} active={sessionReadsActive} generation={privateReadGeneration}
+          request={requestSessionView} />
+          : view === 'checking' ? <p role="status">Checking account status…</p>
+            : <><p role="alert">Couldn’t check account access.</p>
+              <button type="button" onClick={retry}>Retry</button></>}
+      </SettingsLayout>
+    </div>;
+  }
+
   if ((destination === 'clips' || destination === 'replay')
     && (view === destination || view === 'checking' || view === 'unavailable')) {
     const value = view === 'replay' ? new URL(window.location.href).searchParams.get('clip') : null;
@@ -1041,6 +1055,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       </>}
       {view === 'dashboard' && <>
         <p><Link ref={startSessionLink} className="entry-action" href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
+        <p><Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link></p>
         {currentAccount.current && <DashboardReview key={currentAccount.current} accountId={currentAccount.current}
           active={sessionReadsActive} generation={privateReadGeneration} request={requestSessionView}
           onRevalidated={restoreDashboardFocus} />}

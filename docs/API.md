@@ -1747,7 +1747,7 @@ paths:
     post:
       operationId: "resolvePersonalOverview"
       tags: ["M06"]
-      description: "Read or durably resolve the authorized result for the requested canonical scope. For a pending calculation poll this same operation with the same body. Reuse one eligible logical computation for matching input revisions. Defaults are the last 30 days, the displayed zone, and all eligible behaviors."
+      description: "Read or durably resolve D09 filters and comparisons in the local fixture. Poll pending work using the same body and honor Retry-After. Identical eligible source revisions, canonical scopes and method versions reuse one job. Defaults are the last 30 days and all behaviors in the supplied IANA time zone. Empty session IDs use all in-range sessions. Two to four selected ready sessions scope both the overview and the comparison."
       x-authority: "Verified eligible driver · current owner and action"
       requestBody:
         required: true
@@ -1763,8 +1763,7 @@ paths:
             Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
           content:
             "application/json":
-              schema: {"$ref":"#/components/schemas/OverviewStatus"}
-              example: {"state":"empty","reason":"insufficientData","pendingCount":0,"unavailableCount":0}
+              schema: {"$ref":"#/components/schemas/FixtureOverviewStatus"}
         "202":
           description: "Durably accepted for processing."
           headers:
@@ -1773,13 +1772,12 @@ paths:
             Retry-After: {"$ref":"#/components/headers/RetryAfter"}
           content:
             "application/json":
-              schema: {"$ref":"#/components/schemas/JobAccepted"}
-              example: {"job":{"jobId":"job_example_3d91","state":"queued","reasonCode":null,"updatedAt":"2026-11-10T09:20:05Z"},"statusPath":"/api/v1/analysis/personal-overview"}
+              schema: {"$ref":"#/components/schemas/FixtureOverviewStatus"}
         "400": {"$ref":"#/components/responses/Http400"}
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
         "404": {"$ref":"#/components/responses/Http404"}
-        "409": {"$ref":"#/components/responses/Http409"}
+        "413": {"description":"The overview request exceeds 4 KiB."}
         "422": {"$ref":"#/components/responses/Http422"}
         "429": {"$ref":"#/components/responses/Http429"}
         "500": {"$ref":"#/components/responses/Http500"}
@@ -4810,12 +4808,13 @@ components:
       additionalProperties: false
       required: ["scope"]
       properties:
+        retryFailed: {"type":"boolean","default":false,"description":"Explicit driver Retry requeues a failed calculation for the same eligible scope."}
         scope:
           type: "object"
           additionalProperties: false
           required: ["timeZone"]
           properties:
-            range: {"$ref":"#/components/schemas/DateFilter"}
+            range: {"$ref":"#/components/schemas/DateFilter","description":"Custom ranges are inclusive and can cover up to 3,660 days."}
             timeZone:
               type: "string"
               minLength: 1
@@ -4829,8 +4828,37 @@ components:
               items:
                 type: "string"
                 format: "uuid"
+              uniqueItems: true
               maxItems: 4
-              minItems: 2
+              not: {"minItems":1,"maxItems":1}
+    FixtureOverviewStatus:
+      type: "object"
+      description: "D09 filter, period trend and session comparison response. All dates are local calendar dates. Options include owned eligible records across available history so the draft can preview date changes. Options carry sessionId, startedAt, localDate, status, versions and inputRevision, which is null until ready. Invalid selections echo only submitted IDs and withhold the requested figures. A result carries kpis, behaviors, trend, comparison and provenance. The full planned Overview schema also covers rankings, overlaps, exposure bands and period findings."
+      required: ["state","scope","periodFrom","periodThrough","today","grouping","options","counts","invalidSessionIds","sourceIds","sourceRevision"]
+      additionalProperties: false
+      properties:
+        state: {"enum":["pending","ready","empty","unavailable","failed"]}
+        scope: {"type":"object","description":"Resolved DateFilter, IANA timeZone, behavior codes and zero or two to four selected session IDs."}
+        periodFrom: {"type":["string","null"],"format":"date"}
+        periodThrough: {"type":["string","null"],"format":"date"}
+        today: {"type":"string","format":"date"}
+        grouping: {"enum":["day","week"]}
+        counts:
+          type: "object"
+          required: ["ready","syncing","unavailable"]
+          properties:
+            ready: {"type":"integer","minimum":0}
+            syncing: {"type":"integer","minimum":0}
+            unavailable: {"type":"integer","minimum":0}
+        options: {"type":"array","items":{"type":"object"}}
+        invalidSessionIds: {"type":"array","items":{"type":"string","format":"uuid"}}
+        sourceIds: {"type":"array","items":{"type":"string","format":"uuid"}}
+        sourceRevision: {"type":"string"}
+        jobId: {"type":"string","format":"uuid","description":"Present while pending."}
+        result:
+          type: "object"
+          description: "Present when ready. Each KPI block returns counts, monitored and usable milliseconds, ratio units for coverage and behavior share, and incident and warning rates per monitored hour. Null metrics are unavailable. Trend rows add inclusive from and through dates. Comparison rows contain sessionId and the same KPI and behavior definitions. Behavior rows include eligible and detected session counts, exposure, count, duration and session share."
+          required: ["kpis","behaviors","trend","comparison","provenance"]
     SimulationThreshold:
       type: "object"
       additionalProperties: false

@@ -26,6 +26,7 @@ from fixture.account_lifecycle import (
 from fixture.analytics import analytics_status
 from fixture.analytics_jobs import AnalyticsStart, MAX_START_BYTES, read_analysis, start_analysis
 from fixture.dashboard import dashboard
+from fixture.personal_overview import PATH as OVERVIEW_PATH, OverviewRequest, overview
 from fixture import benchmark_publication, emergency_dispatch, emergency_dispatch_routes, what_if_routes
 from fixture.study_routes import register as register_study_routes
 from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
@@ -42,7 +43,7 @@ from fixture.database import (
     EMERGENCY_SCHEMA_REVISIONS,
     PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
     RECORDING_SCHEMA_REVISIONS, RESEND_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
-    STUDY_SCHEMA_REVISIONS, engine_for, schema_revision,
+    OVERVIEW_SCHEMA_REVISIONS, STUDY_SCHEMA_REVISIONS, engine_for, schema_revision,
 )
 from fixture.data_lifecycle import record_denial, recovery_open, terminal_receipt
 from fixture.emergency_contacts import (
@@ -909,6 +910,31 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             require_account_conditions(row, conditions)
             durable_jobs = settings.local_fixture and schema_revision(connection, "api") in ANALYTICS_SCHEMA_REVISIONS
             return dashboard(connection, row["id"], durable_jobs=durable_jobs)
+
+    def resolve_overview(request, authorization, overview_request):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        if not settings.local_fixture:
+            raise unavailable()
+        with account_access(engine, identity, settings, exclusive=True,
+                            supported_revisions=OVERVIEW_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            result = overview(connection, row["id"], overview_request.scope, retry_failed=overview_request.retryFailed)
+            pending = result["state"] == "pending"
+            return JSONResponse(result, status_code=202 if pending else 200,
+                                headers={"Retry-After": "2"} if pending else None)
+
+    @app.post(OVERVIEW_PATH, operation_id="resolvePersonalOverview")
+    async def post_personal_overview(request: Request, authorization: Annotated[str | None, Header()] = None):
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_START_BYTES:
+                raise SessionProblem(413, "analytics_request_too_large", "Analytics request exceeds 4 KiB")
+            body.extend(chunk)
+        try:
+            overview_request = OverviewRequest.model_validate_json(body)
+        except ValidationError:
+            raise SessionProblem(422, "validation_failed", "Choose a valid overview scope") from None
+        return await run_in_threadpool(resolve_overview, request, authorization, overview_request)
 
     @app.get("/api/v1/sessions/{session_id}/analytics", operation_id="getSessionAnalytics")
     def get_session_analytics(session_id: str, request: Request,

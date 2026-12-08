@@ -16,6 +16,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fixture.analytics_jobs import MAX_R_BYTES, canonical
 from fixture.analytics_worker import claim_analysis, process_analysis_claim, run_r
 from fixture.database import engine_for
+from fixture.overview_worker import claim_overview, process_overview_claim
+from fixture.personal_overview import PATH as OVERVIEW
 from fixture.worker import claim_loop
 from test_accounts import accounts, published_conditions  # noqa: F401
 from test_sessions import SESSIONS, VERSIONS, admitted_driver, start_body
@@ -525,3 +527,59 @@ def test_dashboard_uses_latest_validated_result_while_newer_work_is_pending(acco
         """), {"session": old_id})
     assert client.get(older, headers=driver).status_code == 404
     assert client.get(dashboard, headers=driver).json()["latestReady"] is None
+
+
+
+def test_overview_reuses_a_validated_scope_and_withdraws_deleted_comparisons(accounts, published_conditions, worker):
+    client, session, _ = accounts
+    driver, owner = admitted_driver(client, session)
+    other, _ = admitted_driver(client, session)
+    paths = []
+    for _ in range(2):
+        path, job = queue_analysis(client, driver, owner)
+        assert process_analysis_claim(worker, claim_for(worker, job)) == "ready"
+        paths.append(path.removesuffix("/analytics"))
+    queue_analysis(client, driver, owner)  # This session is still processing.
+    ids = [path.rsplit("/", 1)[1] for path in paths]
+    body = {"scope": {"timeZone": "Africa/Cairo", "behaviors": ["drowsiness", "phoneUse"], "sessionIds": ids}}
+
+    assert client.post(OVERVIEW, json=body).status_code == 401
+    blocked = client.post(OVERVIEW, headers=other, json=body).json()
+    assert blocked["state"] == "unavailable" and blocked["options"] == []
+    assert sorted(blocked["invalidSessionIds"]) == sorted(ids)
+    pending = client.post(OVERVIEW, headers=driver, json=body)
+    assert pending.status_code == 202 and pending.headers["retry-after"] == "2"
+    assert pending.headers["cache-control"] == "private, no-store"
+    snapshot = pending.json()
+    assert snapshot["counts"] == {"ready": 2, "syncing": 0, "unavailable": 0}
+    assert [option["status"] for option in snapshot["options"]].count("syncing") == 1
+    assert client.post(OVERVIEW, headers=driver, json=body).json()["jobId"] == snapshot["jobId"]
+    with worker.begin() as connection:
+        claim = claim_overview(connection)
+        assert str(claim.job_id) == snapshot["jobId"]
+    assert process_overview_claim(worker, claim) == "ready"
+    response = client.post(OVERVIEW, headers=driver, json=body)
+    assert response.status_code == 200 and response.json()["state"] == "ready"
+    result = response.json()["result"]
+    assert result["provenance"]["independentRerun"]
+    assert result["kpis"] == {
+        "sessions": 2, "monitoredMs": 200000, "usableMs": 180000, "observableSessions": 2,
+        "incidents": 2, "incidentRate": 36, "warnings": 2, "warningRate": 36,
+        "behaviorMs": 80000, "behaviorShare": 0.4, "coverage": 0.9,
+    }
+    assert sorted(row["sessionId"] for row in result["comparison"]) == sorted(ids)
+    assert all(row["kpis"]["incidentRate"] == 36 for row in result["comparison"])
+    assert len(result["trend"]) == 30 and sum(row["sessions"] for row in result["trend"]) == 2
+
+    changed = {"scope": {**body["scope"], "behaviors": ["phoneUse"]}}
+    pending = client.post(OVERVIEW, headers=driver, json=changed)
+    assert pending.status_code == 202
+    with worker.begin() as connection:
+        claim = claim_overview(connection)
+        assert str(claim.job_id) == pending.json()["jobId"]
+    assert client.delete(paths[0], headers=driver).status_code == 204
+    assert process_overview_claim(worker, claim) is None
+    withdrawn = client.post(OVERVIEW, headers=driver, json=body).json()
+    assert withdrawn["state"] == "unavailable" and "result" not in withdrawn
+    assert withdrawn["invalidSessionIds"] == [ids[0]]
+    assert ids[0] not in [option["sessionId"] for option in withdrawn["options"]]

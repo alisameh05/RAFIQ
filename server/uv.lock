@@ -784,6 +784,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "sqlalchemy" },
     { name = "svix" },
+    { name = "tzdata" },
     { name = "uvicorn" },
 ]
 
@@ -812,6 +813,7 @@ requires-dist = [
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "sqlalchemy", specifier = "==2.1.9" },
     { name = "svix", specifier = "==2.10.0" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "uvicorn", specifier = "==0.54.0" },
 ]
 
