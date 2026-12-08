@@ -7,7 +7,7 @@ from anyio import from_thread, to_thread
 from fastapi import APIRouter, Header, Request, Response
 
 from fixture import emergency_dispatch as dispatch
-from fixture.database import EMERGENCY_REVIEW_SCHEMA_REVISION, schema_revision
+from fixture.database import EMERGENCY_REVIEW_SCHEMA_REVISIONS, schema_revision
 from fixture.emergency_contacts import location_sharing_allowed
 from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
 from fixture.sessions import SessionProblem
@@ -82,7 +82,7 @@ def register(app, access, recipient: dispatch.SyntheticRecipient, receipts: Synt
     def read_sequences(session_id: str, request: Request,
                        authorization: Annotated[str | None, Header()] = None):
         with access(request, authorization, session_id) as (connection, _, ref):
-            if schema_revision(connection, "api") != EMERGENCY_REVIEW_SCHEMA_REVISION:
+            if schema_revision(connection, "api") not in EMERGENCY_REVIEW_SCHEMA_REVISIONS:
                 raise dispatch.missing()
             return {"items": dispatch.review_sequences(connection, ref, recipient.now())}
 

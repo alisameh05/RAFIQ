@@ -13,7 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import text
 
 from fixture.clips import register_incident
-from fixture.database import EMERGENCY_REVIEW_SCHEMA_REVISION, schema_revision
+from fixture.database import EMERGENCY_REVIEW_SCHEMA_REVISIONS, schema_revision
 from fixture.emergency_contacts import Channel, active_contacts, contact_response, location_sharing_allowed, qualification
 from fixture.resend_alert import LOCATION_UNAVAILABLE, ResendAlert, ResendRejected, alert_message
 from fixture.sessions import SessionProblem, owned_session
@@ -255,7 +255,7 @@ def begin_sequence(connection, owner: UUID, params, incident_id: UUID, recipient
 
 def invalidate_sequence(connection, params, now: datetime, reason: str) -> None:
     # Cancellation may reach the server before the countdown request.
-    if schema_revision(connection, "api") == EMERGENCY_REVIEW_SCHEMA_REVISION:
+    if schema_revision(connection, "api") in EMERGENCY_REVIEW_SCHEMA_REVISIONS:
         connection.execute(text("""
             INSERT INTO rafiq_fixture.emergency_sequences (session_id, id, started_at, invalidated_at, stop_reason)
             VALUES (:session, :sequence, :now, :now, :reason)

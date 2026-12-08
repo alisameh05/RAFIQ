@@ -3,7 +3,7 @@ import type { ReactNode, Ref } from 'react';
 import { privatePath, privateTitles } from '../account-entry/return';
 import './settings.css';
 
-type WorkspaceSection = 'sessions' | 'clips' | 'analysis';
+type WorkspaceSection = 'sessions' | 'clips' | 'analysis' | 'overview';
 type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | WorkspaceSection;
 type AnalysisDestination = 'analysis' | 'what-if' | 'studio' | 'benchmark';
 
@@ -18,7 +18,7 @@ export function AnalysisNavigation({ current }: { current: AnalysisDestination }
 export function DriverNavigation({ current }: { current: 'dashboard' | WorkspaceSection | 'settings' }) {
   return <nav className="driver-navigation" aria-label="Driver workspace">
     <Link href={privatePath('dashboard')} prefetch={false}
-      aria-current={current === 'dashboard' ? 'page' : undefined}>Dashboard</Link>
+      aria-current={current === 'dashboard' ? 'page' : current === 'overview' ? 'true' : undefined}>Dashboard</Link>
     <Link href={privatePath('sessions')} prefetch={false}
       aria-current={current === 'sessions' ? 'page' : undefined}>Sessions</Link>
     <Link href={privatePath('clips')} prefetch={false}
@@ -49,11 +49,12 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
   children: ReactNode;
   title?: string;
 }) {
-  const workspace = current === 'sessions' || current === 'clips' || current === 'analysis';
+  const workspace = current === 'sessions' || current === 'clips' || current === 'analysis' || current === 'overview';
   return <>
     <a className="driver-skip" href="#driver-content">Skip to content</a>
     <DriverNavigation current={workspace ? current : 'settings'} />
-    <div className={current === 'analysis' ? 'driver-layout driver-layout-analysis' : 'driver-layout'}>
+    <div className={current === 'overview' ? 'driver-layout driver-layout-overview'
+      : current === 'analysis' ? 'driver-layout driver-layout-analysis' : 'driver-layout'}>
       {!workspace && <>
         <div className="settings-navigation"><SettingsLinks current={current} /></div>
         <details className="settings-selector">

@@ -12,6 +12,8 @@ import type { AppleLinkResult } from '../account-entry/apple-link-return';
 import { DriverProfile, type ProfileAccount } from './driver-profile';
 import { AnalysisNavigation, DriverNavigation, SettingsLayout } from './settings-layout';
 import { DashboardReview } from './dashboard-review';
+import { PersonalOverview } from './personal-overview';
+import { forgetOverviewReturn, pendingOverviewReturn } from './overview-contract';
 import { Benchmark } from './benchmark';
 import { ExperimentStudio } from './experiment-studio';
 import { WhatIfSources } from './what-if-sources';
@@ -63,7 +65,7 @@ function isAnalysisEntry(view: View) {
 
 function isSettingsEntry(view: View) {
   return view === 'profile' || view === 'monitoring' || view === 'privacy' || view === 'sessions'
-    || view === 'clips' || view === 'replay' || view === 'emergency-contacts' || isAnalysisEntry(view);
+    || view === 'clips' || view === 'replay' || view === 'emergency-contacts' || view === 'overview' || isAnalysisEntry(view);
 }
 
 function profileAccount(result: Record<string, unknown>): ProfileAccount {
@@ -229,6 +231,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         if (account.status === 'active') {
           if (typeof account.accountId !== 'string' || !account.accountId) throw new Error();
           currentAccount.current = account.accountId;
+          if (!pendingOverviewReturn(account.accountId, sessionId)) forgetOverviewReturn();
           if (isSettingsEntry(target)) setSettingsAccountId(account.accountId);
           if (target === 'privacy') setPrivacyEmail(typeof account.registeredEmail === 'string' ? account.registeredEmail : '');
           if (target === 'monitoring') {
@@ -336,6 +339,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     requestPrivateView(path, signal, 'GET', undefined, undefined, true);
 
   function clearPrivateView(next: View, contact?: string) {
+    if (next === 'signIn' || next === 'signingOut' || next === 'restricted' || next === 'accountDeleted') forgetOverviewReturn();
     if (view === 'readiness' || view === 'session') window.dispatchEvent(new Event('rafiq:camera-cleanup'));
     requestScope.current?.abort();
     window.clearTimeout(linkExpiryTimer.current);
@@ -900,6 +904,22 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     </div>;
   }
 
+  if (destination === 'overview' && (view === 'overview' || view === 'checking' || view === 'unavailable')) {
+    return <div ref={panel} className="driver-private">
+      <SettingsLayout current="overview" heading={heading}>
+        {view === 'overview' && settingsAccountId ? monitoringFixture
+          ? <PersonalOverview key={sessionId + ':' + settingsAccountId}
+            accountId={settingsAccountId} authorityId={sessionId} active={sessionReadsActive}
+            generation={privateReadGeneration} request={requestSessionView} />
+          : <p>Personal Overview is unavailable in this environment.{' '}
+            <Link href={privatePath('dashboard')} prefetch={false}>Return to Dashboard</Link></p>
+          : view === 'checking' ? <p role="status">Checking account status…</p>
+            : <><p role="alert">Couldn’t check account access.</p>
+              <button type="button" onClick={retry}>Retry</button></>}
+      </SettingsLayout>
+    </div>;
+  }
+
   if ((destination === 'clips' || destination === 'replay')
     && (view === destination || view === 'checking' || view === 'unavailable')) {
     const value = view === 'replay' ? new URL(window.location.href).searchParams.get('clip') : null;
@@ -1041,6 +1061,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       </>}
       {view === 'dashboard' && <>
         <p><Link ref={startSessionLink} className="entry-action" href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
+        {monitoringFixture && <p><Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link></p>}
         {currentAccount.current && <DashboardReview key={currentAccount.current} accountId={currentAccount.current}
           active={sessionReadsActive} generation={privateReadGeneration} request={requestSessionView}
           onRevalidated={restoreDashboardFocus} />}

@@ -14,7 +14,11 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from fixture.analytics_worker import claim_analysis, process_analysis_claim
-from fixture.database import ANALYTICS_SCHEMA_REVISIONS, FIXTURE_SCHEMA_REVISIONS, STUDY_SCHEMA_REVISIONS, engine_for, schema_revision
+from fixture.database import (
+    ANALYTICS_SCHEMA_REVISIONS, FIXTURE_SCHEMA_REVISIONS, OVERVIEW_SCHEMA_REVISIONS, STUDY_SCHEMA_REVISIONS,
+    engine_for, schema_revision,
+)
+from fixture.overview_worker import claim_overview, process_overview_claim
 from fixture.result import SYNTHETIC_SAMPLES, MeanResult
 from fixture.study_worker import claim_study, process_study_claim
 
@@ -73,12 +77,14 @@ def claim_loop(engine, is_stopping: Callable[[], bool]):
                 if is_stopping():
                     return
                 job = connection.execute(CLAIM, {"lease_seconds": LEASE_SECONDS}).mappings().first()
-                analytics_claim = study_claim = None
+                analytics_claim = study_claim = overview_claim = None
                 if (job is None and revision in ANALYTICS_SCHEMA_REVISIONS
                         and os.environ.get("RAFIQ_MODE") == "local-fixture" and not is_stopping()):
                     analytics_claim = claim_analysis(connection)
                     if analytics_claim is None and revision in STUDY_SCHEMA_REVISIONS:
                         study_claim = claim_study(connection)
+                    if analytics_claim is None and study_claim is None and revision in OVERVIEW_SCHEMA_REVISIONS:
+                        overview_claim = claim_overview(connection)
             if backoff:
                 logging.info("Synthetic worker claim loop recovered")
                 backoff = 0
@@ -88,6 +94,9 @@ def claim_loop(engine, is_stopping: Callable[[], bool]):
                 continue
             if study_claim is not None:
                 process_study_claim(engine, study_claim, is_stopping=is_stopping)
+                continue
+            if overview_claim is not None:
+                process_overview_claim(engine, overview_claim, is_stopping=is_stopping)
                 continue
             if job is None:
                 if not is_stopping():
