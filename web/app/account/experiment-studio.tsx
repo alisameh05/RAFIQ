@@ -446,7 +446,7 @@ function StudyResult({ id, request, back }: { id: string; request: GateRequest; 
       {run.result && <StudyEvidence run={run} />}
       <MethodDetails method={run.acceptedInputs.method} run={run} />
       {run.job.state === 'ready' && run.result && <div>
-        <button type="button" disabled aria-describedby="study-export-unavailable">Export aggregate</button>
+        <button type="button" aria-disabled="true" aria-describedby="study-export-unavailable">Export aggregate</button>
         <p id="study-export-unavailable">Aggregate downloads aren’t available yet.</p>
       </div>}
     </>}

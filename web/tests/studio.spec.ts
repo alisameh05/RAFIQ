@@ -258,6 +258,9 @@ async function expectExportPending(page: Page) {
   const exportButton = page.getByRole('button', { name: 'Export aggregate' });
   await expect(exportButton).toBeDisabled();
   await expect(exportButton).toHaveAccessibleDescription('Aggregate downloads aren’t available yet.');
+  await page.getByText('Method details', { exact: true }).focus();
+  await page.keyboard.press('Tab');
+  await expect(exportButton).toBeFocused();
 }
 
 test('switches design and restores an independent saved setup at 320 px', async ({ page }) => {

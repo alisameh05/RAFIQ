@@ -70,9 +70,9 @@ def test_studio_download_sends_only_a_private_problem_while_format_approval_is_p
     ):
         assert_download_problem(client.get(target, headers=headers), status, code)
 
-    source, _ = FIXTURES["synthetic-paired"]
+    source, _, design = FIXTURES["synthetic-paired"]
     with monkeypatch.context() as changed:
-        changed.setitem(FIXTURES, "synthetic-paired", (source, "0" * 64))
+        changed.setitem(FIXTURES, "synthetic-paired", (source, "0" * 64, design))
         assert_download_problem(client.get(path, headers=owner), 404, "resource_unavailable")
     monkeypatch.delitem(FIXTURES, "synthetic-paired")
     assert_download_problem(client.get(path, headers=owner), 404, "resource_unavailable")
