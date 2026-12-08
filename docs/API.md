@@ -1946,7 +1946,7 @@ paths:
           content:
             "application/json":
               schema: {"$ref":"#/components/schemas/StudyDatasetPage"}
-              example: {"items":[{"datasetId":"synthetic-paired","version":"fixture-1","name":"Synthetic controlled paired fixture","design":"paired","conditionIds":["baseline","comparison"],"methods":["pairedPermutation"]}],"nextCursor":null}
+              example: {"items":[{"datasetId":"synthetic-paired","version":"fixture-1","name":"Synthetic paired comparison","design":"paired","conditionIds":["baseline","comparison"],"methods":["pairedPermutation"],"conditions":[{"conditionId":"baseline","label":"Baseline"},{"conditionId":"comparison","label":"Comparison"}],"synthetic":true,"observationUnit":"completeParticipantPair","comparisonOrder":"secondMinusFirst"}],"nextCursor":null}
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
         "429": {"$ref":"#/components/responses/Http429"}
@@ -1963,8 +1963,13 @@ paths:
         content:
           "application/json":
             schema: {"$ref":"#/components/schemas/StudyCreate"}
-            example: {"datasetId":"synthetic-paired","version":"fixture-1","method":"pairedPermutation","conditionIds":["baseline","comparison"]}
+            example: {"datasetId":"synthetic-independent","version":"fixture-1","method":"fishersExact","conditionIds":["standard","quiet"]}
       responses:
+        "200":
+          description: "An idempotent replay returned the existing terminal run."
+          content:
+            "application/json":
+              schema: {"$ref":"#/components/schemas/StudyRun"}
         "202":
           description: "Durably accepted for processing."
           headers:
@@ -1973,8 +1978,8 @@ paths:
             Retry-After: {"$ref":"#/components/headers/RetryAfter"}
           content:
             "application/json":
-              schema: {"$ref":"#/components/schemas/JobAccepted"}
-              example: {"job":{"jobId":"job_example_3d91","state":"queued","reasonCode":null,"updatedAt":"2026-11-10T09:20:05Z"},"statusPath":"/api/v1/analysis/studio/runs/job_example_3d91"}
+              schema: {"$ref":"#/components/schemas/StudyRun"}
+              example: {"job":{"jobId":"13100000-1111-4444-8000-000000000001","state":"queued","reasonCode":null,"updatedAt":"2026-11-10T09:20:05Z"},"result":null,"acceptedInputs":{"datasetId":"synthetic-independent","version":"fixture-1","method":"fishersExact","conditionIds":["standard","quiet"],"datasetName":"Synthetic independent groups","design":"independent","synthetic":true,"conditions":[{"conditionId":"standard","label":"Standard prompts"},{"conditionId":"quiet","label":"Quiet prompts"}],"observationUnit":"participantInOneArm","comparisonOrder":"asSubmitted","methodVersion":"fisher-exact-wilson-v1","analysisVersion":"independent-study-result-v1"},"createdAt":"2026-11-10T09:20:05Z","retryable":false,"statusPath":"/api/v1/analysis/studio/runs/13100000-1111-4444-8000-000000000001"}
         "400": {"$ref":"#/components/responses/Http400"}
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
@@ -1999,7 +2004,7 @@ paths:
           content:
             "application/json":
               schema: {"$ref":"#/components/schemas/StudyPage"}
-              example: {"items":[{"job":{"jobId":"job_example_3d91","state":"queued","reasonCode":null,"updatedAt":"2026-11-10T09:20:05Z"},"result":null}],"nextCursor":null}
+              example: {"items":[{"job":{"jobId":"13100000-1111-4444-8000-000000000001","state":"queued","reasonCode":null,"updatedAt":"2026-11-10T09:20:05Z"},"result":null,"acceptedInputs":{"datasetId":"synthetic-independent","version":"fixture-1","method":"fishersExact","conditionIds":["standard","quiet"],"datasetName":"Synthetic independent groups","design":"independent","synthetic":true,"conditions":[{"conditionId":"standard","label":"Standard prompts"},{"conditionId":"quiet","label":"Quiet prompts"}],"observationUnit":"participantInOneArm","comparisonOrder":"asSubmitted","methodVersion":"fisher-exact-wilson-v1","analysisVersion":"independent-study-result-v1"},"createdAt":"2026-11-10T09:20:05Z","retryable":false,"statusPath":"/api/v1/analysis/studio/runs/13100000-1111-4444-8000-000000000001"}],"nextCursor":null}
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
         "429": {"$ref":"#/components/responses/Http429"}
@@ -2020,13 +2025,37 @@ paths:
           content:
             "application/json":
               schema: {"$ref":"#/components/schemas/StudyRun"}
-              example: {"job":{"jobId":"job_example_3d91","state":"queued","reasonCode":null,"updatedAt":"2026-11-10T09:20:05Z"},"result":null}
+              example: {"job":{"jobId":"13100000-1111-4444-8000-000000000001","state":"queued","reasonCode":null,"updatedAt":"2026-11-10T09:20:05Z"},"result":null,"acceptedInputs":{"datasetId":"synthetic-independent","version":"fixture-1","method":"fishersExact","conditionIds":["standard","quiet"],"datasetName":"Synthetic independent groups","design":"independent","synthetic":true,"conditions":[{"conditionId":"standard","label":"Standard prompts"},{"conditionId":"quiet","label":"Quiet prompts"}],"observationUnit":"participantInOneArm","comparisonOrder":"asSubmitted","methodVersion":"fisher-exact-wilson-v1","analysisVersion":"independent-study-result-v1"},"createdAt":"2026-11-10T09:20:05Z","retryable":false,"statusPath":"/api/v1/analysis/studio/runs/13100000-1111-4444-8000-000000000001"}
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
         "404": {"$ref":"#/components/responses/Http404"}
         "429": {"$ref":"#/components/responses/Http429"}
         "500": {"$ref":"#/components/responses/Http500"}
         "503": {"$ref":"#/components/responses/Http503"}
+  "/api/v1/analysis/studio/runs/{jobId}/retry":
+    post:
+      operationId: "retryStudy"
+      tags: ["M06"]
+      description: "After checking current ownership, authority and dataset revision, retry an eligible interrupted calculation with its original inputs."
+      x-authority: "Verified eligible driver · current owner and action"
+      parameters: [{"$ref":"#/components/parameters/PathJob"}]
+      responses:
+        "200":
+          description: "Return the already completed run."
+          content:
+            "application/json":
+              schema: {"$ref":"#/components/schemas/StudyRun"}
+        "202":
+          description: "The original run is queued or processing."
+          headers:
+            Retry-After: {"$ref":"#/components/headers/RetryAfter"}
+          content:
+            "application/json":
+              schema: {"$ref":"#/components/schemas/StudyRun"}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "404": {"$ref":"#/components/responses/Http404"}
+        "409": {"$ref":"#/components/responses/Http409"}
   "/api/v1/analysis/studio/runs/{jobId}/export":
     get:
       operationId: "downloadStudyAggregate"
@@ -5012,7 +5041,7 @@ components:
     StudyDataset:
       type: "object"
       additionalProperties: false
-      required: ["datasetId","version","name","design","conditionIds","methods"]
+      required: ["datasetId","version","name","design","conditionIds","methods","conditions","synthetic","observationUnit","comparisonOrder"]
       properties:
         datasetId:
           type: "string"
@@ -5038,6 +5067,17 @@ components:
         methods:
           type: "array"
           items: {"$ref":"#/components/schemas/StudyMethod"}
+        conditions:
+          type: "array"
+          items: {"$ref":"#/components/schemas/StudyCondition"}
+        synthetic: {"type":"boolean"}
+        observationUnit: {"enum":["completeParticipantPair","participantInOneArm"]}
+        comparisonOrder: {"enum":["secondMinusFirst","asSubmitted"]}
+    StudyCondition:
+      type: "object"
+      additionalProperties: false
+      required: ["conditionId","label"]
+      properties: {"conditionId":{"type":"string","minLength":1,"maxLength":128},"label":{"type":"string","minLength":1,"maxLength":140}}
     StudyDatasetPage:
       type: "object"
       additionalProperties: false
@@ -5070,7 +5110,7 @@ components:
       type: "object"
       additionalProperties: false
       required: ["conditionId","measure","interval"]
-      properties: {"conditionId":{"type":"string","minLength":1,"maxLength":128},"measure":{"$ref":"#/components/schemas/Metric"},"interval":{"anyOf":[{"$ref":"#/components/schemas/Interval"},{"type":"null"}]}}
+      properties: {"conditionId":{"type":"string","minLength":1,"maxLength":128},"measure":{"$ref":"#/components/schemas/Metric"},"incidentParticipants":{"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},"interval":{"anyOf":[{"$ref":"#/components/schemas/Interval"},{"type":"null"}]}}
     Interval:
       type: "object"
       additionalProperties: false
@@ -5096,6 +5136,11 @@ components:
           anyOf: [{"const":10000},{"type":"null"}]
         bootstrapSeed:
           anyOf: [{"const":20261120},{"type":"null"}]
+    StudyFisherInference:
+      type: "object"
+      additionalProperties: false
+      required: ["pValue","alpha","label"]
+      properties: {"pValue":{"type":"number","minimum":0,"maximum":1},"alpha":{"const":0.05},"label":{"const":"exploratory"}}
     StudyResult:
       type: "object"
       additionalProperties: false
@@ -5108,7 +5153,7 @@ components:
           items: {"$ref":"#/components/schemas/StudyGroup"}
           maxItems: 2
         inference:
-          anyOf: [{"$ref":"#/components/schemas/StudyInference"},{"type":"null"}]
+          anyOf: [{"$ref":"#/components/schemas/StudyInference"},{"$ref":"#/components/schemas/StudyFisherInference"},{"type":"null"}]
         inferenceWithheldReason:
           anyOf: [{"type":"string","enum":["expired","deleted","revoked","ineligible","storageLimit","transferInterrupted","sourceUnavailable","insufficientData","incompatibleVersions","lowCoverage","suppressed","incomplete","dependencyUnavailable","notQualified"]},{"type":"null"}]
         limitations:
@@ -5119,11 +5164,34 @@ components:
             maxLength: 250
         exportAvailable:
           type: "boolean"
+    StudyAcceptedInputs:
+      type: "object"
+      additionalProperties: false
+      required: ["datasetId","version","method","conditionIds","datasetName","design","synthetic","conditions","observationUnit","comparisonOrder","methodVersion","analysisVersion"]
+      properties:
+        datasetId: {"type":"string"}
+        version: {"type":"string"}
+        method: {"$ref":"#/components/schemas/StudyMethod"}
+        conditionIds: {"type":"array","minItems":2,"maxItems":2,"uniqueItems":true,"items":{"type":"string"}}
+        datasetName: {"type":"string"}
+        design: {"enum":["paired","independent"]}
+        synthetic: {"type":"boolean"}
+        conditions: {"type":"array","minItems":2,"maxItems":2,"items":{"$ref":"#/components/schemas/StudyCondition"}}
+        observationUnit: {"enum":["completeParticipantPair","participantInOneArm"]}
+        comparisonOrder: {"enum":["secondMinusFirst","asSubmitted"]}
+        methodVersion: {"type":"string"}
+        analysisVersion: {"type":"string"}
     StudyRun:
       type: "object"
       additionalProperties: false
-      required: ["job","result"]
-      properties: {"job":{"$ref":"#/components/schemas/Job"},"result":{"anyOf":[{"$ref":"#/components/schemas/StudyResult"},{"type":"null"}]}}
+      required: ["job","result","acceptedInputs","createdAt","retryable","statusPath"]
+      properties:
+        job: {"$ref":"#/components/schemas/Job"}
+        result: {"anyOf":[{"$ref":"#/components/schemas/StudyResult"},{"type":"null"}]}
+        acceptedInputs: {"$ref":"#/components/schemas/StudyAcceptedInputs"}
+        createdAt: {"type":"string","format":"date-time"}
+        retryable: {"type":"boolean"}
+        statusPath: {"type":"string"}
     StudyPage:
       type: "object"
       additionalProperties: false
@@ -5680,7 +5748,7 @@ components:
 | Recording and clip states | Consent version and matching category are checked before local capture and at hosted admission and publication. Request camera only. Default to 3 seconds before and after, independently configurable from 0–5 seconds. Keep the first bounded segment up to 30 seconds and 20 MB, with truncation evidence. Stop local capture immediately on consent loss. The queue holds at most 100 MB or 20 clips. Full or failed recording produces an unavailable clip state without stopping monitoring. |
 | Metrics and availability | `available` with numeric zero means a measured zero. Non-available metrics carry a reason and null value. Suppressed metrics carry null value, denominator, and sample size, and related results must pass complementary disclosure checks. Return data revisions, method, units, applicable denominators, and sample sizes. |
 | Personal analytics | R applies TRD §5.1 consistently across detail, overview and comparison. Pool incident and warning rates by total monitored hours, union overlapping usable behavior duration, and compare periods only at ≥15 monitored minutes, ≥90% coverage, ≥1 eligible completed session per period, and verified comparable versions. Group whole sessions by start date in the displayed time zone, daily through 30 calendar days and by local Monday-starting week above that. Daily and weekly points carry coverage and exposure. Supply individual durations through 30 detections, then use half-open bins at 0, 2, 5, 10 and 30 seconds with an open-ended last bin. Elapsed-monitoring bands use 0, 5, 15, 30 and 60 minutes with an open-ended last band. An incident contributes to the band containing its start. Keep available figures and withholding reasons, including an absolute change when the prior value is zero. |
-| What-If, Studio and benchmark | Replay supported thresholds only on the owner’s eligible measurements under a compatible policy, with accuracy, missed detections and false-alarm estimates only with reference labels. Studio evaluates approved datasets, conditions and methods. Paired inference uses ≥10 complete pairs, two-sided paired permutation, and a 95% paired bootstrap interval with 10,000 draws and seed 20261120. Independent inference uses ≥10 participants per arm, two-sided Fisher’s exact test and 95% Wilson intervals. Label both exploratory at α = 0.05; retain eligible descriptive output if inference is withheld. Require ≥10 distinct participants in every visible group and apply complementary suppression to views and exports. Published benchmark results use the approved held-out split, versioned labels, per-class usability at approved 10 Hz scoring, and approved aggregate metrics. |
+| What-If, Studio and benchmark | Replay supported thresholds only on the owner’s eligible measurements under a compatible policy, with accuracy, missed detections and false-alarm estimates only with reference labels. Studio evaluates approved datasets, conditions and methods. Paired inference uses ≥10 complete pairs, two-sided paired permutation, and a 95% paired bootstrap interval with 10,000 draws and seed 20261120. Independent inference uses ≥10 participants per arm, two-sided Fisher’s exact test and 95% Wilson intervals. Label both exploratory at α = 0.05 and retain eligible descriptive output if inference is withheld. Independent arm measures contain the proportion, the exact `incidentParticipants` numerator and the eligible denominator. Suppressed arms return null for all three and for sample size. If either arm is below the minimum, omit both intervals and the Fisher inference. Keep arm results in the order submitted. The catalog serves versioned synthetic fixtures only while additional datasets await institutional approval. Require ≥10 distinct participants in every visible group and apply complementary suppression to views and exports. Published benchmark results use the approved held-out split, versioned labels, per-class usability at approved 10 Hz scoring, and approved aggregate metrics. |
 | Reports | RAFIQ validates all evidence references against the frozen job inputs, inserts verified R figures, and rejects unevidenced numerical claims and unapproved content fields. Include the approved aggregate benchmark in general reports. Render PDF and Word from the same immutable reviewed snapshot. Each download authorization lasts five minutes and requires current authenticated eligibility. |
 | Admin adoption | Calculate cohort signup, verification and first completed-session milestones in order within seven days of signup. Compute unique active drivers over the exact range independently of bucket counts. Group trends daily through 30 days, then by local Monday-starting week. Suppress direct and inferable groups below 10 contributors across funnels, totals, ranges and publication revisions. Mark incomplete cohorts, withholding and missing detail separately. Preserve anonymous eligible published buckets after source expiry. |
 
@@ -5829,10 +5897,11 @@ The JSON Schema bundle includes the MCP application payloads, local monitoring e
     "SimulationResult": {"type":"object","additionalProperties":false,"required":["provenance","source","thresholds","comparison"],"properties":{"provenance":{"$ref":"#/$defs/Provenance"},"source":{"$ref":"#/$defs/ReplaySource"},"thresholds":{"type":"array","items":{"$ref":"#/$defs/SimulationThreshold"}},"comparison":{"type":"array","items":{"$ref":"#/$defs/SimulationMetric"}}}},
     "StudyMethod": {"type":"string","enum":["pairedPermutation","fishersExact"]},
     "StudyCreate": {"type":"object","additionalProperties":false,"required":["datasetId","version","method","conditionIds"],"properties":{"datasetId":{"type":"string","minLength":1,"maxLength":128},"version":{"type":"string","minLength":1,"maxLength":64},"method":{"$ref":"#/$defs/StudyMethod"},"conditionIds":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"maxItems":2,"minItems":2,"uniqueItems":true}}},
-    "StudyGroup": {"type":"object","additionalProperties":false,"required":["conditionId","measure","interval"],"properties":{"conditionId":{"type":"string","minLength":1,"maxLength":128},"measure":{"$ref":"#/$defs/Metric"},"interval":{"anyOf":[{"$ref":"#/$defs/Interval"},{"type":"null"}]}}},
+    "StudyGroup": {"type":"object","additionalProperties":false,"required":["conditionId","measure","interval"],"properties":{"conditionId":{"type":"string","minLength":1,"maxLength":128},"measure":{"$ref":"#/$defs/Metric"},"incidentParticipants":{"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},"interval":{"anyOf":[{"$ref":"#/$defs/Interval"},{"type":"null"}]}}},
     "Interval": {"type":"object","additionalProperties":false,"required":["lower","upper","level"],"properties":{"lower":{"type":"number"},"upper":{"type":"number"},"level":{"const":0.95}}},
     "StudyInference": {"type":"object","additionalProperties":false,"required":["estimate","interval","pValue","alpha","label","bootstrapDraws","bootstrapSeed"],"properties":{"estimate":{"$ref":"#/$defs/Metric"},"interval":{"anyOf":[{"$ref":"#/$defs/Interval"},{"type":"null"}]},"pValue":{"type":"number","minimum":0,"maximum":1},"alpha":{"const":0.05},"label":{"const":"exploratory"},"bootstrapDraws":{"anyOf":[{"const":10000},{"type":"null"}]},"bootstrapSeed":{"anyOf":[{"const":20261120},{"type":"null"}]}}},
-    "StudyResult": {"type":"object","additionalProperties":false,"required":["provenance","input","groups","inference","inferenceWithheldReason","limitations","exportAvailable"],"properties":{"provenance":{"$ref":"#/$defs/Provenance"},"input":{"$ref":"#/$defs/StudyCreate"},"groups":{"type":"array","items":{"$ref":"#/$defs/StudyGroup"},"maxItems":2},"inference":{"anyOf":[{"$ref":"#/$defs/StudyInference"},{"type":"null"}]},"inferenceWithheldReason":{"anyOf":[{"type":"string","enum":["expired","deleted","revoked","ineligible","storageLimit","transferInterrupted","sourceUnavailable","insufficientData","incompatibleVersions","lowCoverage","suppressed","incomplete","dependencyUnavailable","notQualified"]},{"type":"null"}]},"limitations":{"type":"array","items":{"type":"string","minLength":1,"maxLength":250}},"exportAvailable":{"type":"boolean"}}},
+    "StudyFisherInference": {"type":"object","additionalProperties":false,"required":["pValue","alpha","label"],"properties":{"pValue":{"type":"number","minimum":0,"maximum":1},"alpha":{"const":0.05},"label":{"const":"exploratory"}}},
+    "StudyResult": {"type":"object","additionalProperties":false,"required":["provenance","input","groups","inference","inferenceWithheldReason","limitations","exportAvailable"],"properties":{"provenance":{"$ref":"#/$defs/Provenance"},"input":{"$ref":"#/$defs/StudyCreate"},"groups":{"type":"array","items":{"$ref":"#/$defs/StudyGroup"},"maxItems":2},"inference":{"anyOf":[{"$ref":"#/$defs/StudyInference"},{"$ref":"#/$defs/StudyFisherInference"},{"type":"null"}]},"inferenceWithheldReason":{"anyOf":[{"type":"string","enum":["expired","deleted","revoked","ineligible","storageLimit","transferInterrupted","sourceUnavailable","insufficientData","incompatibleVersions","lowCoverage","suppressed","incomplete","dependencyUnavailable","notQualified"]},{"type":"null"}]},"limitations":{"type":"array","items":{"type":"string","minLength":1,"maxLength":250}},"exportAvailable":{"type":"boolean"}}},
     "BenchmarkClass": {"type":"object","additionalProperties":false,"required":["behavior","precision","recall","f1","accuracy","coverage","tp","fp","tn","fn","unusableFrameCount"],"properties":{"behavior":{"$ref":"#/$defs/Behavior"},"precision":{"$ref":"#/$defs/Metric"},"recall":{"$ref":"#/$defs/Metric"},"f1":{"$ref":"#/$defs/Metric"},"accuracy":{"$ref":"#/$defs/Metric"},"coverage":{"$ref":"#/$defs/Metric"},"tp":{"type":"integer","minimum":0},"fp":{"type":"integer","minimum":0},"tn":{"type":"integer","minimum":0},"fn":{"type":"integer","minimum":0},"unusableFrameCount":{"type":"integer","minimum":0}}},
     "BenchmarkResult": {"type":"object","additionalProperties":false,"required":["datasetVersion","annotationVersion","scoringVersion","versions","method","classes","overallCoverage","monitoredHours","falseWarningsPerHour","warningDelayP95Ms","limitations","warningDelay"],"properties":{"datasetVersion":{"type":"string","minLength":1,"maxLength":64},"annotationVersion":{"type":"string","minLength":1,"maxLength":64},"scoringVersion":{"type":"string","minLength":1,"maxLength":64},"versions":{"$ref":"#/$defs/Versions"},"method":{"type":"string","minLength":1,"maxLength":64},"classes":{"type":"array","items":{"$ref":"#/$defs/BenchmarkClass"}},"overallCoverage":{"$ref":"#/$defs/Metric"},"monitoredHours":{"type":"number","minimum":0},"falseWarningsPerHour":{"$ref":"#/$defs/Metric"},"warningDelayP95Ms":{"$ref":"#/$defs/Metric"},"limitations":{"type":"array","items":{"type":"string","minLength":1,"maxLength":250}},"warningDelay":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["statistic","metric"],"properties":{"statistic":{"type":"string","enum":["p50","p95","maximum"]},"metric":{"$ref":"#/$defs/Metric"}}},"maxItems":3}}},
     "AdoptionRange": {"oneOf":[{"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"const":"last7Days"}}},{"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"const":"last30Days"}}},{"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"const":"allHistory"}}},{"type":"object","additionalProperties":false,"required":["kind","from","through"],"properties":{"kind":{"const":"custom"},"from":{"type":"string","format":"date"},"through":{"type":"string","format":"date"}}}]},

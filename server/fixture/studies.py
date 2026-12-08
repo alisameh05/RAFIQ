@@ -1,4 +1,4 @@
-"""Synthetic paired-study catalog, immutable requests and owner-scoped run reads."""
+"""Synthetic study catalog, immutable requests and owner-scoped run reads."""
 
 from hashlib import sha256
 from typing import Annotated, Literal
@@ -15,6 +15,11 @@ METHOD_VERSION = "paired-exact-sign-flip-v1"
 ANALYSIS_VERSION = "paired-study-result-v1"
 OBSERVATION_UNIT = "completeParticipantPair"
 COMPARISON_ORDER = "secondMinusFirst"
+INDEPENDENT_METHOD = "fishersExact"
+INDEPENDENT_METHOD_VERSION = "fisher-exact-wilson-v1"
+INDEPENDENT_ANALYSIS_VERSION = "independent-study-result-v1"
+INDEPENDENT_OBSERVATION_UNIT = "participantInOneArm"
+PROPORTION_UNIT = "proportion"
 BOOTSTRAP_DRAWS = 10_000
 BOOTSTRAP_SEED = 20261120
 MIN_GROUP_SIZE = 10
@@ -23,6 +28,7 @@ VERSION = "fixture-1"
 UNIT = "incidents/hour"
 LIMITATIONS = ["Synthetic controlled evidence. This comparison is exploratory and does not establish a safety effect."]
 CONDITIONS = {"baseline": "Baseline", "comparison": "Comparison"}
+ARMS = {"standard": "Standard prompts", "quiet": "Quiet prompts"}
 FIELDS = "id, accepted, input_revision, state, reason, result, attempts, retry_count, created_at, updated_at"
 
 Handle = Annotated[str, StringConstraints(min_length=1, max_length=128)]
@@ -32,7 +38,7 @@ class StudyCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     datasetId: Handle
     version: Annotated[str, StringConstraints(min_length=1, max_length=64)]
-    method: Literal["pairedPermutation"]
+    method: Literal["pairedPermutation", "fishersExact"]
     conditionIds: tuple[Handle, Handle]
 
 
@@ -41,24 +47,48 @@ FIXTURES = {
     "synthetic-paired": (
         "Synthetic paired comparison",
         "a507ac06671f101589365f2bc59247bf7a561738c4cbc0687ff79636ec9f1ba2",
+        "paired",
     ),
     "synthetic-paired-partial": (
         "Synthetic partial pairing",
         "c52bebe020db6a3860c5e16e1cc75926d8ff2d06cf983958e2a8220eeabc543f",
+        "paired",
     ),
     "synthetic-paired-small-group": (
         "Synthetic limited observation",
         "a1438f566e7e53d74d5e8fcd9af99a139a6739d54b01e570cf8bdeed6fc7cc66",
+        "paired",
+    ),
+    "synthetic-independent": (
+        "Synthetic independent groups",
+        "a1005b8c36f67e2afabb65391df2dca89167ffbe0f99af7bd7e37d3309376641",
+        "independent",
+    ),
+    "synthetic-independent-boundary": (
+        "Synthetic independent groups at the eligibility threshold",
+        "c636e077b9dd6230c7e6b282983b5c96c2f3e095361c4ee4929a1ad7c44b260c",
+        "independent",
+    ),
+    "synthetic-independent-small-group": (
+        "Synthetic independent groups with limited observation",
+        "346e4455fd7f9d6a7939fe53265a9fdd2461bcb98b0b7bd0941374cc03ea7719",
+        "independent",
     ),
 }
 
 
-def dataset_metadata(dataset_id, name):
+def dataset_metadata(dataset_id):
+    name, _, design = FIXTURES[dataset_id]
+    independent = design == "independent"
+    conditions = ARMS if independent else CONDITIONS
     return {
-        "datasetId": dataset_id, "version": VERSION, "name": name, "design": "paired",
-        "conditionIds": list(CONDITIONS), "methods": [METHOD], "synthetic": True,
-        "conditions": [{"conditionId": key, "label": value} for key, value in CONDITIONS.items()],
-        "observationUnit": OBSERVATION_UNIT, "comparisonOrder": COMPARISON_ORDER,
+        "datasetId": dataset_id, "version": VERSION, "name": name,
+        "design": design,
+        "conditionIds": list(conditions), "methods": [INDEPENDENT_METHOD if independent else METHOD],
+        "synthetic": True,
+        "conditions": [{"conditionId": key, "label": value} for key, value in conditions.items()],
+        "observationUnit": INDEPENDENT_OBSERVATION_UNIT if independent else OBSERVATION_UNIT,
+        "comparisonOrder": "asSubmitted" if independent else COMPARISON_ORDER,
     }
 
 
@@ -69,7 +99,7 @@ def catalog(limit, cursor):
     offset = 0 if cursor is None else identifiers.index(cursor) + 1
     identifiers = identifiers[offset:offset + limit + 1]
     return {
-        "items": [dataset_metadata(dataset_id, FIXTURES[dataset_id][0]) for dataset_id in identifiers[:limit]],
+        "items": [dataset_metadata(dataset_id) for dataset_id in identifiers[:limit]],
         "nextCursor": identifiers[limit - 1] if len(identifiers) > limit else None,
     }
 
@@ -89,16 +119,21 @@ def fixture_inputs(request):
     selected = FIXTURES.get(request["datasetId"])
     if selected is None or request["version"] != VERSION:
         raise unavailable()
-    if (request["method"] != METHOD or len(request["conditionIds"]) != 2
-            or set(request["conditionIds"]) != set(CONDITIONS)):
+    dataset = dataset_metadata(request["datasetId"])
+    if request["method"] not in dataset["methods"]:
+        raise SessionProblem(422, "invalid_study_method", "Choose the dataset’s approved study method")
+    order = request["conditionIds"]
+    if len(order) != 2 or set(order) != set(dataset["conditionIds"]):
         raise SessionProblem(422, "invalid_study_conditions", "Choose two distinct supported conditions")
-    name, digest = selected
-    dataset = dataset_metadata(request["datasetId"], name)
+    digest = selected[1]
+    conditions = {condition["conditionId"]: condition for condition in dataset["conditions"]}
+    independent = dataset["design"] == "independent"
     accepted = {
         **request, "datasetName": dataset["name"], "design": dataset["design"], "synthetic": True,
-        "conditions": [{"conditionId": key, "label": CONDITIONS[key]} for key in request["conditionIds"]],
-        "observationUnit": OBSERVATION_UNIT, "comparisonOrder": COMPARISON_ORDER,
-        "methodVersion": METHOD_VERSION, "analysisVersion": ANALYSIS_VERSION,
+        "conditions": [conditions[key] for key in order],
+        "observationUnit": dataset["observationUnit"], "comparisonOrder": dataset["comparisonOrder"],
+        "methodVersion": INDEPENDENT_METHOD_VERSION if independent else METHOD_VERSION,
+        "analysisVersion": INDEPENDENT_ANALYSIS_VERSION if independent else ANALYSIS_VERSION,
     }
     revision = sha256(canonical({"accepted": accepted, "sourceDigest": digest}).encode()).hexdigest()
     return accepted, revision, digest
@@ -166,10 +201,16 @@ def read_study(connection, owner, reference):
 
 
 def list_studies(connection, owner, limit, cursor):
-    revisions = [
-        fixture_inputs({"datasetId": dataset, "version": VERSION, "method": METHOD, "conditionIds": order})[1]
-        for dataset in FIXTURES for order in (list(CONDITIONS), list(reversed(CONDITIONS)))
-    ]
+    revisions = []
+    for dataset_id in FIXTURES:
+        dataset = dataset_metadata(dataset_id)
+        conditions = dataset["conditionIds"]
+        for order in (conditions, conditions[::-1]):
+            _, revision, _ = fixture_inputs({
+                "datasetId": dataset_id, "version": dataset["version"], "method": dataset["methods"][0],
+                "conditionIds": order,
+            })
+            revisions.append(revision)
     params = {**owner_query(connection, owner), "limit": limit + 1, "revisions": revisions}
     before = ""
     if cursor is not None:
