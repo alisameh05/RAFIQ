@@ -153,7 +153,8 @@ def run_pinned_r_scoring(scoring_input: dict, *, r_dir: Path | None = None) -> d
         root = Path(tmp)
         input_path = root / "input.json"
         output_path = root / "output.json"
-        input_path.write_text(json.dumps(scoring_input, allow_nan=False), encoding="utf-8")
+        with input_path.open("w", encoding="utf-8") as handle:
+            json.dump(scoring_input, handle, allow_nan=False, separators=(",", ":"))
         proc = subprocess.run(
             [rscript, "--vanilla", str(scorer), str(input_path), str(output_path)],
             cwd=resolved_r_dir,
