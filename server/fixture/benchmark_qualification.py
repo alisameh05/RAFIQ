@@ -91,6 +91,12 @@ class ChromeRunRecord(StrictModel):
     inferenceMode: Literal["cpu-only"]
     runMinutes: Annotated[FiniteFloat, Field(ge=MIN_CHROME_RUN_MINUTES)]
 
+    @model_validator(mode="after")
+    def check_windows_11(self):
+        if "windows 11" not in self.osBuild.lower():
+            raise ValueError("Reference runs require Windows 11 x64")
+        return self
+
 
 class ApprovalRecord(StrictModel):
     independentReviewer: Version | None = None
@@ -117,6 +123,9 @@ class QualifyManifest(StrictModel):
     institutionalApprovalRef: Version
     consentProtocolVersion: Version
     adjudicationLogRef: Version
+    preScoringFreezeRef: Version
+    warningPolicyRef: Version
+    calibratedThresholds: dict[Behavior, Annotated[FiniteFloat, Field(ge=0.0, le=1.0)]]
     splits: SplitManifest
     chromeMatrix: list[ChromeRunRecord] = Field(default_factory=list)
     approvals: ApprovalRecord = Field(default_factory=ApprovalRecord)
@@ -126,6 +135,8 @@ class QualifyManifest(StrictModel):
     def check_non_synthetic(self):
         if self.releaseId.startswith("synthetic-"):
             raise ValueError("Held-out qualification releaseId cannot use the synthetic prefix")
+        if set(self.calibratedThresholds) != set(BASELINE_BEHAVIORS):
+            raise ValueError("Calibrated thresholds must be frozen for all five baseline behaviors")
         return self
 
 
@@ -347,6 +358,14 @@ def build_benchmark_aggregate(
     p50_metric = _delay_metric(warnings_block["delay"]["p50"], matched_delays)
     p95_metric = _delay_metric(warnings_block["delay"]["p95"], matched_delays)
     max_metric = _delay_metric(warnings_block["delay"]["max"], matched_delays)
+    method_meta = r_result["method"]
+    provenance_note = (
+        f"Setting: {manifest.setting}; condition: {manifest.condition}; "
+        f"rules: {method_meta['predictedUnavailable']}, {method_meta['uncertainIntervals']}."
+    )[:250]
+    limitations = list(manifest.limitations)
+    if provenance_note not in limitations:
+        limitations.append(provenance_note)
 
     aggregate = {
         "releaseId": manifest.releaseId,
@@ -355,14 +374,14 @@ def build_benchmark_aggregate(
         "sampleUnit": "participants",
         "datasetVersion": versions["dataset"],
         "annotationVersion": versions["labels"],
-        "scoringVersion": r_result["method"]["version"],
+        "scoringVersion": method_meta["version"],
         "versions": {
             "catalog": versions["catalog"],
             "model": versions["bundle"],
             "policy": versions["policy"],
             "runtime": versions["runtime"],
         },
-        "method": r_result["method"]["version"],
+        "method": method_meta["version"],
         "classes": classes,
         "overallCoverage": _ratio_metric(
             r_result["overallCoverage"],
@@ -377,7 +396,7 @@ def build_benchmark_aggregate(
             {"statistic": "p95", "metric": p95_metric},
             {"statistic": "maximum", "metric": max_metric},
         ],
-        "limitations": list(manifest.limitations),
+        "limitations": limitations,
     }
     Benchmark.model_validate(aggregate)
     return aggregate
@@ -385,7 +404,92 @@ def build_benchmark_aggregate(
 
 def _has_two_chrome_majors(matrix: list[ChromeRunRecord]) -> bool:
     majors = sorted({item.chromeMajor for item in matrix})
-    return len(majors) >= 2 and (majors[-1] - majors[-2] == 1 or len(majors) >= 2)
+    return len(majors) >= 2 and majors[-1] - majors[-2] == 1
+
+
+def _validate_normal_scored_inputs(manifest: QualifyManifest, primary: dict) -> float:
+    actual_hours = float(primary["exposure"]["monitoredSamples"]) * 100.0 / 3_600_000.0
+    if manifest.condition != "normal":
+        return actual_hours
+    if actual_hours < MIN_HELD_OUT_MONITORED_HOURS:
+        raise BenchmarkQualificationError(
+            f"Normal held-out release requires at least {MIN_HELD_OUT_MONITORED_HOURS} monitored hours, got {actual_hours:.4f}"
+        )
+    delay_by_behavior = primary["warnings"].get("delayByBehavior", {})
+    for behavior in BASELINE_BEHAVIORS:
+        scored_episodes = int(delay_by_behavior.get(behavior, {}).get("qualifiedEpisodes", 0))
+        if scored_episodes < MIN_STAGED_EPISODES_PER_CLASS:
+            raise BenchmarkQualificationError(
+                f"Scored data for {behavior} has {scored_episodes} episodes; "
+                f"at least {MIN_STAGED_EPISODES_PER_CLASS} are required"
+            )
+    return actual_hours
+
+
+def _compute_release_state(
+    manifest: QualifyManifest,
+    gates: dict,
+    digest: str,
+    *,
+    withdraw: bool,
+) -> Literal["approved", "pending", "withheld", "withdrawn"]:
+    approved_set = set(manifest.approvals.approvedBehaviors or BASELINE_BEHAVIORS)
+    all_five = approved_set == set(BASELINE_BEHAVIORS)
+    partial_ok = (
+        not all_five
+        and manifest.approvals.partialReleaseApproved
+        and bool(manifest.approvals.aliSamehApprovalRef)
+        and all(gates["classDispositions"][b]["passed"] for b in approved_set)
+    )
+    classes_ok = (gates["allClassesPassed"] and all_five) or partial_ok
+    if withdraw:
+        return "withdrawn"
+    if manifest.condition != "normal" or not gates["systemPassed"] or not classes_ok:
+        return "withheld"
+    approvals_ok = (
+        bool(manifest.approvals.independentReviewer)
+        and manifest.approvals.reproducedDigest == digest
+        and bool(manifest.approvals.aliSamehApprovalRef)
+        and _has_two_chrome_majors(manifest.chromeMatrix)
+    )
+    return "approved" if approvals_ok else "pending"
+
+
+def _write_registry_entry(
+    release_id: str,
+    state: Literal["approved", "pending", "withheld", "withdrawn"],
+    aggregate: dict,
+    digest: str,
+    *,
+    output_dir: Path,
+    registry_path: Path,
+) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    registry_path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_name = f"{release_id}.json"
+    if state == "approved":
+        (output_dir / artifact_name).write_text(
+            json.dumps(aggregate, indent=2, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+        entry = Release(state="approved", artifact=artifact_name, digest=digest)
+    else:
+        entry = Release(state=state)
+
+    if registry_path.is_file():
+        index = ReleaseIndex.model_validate_json(registry_path.read_text(encoding="utf-8"))
+        releases = dict(index.releases)
+        current = index.current
+    else:
+        releases = {}
+        current = None
+    releases[release_id] = entry
+    if state == "approved":
+        current = release_id
+    elif current is None and state == "pending":
+        current = release_id
+    updated_index = ReleaseIndex(current=current, releases=releases)
+    registry_path.write_text(updated_index.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
 
 def qualify_and_stage_release(
@@ -406,6 +510,7 @@ def qualify_and_stage_release(
     primary = run_pinned_r_scoring(scoring_input)
     reproduced = independent_r_result if independent_r_result is not None else run_pinned_r_scoring(scoring_input)
     verify_reproduction(primary, reproduced)
+    actual_hours = _validate_normal_scored_inputs(manifest, primary)
 
     gates = evaluate_sm_gates(primary, condition=manifest.condition, evaluated_behaviors=BASELINE_BEHAVIORS)
     approved_set = set(manifest.approvals.approvedBehaviors or BASELINE_BEHAVIORS)
@@ -419,62 +524,11 @@ def qualify_and_stage_release(
 
     aggregate = build_benchmark_aggregate(manifest, primary, withheld_reasons=withheld_reasons)
     digest = benchmark_fingerprint(aggregate)
-
-    actual_hours = float(primary["exposure"]["monitoredSamples"]) * 100.0 / 3_600_000.0
-    if manifest.condition == "normal" and actual_hours < MIN_HELD_OUT_MONITORED_HOURS:
-        raise BenchmarkQualificationError(
-            f"Normal held-out release requires at least {MIN_HELD_OUT_MONITORED_HOURS} monitored hours, got {actual_hours:.4f}"
-        )
-    partial_ok = (
-        manifest.approvals.partialReleaseApproved
-        and bool(manifest.approvals.aliSamehApprovalRef)
-        and all(gates["classDispositions"][b]["passed"] for b in approved_set)
+    state = _compute_release_state(manifest, gates, digest, withdraw=withdraw)
+    _write_registry_entry(
+        manifest.releaseId, state, aggregate, digest,
+        output_dir=output_dir, registry_path=registry_path,
     )
-    gates_ok = (
-        manifest.condition == "normal"
-        and gates["systemPassed"]
-        and (gates["allClassesPassed"] or partial_ok)
-    )
-    approvals_ok = (
-        bool(manifest.approvals.independentReviewer)
-        and manifest.approvals.reproducedDigest == digest
-        and bool(manifest.approvals.aliSamehApprovalRef)
-        and _has_two_chrome_majors(manifest.chromeMatrix)
-    )
-
-    if withdraw:
-        state: Literal["approved", "pending", "withheld", "withdrawn"] = "withdrawn"
-    elif manifest.condition != "normal" or not gates["systemPassed"] or (not gates["allClassesPassed"] and not partial_ok):
-        state = "withheld"
-    elif gates_ok and approvals_ok:
-        state = "approved"
-    else:
-        state = "pending"
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    registry_path.parent.mkdir(parents=True, exist_ok=True)
-    artifact_name = f"{manifest.releaseId}.json"
-    if state == "approved":
-        (output_dir / artifact_name).write_text(
-            json.dumps(aggregate, indent=2, allow_nan=False) + "\n",
-            encoding="utf-8",
-        )
-        entry = Release(state="approved", artifact=artifact_name, digest=digest)
-    else:
-        entry = Release(state=state)
-
-    if registry_path.is_file():
-        index = ReleaseIndex.model_validate_json(registry_path.read_text(encoding="utf-8"))
-        releases = dict(index.releases)
-        current = index.current
-    else:
-        releases = {}
-        current = None
-    releases[manifest.releaseId] = entry
-    if state == "approved" or current is None or current == manifest.releaseId:
-        current = manifest.releaseId
-    updated_index = ReleaseIndex(current=current, releases=releases)
-    registry_path.write_text(updated_index.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
     return {
         "releaseId": manifest.releaseId,
@@ -493,15 +547,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scoring-input", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--registry", required=True, type=Path)
+    parser.add_argument("--independent-r-result", type=Path)
     parser.add_argument("--withdraw", action="store_true")
     args = parser.parse_args(argv)
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     scoring_input = json.loads(args.scoring_input.read_text(encoding="utf-8"))
+    independent = (
+        json.loads(args.independent_r_result.read_text(encoding="utf-8"))
+        if args.independent_r_result is not None else None
+    )
     result = qualify_and_stage_release(
         manifest,
         scoring_input,
         output_dir=args.output_dir,
         registry_path=args.registry,
+        independent_r_result=independent,
         withdraw=args.withdraw,
     )
     print(json.dumps({

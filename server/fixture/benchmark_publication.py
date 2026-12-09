@@ -1,5 +1,6 @@
 """Validate and resolve approved aggregate benchmark revisions."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 from math import isclose
@@ -161,6 +162,19 @@ def benchmark_fingerprint(result):
     return sha256(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
+@dataclass(frozen=True)
+class BenchmarkSource:
+    local_fixture: bool = True
+    registry_path: str | Path | None = None
+
+
+def runtime_benchmark_source() -> BenchmarkSource:
+    return BenchmarkSource(
+        local_fixture=os.environ.get("RAFIQ_MODE", "local-fixture") == "local-fixture",
+        registry_path=os.environ.get("RAFIQ_BENCHMARK_REGISTRY") or None,
+    )
+
+
 def _is_synthetic_release(release_id: str, result: dict | None = None) -> bool:
     if release_id == SYNTHETIC_RELEASE_ID or release_id.startswith("synthetic-"):
         return True
@@ -172,8 +186,13 @@ def _is_synthetic_release(release_id: str, result: dict | None = None) -> bool:
     )
 
 
-def read_benchmark(*, local_fixture: bool, release_id: str | None = None,
+def read_benchmark(*, local_fixture: bool | None = None, release_id: str | None = None,
                    registry_path: str | Path | None = None):
+    if local_fixture is None:
+        source = runtime_benchmark_source()
+        local_fixture = source.local_fixture
+        if registry_path is None:
+            registry_path = source.registry_path
     if not local_fixture:
         if release_id is not None and _is_synthetic_release(release_id):
             return {"state": "missing"}
@@ -208,7 +227,7 @@ def read_benchmark(*, local_fixture: bool, release_id: str | None = None,
         raise BenchmarkReadError from error
 
 
-def report_benchmark(*, local_fixture: bool, release_id: str | None = None,
+def report_benchmark(*, local_fixture: bool | None = None, release_id: str | None = None,
                      registry_path: str | Path | None = None):
     try:
         return read_benchmark(local_fixture=local_fixture, release_id=release_id,

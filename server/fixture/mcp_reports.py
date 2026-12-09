@@ -242,7 +242,7 @@ def trend_sources(rows, scope, now):
     return scoped
 
 
-def freeze_plan(rows, request, now, *, local_fixture: bool = True, registry_path=None):
+def freeze_plan(rows, request, now, *, local_fixture: bool | None = None, registry_path=None):
     kind = request["kind"]
     if kind == "session":
         selected = [row for row in rows if row["id"] == str(request["sessionId"])]

@@ -24,7 +24,7 @@ def benchmark_reference(value):
     return None
 
 
-def approved_report_benchmark(value, *, local_fixture: bool = True, registry_path=None):
+def approved_report_benchmark(value, *, local_fixture: bool | None = None, registry_path=None):
     reference = benchmark_reference(value)
     if reference is None:
         return None
@@ -34,7 +34,7 @@ def approved_report_benchmark(value, *, local_fixture: bool = True, registry_pat
     return None
 
 
-def complete_benchmark(value, *, local_fixture: bool = True, registry_path=None):
+def complete_benchmark(value, *, local_fixture: bool | None = None, registry_path=None):
     return approved_report_benchmark(value, local_fixture=local_fixture, registry_path=registry_path) is not None
 
 

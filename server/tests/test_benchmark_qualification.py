@@ -118,6 +118,9 @@ def build_manifest(*, approved: bool = False, partial_behaviors: list[str] | Non
         "institutionalApprovalRef": "IRB-2026-RAFIQ-01",
         "consentProtocolVersion": "consent-v1",
         "adjudicationLogRef": "adj-log-v1",
+        "preScoringFreezeRef": "freeze-2026-12-09",
+        "warningPolicyRef": "rafiq-policy-v1",
+        "calibratedThresholds": {b: 0.7 for b in BASELINE_BEHAVIORS},
         "splits": {
             "developmentDrivers": [f"dev-{i}" for i in range(15)],
             "calibrationDrivers": [f"cal-{i}" for i in range(5)],
@@ -317,7 +320,11 @@ class BenchmarkQualificationPipelineTests(unittest.TestCase):
                 independent_r_result=r_result,
             )
             self.assertEqual(withheld["state"], "withheld")
-            self.assertEqual(read_benchmark(local_fixture=False, registry_path=registry), {"state": "withheld"})
+            self.assertEqual(read_benchmark(local_fixture=False, registry_path=registry), {"state": "pending"})
+            self.assertEqual(
+                read_benchmark(local_fixture=False, release_id="rafiq-heldout-rc1", registry_path=registry),
+                {"state": "withheld"},
+            )
 
         # With explicit Ali Sameh partial-class approval excluding drinking (withheld class counts)
         partial_manifest = build_manifest(approved=True, partial_behaviors=["drowsiness", "distraction", "phoneUse", "eating"])
@@ -370,17 +377,38 @@ class BenchmarkQualificationPipelineTests(unittest.TestCase):
             )
             self.assertEqual(pending["state"], "pending")
 
-            # Degraded condition stays separate and is never published as approved normal release
+            # Non-adjacent Chrome majors (e.g. 130 and 132) stay pending
+            non_adjacent = build_manifest(approved=True)
+            non_adjacent["chromeMatrix"][1]["chromeMajor"] = 130
+            non_adjacent["approvals"]["reproducedDigest"] = staged["digest"]
+            self.assertEqual(qualify_and_stage_release(
+                non_adjacent, self.five_hour_input, output_dir=root, registry_path=registry,
+                independent_r_result=self.five_hour_r,
+            )["state"], "pending")
+
+            # Omitting a baseline behavior without partialReleaseApproved=True cannot approve even if all 5 pass
+            unapproved_partial = build_manifest(approved=True)
+            unapproved_partial["approvals"]["approvedBehaviors"] = ["drowsiness", "distraction", "phoneUse", "eating"]
+            unapproved_partial["approvals"]["partialReleaseApproved"] = False
+            unapproved_partial["approvals"]["reproducedDigest"] = staged["digest"]
+            self.assertEqual(qualify_and_stage_release(
+                unapproved_partial, self.five_hour_input, output_dir=root, registry_path=registry,
+                independent_r_result=self.five_hour_r,
+            )["state"], "withheld")
+
+            # Degraded condition stays separate, is never approved, and does not overwrite empty current pointer
+            degraded_registry = root / "degraded_releases.json"
             degraded = build_manifest(approved=True)
             degraded["condition"] = "degraded"
             degraded["approvals"]["reproducedDigest"] = staged["digest"]
             degraded_result = qualify_and_stage_release(
-                degraded, self.five_hour_input, output_dir=root, registry_path=registry,
+                degraded, self.five_hour_input, output_dir=root, registry_path=degraded_registry,
                 independent_r_result=self.five_hour_r,
             )
             self.assertEqual(degraded_result["state"], "withheld")
+            self.assertEqual(read_benchmark(local_fixture=False, registry_path=degraded_registry), {"state": "pending"})
 
-            # Full normal approval publishes, and explicit withdraw revokes it cleanly
+            # Full normal approval publishes, includes setting/condition/rules in limitations, and withdraw revokes it
             full_approval = build_manifest(approved=True)
             full_approval["approvals"]["reproducedDigest"] = staged["digest"]
             approved = qualify_and_stage_release(
@@ -388,6 +416,10 @@ class BenchmarkQualificationPipelineTests(unittest.TestCase):
                 independent_r_result=self.five_hour_r,
             )
             self.assertEqual(approved["state"], "approved")
+            self.assertTrue(any(
+                "Setting: stationary; condition: normal;" in line
+                for line in approved["aggregate"]["limitations"]
+            ))
             withdrawn = qualify_and_stage_release(
                 full_approval, self.five_hour_input, output_dir=root, registry_path=registry,
                 independent_r_result=self.five_hour_r, withdraw=True,
