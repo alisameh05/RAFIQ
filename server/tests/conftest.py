@@ -9,3 +9,8 @@ def synthetic_recipient():
 @pytest.fixture
 def resend_inbox():
     return None
+
+
+@pytest.fixture
+def chat_adapter():
+    return None

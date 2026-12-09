@@ -6,7 +6,7 @@ import { AccountEntry } from '../account-entry';
 
 type DestinationPage = {
   params: Promise<{ destination: string }>;
-  searchParams: Promise<{ appleLink?: string | string[]; from?: string | string[]; sessionId?: string | string[]; runId?: string | string[]; releaseId?: string | string[] }>;
+  searchParams: Promise<{ appleLink?: string | string[]; from?: string | string[]; sessionId?: string | string[]; runId?: string | string[]; releaseId?: string | string[]; provider?: string | string[] }>;
 };
 
 export async function generateMetadata({ params }: DestinationPage) {
@@ -29,5 +29,6 @@ export default async function PrivatePage({ params, searchParams }: DestinationP
     whatIfSourceId={destination === 'what-if' ? singleReference(query.sessionId) : undefined}
     whatIfRunId={destination === 'what-if' ? singleReference(query.runId) : undefined}
     benchmarkReleaseId={destination === 'benchmark' ? singleReference(query.releaseId) : undefined}
+    chatProvider={destination === 'chat-connection' ? singleReference(query.provider) : undefined}
     fromReadiness={destination === 'emergency-contacts' && query.from === 'readiness'} />;
 }
