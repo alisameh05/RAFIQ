@@ -4,6 +4,9 @@
 
 ## Candidate and configuration
 
+- **Candidate revision:** Branch `feature/135-local-j4-j5` (PR [#148](https://github.com/alisameh05/RAFIQ/pull/148)), verified code revision `5e1442b` (PR merge commit `bb2ad75af22f284a03d0961cd5ae724846672769` on `master` `5f64b7a`).
+- **Environment:** GitHub Actions `ubuntu-24.04` (Docker Compose full stack with PostgreSQL + FastAPI + worker + pinned R + Playwright Chromium) and Windows 11 developer workstation (web lint/typecheck/build/local browser checks).
+- **Reviewer:** Pending independent PR review on [#148](https://github.com/alisameh05/RAFIQ/pull/148) (`@alisameh05`).
 - **Schema and runtime baseline:** Alembic head `0025_email_only_emergency` on PostgreSQL `17.12` (`postgres:17.12-bookworm`), FastAPI `0.165.0` / Python `3.14.10`, NumPy `2.5.5`, pandas `3.1.1`, R `4.6.2` (`rocker/r-ver:4.6.2`), Next.js `16.4.6` / Node `24.22.3` (CI) & `24.20.0` (developer Windows PC), Playwright `1.65.1` Chromium (`1255`).
 - **Fixture and R method versions:**
   - Session analytics (`ANA-01`/`ANA-02`): `session-fixture-v1`, `session-summary-v1` / `session-summary-result-v1` ([`session_analytics.R`](../server/r/session_analytics.R), [`session_summary.R`](../server/r/session_summary.R)), versions `fixture-catalog-1` / `fixture-model-1` / `fixture-policy-1`.
@@ -32,5 +35,9 @@
 
 ## Verification runs
 
-- **Pre-PR local web checks (Windows 11):** Verified `npm run verify:vision`, `tsc --noEmit`, `npm run build`, ESLint on `tests/j4-j5-local.spec.ts`, and `RAFIQ_LANDING_LOCAL=1` Playwright runs of `benchmark.spec.ts`, `personal-overview.spec.ts`, `what-if.spec.ts`, `studio.spec.ts`. Docker/PostgreSQL/R containers were unavailable on the local Windows host and are verified in the PR `RAFIQ CI` run.
-- **CI candidate run:** Pending PR run on GitHub Actions (`RAFIQ CI` / `Local fixture smoke`).
+- **Pre-PR local web checks (Windows 11):** Verified `npm run verify:vision`, `tsc --noEmit`, `npm run build`, ESLint on `tests/j4-j5-local.spec.ts`, and `RAFIQ_LANDING_LOCAL=1` Playwright runs of `benchmark.spec.ts`, `personal-overview.spec.ts`, `what-if.spec.ts`, `studio.spec.ts`. Docker/PostgreSQL/R containers were unavailable on the local Windows host and are verified in the PR `RAFIQ CI` run below.
+- **CI candidate run ([Run 48404530664](https://github.com/alisameh05/RAFIQ/actions/runs/48404530664), `ubuntu-24.04`, code commit `5e1442b` / merge `bb2ad75af22f284a03d0961cd5ae724846672769`):**
+  - `RAFIQ source` ([job 148672998017](https://github.com/alisameh05/RAFIQ/actions/runs/48404530664/job/148672998017)): pass (`12s`).
+  - `RAFIQ dependency review` ([job 148672928808](https://github.com/alisameh05/RAFIQ/actions/runs/48404530664/job/148672928808)): pass (`4s`).
+  - `Local fixture smoke / fixture` ([job 148672926152](https://github.com/alisameh05/RAFIQ/actions/runs/48404530664/job/148672926152)): pass (`13m49s`), including `132 passed` web Playwright suite, `281 passed, 9 skipped` server pytest suite against PostgreSQL `17.12` + R `4.6.2`, `12 passed` existing durable browser tests (`mon-01.spec.ts`, `studio.spec.ts`, `what-if.spec.ts`), `2 passed (27.2s)` integrated Phase 5 J4/J5 journeys (`j4-j5-local.spec.ts --workers=1`), `1 passed` recovery drill (`recovery.spec.ts`), and clean Trivy `0.70.0` image scan.
+  - `RAFIQ CI gate` ([job 148682467493](https://github.com/alisameh05/RAFIQ/actions/runs/48404530664/job/148682467493)): pass (`4s`).
