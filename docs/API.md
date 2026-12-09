@@ -2060,7 +2060,7 @@ paths:
     get:
       operationId: "downloadStudyAggregate"
       tags: ["M06"]
-      description: "Stream only an approved disclosure-checked same-run aggregate. Repeat suppression and source checks immediately before streaming. The export is unavailable until its format is approved."
+      description: "Stream only an approved disclosure-checked same-run aggregate. Repeat suppression and source checks immediately before streaming. During local qualification, a current owned run returns 409 study_export_unavailable and no attachment."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathJob"}]
       responses:
@@ -6131,10 +6131,18 @@ Current requirements reflect the later client-neutral MCP, independently qualifi
 | Browser-to-dispatch liveness and timing | FR-09/10 and TRD §6 require live per-attempt proof and cancellation precedence. The separate challenge plus confirmation protocol and tab binding are proposed. Qualify cancellation, camera pause, reconnect, stale destination and disconnect races at the final provider boundary. An HTTPS attestation cannot prove that the browser state stayed unchanged between observations. Withhold dispatch when live authority cannot be established and hold each live channel until this behavior passes its qualification. |
 | Contract limits and timings | Confirm measurement format/catalog, replay cadence, per-session size and sync envelope bounds. Qualify polling defaults, per-route body limits, upload timeout, provider deadlines, lease durations, admission and abuse limits, fresh MFA window, and authorization status checks against TRD §8 and the offline window. |
 | MCP revision and Clerk compatibility | Verify a client-neutral reference client for the proposed 2026-07-28 profile, Clerk CIMD admission, resource audience, separate consent, token refresh and immediate revocation on the zero-cost deployment. Confirm supported revisions from actual client evidence before publishing compatibility claims. |
-| Report and Studio export | Approve private export storage, retained artifact cleanup and PDF/DOCX verification. The Studio aggregate download route remains gated until an aggregate export format and media type are approved. |
+| Report and Studio export | Approve private export storage, retained artifact cleanup and PDF/DOCX verification. For Studio, record approval of the format, media type and storage and cleanup policy from the owning contributors in [#132](https://github.com/alisameh05/RAFIQ/issues/132). The D15 control and local download route remain unavailable pending approval and qualification. |
 | Admin publication and freshness | Approve fixed publication units, cross-range and cross-revision disclosure rules and freshness thresholds. Withhold results where anonymity or the necessary input cannot be established. |
 | Provider and hosting qualification | Record independent evidence for Google, Apple, email, WhatsApp and each optional subscription chat adapter, including the provider-specific linking wire shape. Confirm public host, private media capacity, zero charge, independent backup destination and restore evidence. |
 | Runtime and design handoff | Freeze the qualified vision bundle ID, supported behavior catalog, recording format and approved evidence catalogs. Qualify browser binary playback and the dashboard payload on the reference laptop. Resolve RAFIQ-specific warning, chart and focus presentation through the existing experience and visual design handoff. |
+
+### ANA-05 Studio aggregate qualification for #132
+
+The local route returns 409 `study_export_unavailable` for a current owned run while qualification is pending. Missing authentication or current authority follows the account gate. Unknown, cross-owner, stale and withdrawn runs return 404 `resource_unavailable`. Every denial uses a private, uncached problem response with no attachment or aggregate content.
+
+Format, media type and artifact retention approval are pending. The proposal for review is UTF-8 JSON (`application/json`) generated on demand from the immutable reviewed revision, without a retained server artifact.
+
+Before enabling downloads, record the owning-contributor approval and exact candidate. Compare the file against D15 and its accessible data for paired and independent fixtures, including provenance, method, exact counts, permitted numeric values and suppression of small groups and complementary totals, intervals and comparisons. Verify that changed IDs, account switches, stale or withdrawn sources and loss of authority before release yield zero aggregate bytes.
 
 ### ANA-06 local benchmark release for #133
 

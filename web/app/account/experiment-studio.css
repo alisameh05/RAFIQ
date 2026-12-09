@@ -102,6 +102,12 @@
   margin-block-end: 16px;
 }
 
+.studio-result button[aria-disabled="true"] {
+  background: #181b19;
+  color: #bbbaa6;
+  cursor: default;
+}
+
 .studio-revision {
   overflow-wrap: anywhere;
 }

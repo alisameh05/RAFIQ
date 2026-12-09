@@ -167,7 +167,7 @@ def start_study(connection, owner, key, request):
     """), params).mappings().one()
 
 
-def response(job):
+def require_current_source(job):
     # Withdraw old fixture evidence if its approved local revision is unavailable.
     try:
         accepted, revision, _ = fixture_inputs(selection(job.accepted))
@@ -175,6 +175,10 @@ def response(job):
         raise unavailable() from None
     if accepted != job.accepted or revision != job.input_revision:
         raise unavailable()
+
+
+def response(job):
+    require_current_source(job)
     retryable = job.state == "failed" and job.retry_count == 0 and job.reason in ("runtime_error", "lease_expired")
     return {
         "job": {"jobId": str(job.id), "state": job.state, "reasonCode": job.reason,

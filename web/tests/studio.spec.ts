@@ -85,6 +85,7 @@ test('runs a study from ordered inputs and reopens the same signed evidence', as
   const exact = page.getByRole('table', { name: 'Study evidence' });
   await expect(exact.getByRole('row', { name: 'Baseline mean participant incident rate' })).toContainText('0 incidents');
   await expect(exact.getByRole('row', { name: 'Permutation test p-value' })).toContainText('0.001953125');
+  await expectExportPending(page);
   await page.getByRole('button', { name: 'Back to Experiment Studio' }).click();
   await expect(page.getByRole('button', { name: 'Run study' })).toBeFocused();
   await page.getByRole('button', { name: 'Open study' }).click();
@@ -108,9 +109,11 @@ test('withholds plots and counts for undisclosed evidence and removes unavailabl
   await expect(page.getByRole('img', { name: /bootstrap interval/ })).toHaveCount(0);
   await expect(page.getByText('0.001953125')).toHaveCount(0);
   await expect(page.getByText('9 complete pairs')).toHaveCount(0);
+  await expectExportPending(page);
   await page.goto(analysisFixtureOrigin + '/account/studio?studyId=' + unavailableId);
   await expect(page.getByRole('region', { name: 'Study result' }).getByRole('alert')).toContainText('This study is unavailable.');
   await expect(page.getByRole('table')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Export aggregate' })).toHaveCount(0);
 });
 
 test('ANA-05 runs and reopens signed-in paired and independent studies through PostgreSQL and R', async ({ page, browser }) => {
@@ -248,6 +251,16 @@ async function expectIndependentEvidence(page: Page) {
   await expect(page.getByRole('img', {
     name: 'Standard prompts, 20.833333%, 5 of 24 participants; 95% Wilson interval 9.244825% to 40.470453%',
   })).toBeVisible();
+  await expectExportPending(page);
+}
+
+async function expectExportPending(page: Page) {
+  const exportButton = page.getByRole('button', { name: 'Export aggregate' });
+  await expect(exportButton).toBeDisabled();
+  await expect(exportButton).toHaveAccessibleDescription('Aggregate downloads aren’t available yet.');
+  await page.getByText('Method details', { exact: true }).focus();
+  await page.keyboard.press('Tab');
+  await expect(exportButton).toBeFocused();
 }
 
 test('switches design and restores an independent saved setup at 320 px', async ({ page }) => {

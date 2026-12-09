@@ -10,7 +10,8 @@ from starlette.concurrency import run_in_threadpool
 
 from fixture.sessions import SessionProblem
 from fixture.studies import (
-    StudyCreate, catalog, list_studies, read_study, response, retry_study, start_study, study_reference,
+    StudyCreate, catalog, list_studies, read_study, require_current_source, response, retry_study,
+    start_study, study_reference,
 )
 
 
@@ -34,6 +35,12 @@ def register(app, access):
         with access(request, authorization) as (connection, owner):
             body = response(read_study(connection, owner, study_reference(job_id)))
         return result_response(body)
+
+    @router.get("/runs/{job_id}/export", operation_id="downloadStudyAggregate")
+    def download_aggregate(job_id: str, request: Request, authorization: Annotated[str | None, Header()] = None):
+        with access(request, authorization) as (connection, owner):
+            require_current_source(read_study(connection, owner, study_reference(job_id)))
+            raise SessionProblem(409, "study_export_unavailable", "Aggregate downloads aren’t available yet")
 
     @router.post("/runs", operation_id="startStudy")
     async def accept_run(request: Request, idempotency_key: Annotated[UUID, Header()],
