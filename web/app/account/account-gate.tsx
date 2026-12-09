@@ -31,6 +31,7 @@ import { SessionDetail } from './session-detail';
 import { ClipLibrary } from './clip-library';
 import { ClipPlayer } from './clip-player';
 import { boundedClipBlob, clearClipOrigin, clipUuid } from './clip-playback-contract';
+import { boundedStudyAggregate, jobIdFromExportPath } from './study-export-contract';
 import { clearHistoryReturn, historyBackHref, RecentSessions, SessionHistory } from './session-history';
 import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type GateRequest, type GateRequestOptions } from './session-contract';
 import { offerVisionHandoff } from './vision-handoff';
@@ -260,10 +261,10 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiOrigin, attempt, destination, entry, clerk, sessionId, userId]);
 
-  async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown, options?: GateRequestOptions, readMedia = false) {
+  async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown, options?: GateRequestOptions, responseMode: 'json' | 'clip' | 'studyAggregate' = 'json') {
     if (hasPendingSignOut(sessionId)) throw new GateProblem('authentication_required');
     if (!apiOrigin) throw new Error();
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(readMedia || body instanceof Blob ? 65_000 : 10_000)]);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(responseMode !== 'json' || body instanceof Blob ? 65_000 : 10_000)]);
     deadline.throwIfAborted();
     const session = clerk.session;
     if (session?.id !== sessionId) throw new GateProblem('authentication_required');
@@ -289,7 +290,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     });
     deadline.throwIfAborted();
     if (response.status === 401) throw new GateProblem('authentication_required');
-    const result = readMedia && response.ok ? await boundedClipBlob(response, deadline)
+    const result = response.ok && responseMode === 'studyAggregate'
+      ? await boundedStudyAggregate(response, deadline, jobIdFromExportPath(path))
+      : responseMode === 'clip' && response.ok ? await boundedClipBlob(response, deadline)
       : response.status === 204 ? {} : await response.json().catch((error) => {
       if (response.ok) throw error;
       return {};
@@ -308,12 +311,12 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     return result;
   }
 
-  async function requestPrivateView(path: string, signal: AbortSignal, method?: string, body?: unknown, options?: GateRequestOptions, readMedia = false) {
+  async function requestPrivateView(path: string, signal: AbortSignal, method?: string, body?: unknown, options?: GateRequestOptions, responseMode: 'json' | 'clip' | 'studyAggregate' = 'json') {
     const scope = requestScope.current?.signal;
     if (!scope || suspendedPage.current) throw new DOMException('Private view is inactive', 'AbortError');
     const scopedSignal = AbortSignal.any([scope, signal]);
     try {
-      return await request(path, scopedSignal, method, body, options, readMedia);
+      return await request(path, scopedSignal, method, body, options, responseMode);
     } catch (error) {
       // A collection 404 stays in the authorized Sessions view, including stale cursors.
       const historyList = path === '/sessions' || path.startsWith('/sessions?');
@@ -339,7 +342,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   };
   const requestSessionView: GateRequest = requestPrivateView;
   const requestClipMedia = (path: string, signal: AbortSignal): Promise<Blob> =>
-    requestPrivateView(path, signal, 'GET', undefined, undefined, true);
+    requestPrivateView(path, signal, 'GET', undefined, undefined, 'clip');
+  const requestStudyDownload = (path: string, signal: AbortSignal): Promise<Blob> =>
+    requestPrivateView(path, signal, 'GET', undefined, undefined, 'studyAggregate');
 
   function clearPrivateView(next: View, contact?: string) {
     if (next === 'signIn' || next === 'signingOut' || next === 'restricted' || next === 'accountDeleted') forgetOverviewReturn();
@@ -949,7 +954,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         <AnalysisNavigation current={destination} />
         {view === 'what-if' && <WhatIfSources key={sessionId} sourceId={whatIfSourceId} runId={whatIfRunId}
           authority={sessionId} request={requestSessionView} active={sessionReadsActive} generation={privateReadGeneration} />}
-        {view === 'studio' && <ExperimentStudio key={sessionId} active={sessionReadsActive} request={requestSessionView} />}
+        {view === 'studio' && <ExperimentStudio key={sessionId} active={sessionReadsActive} request={requestSessionView}
+          download={requestStudyDownload} />}
         {view === 'benchmark' && <Benchmark key={sessionId} releaseId={benchmarkReleaseId}
           request={requestSessionView} active={sessionReadsActive} generation={privateReadGeneration} />}
         {view === 'analysis' && <p><Link href={privatePath('readiness')} prefetch={false}>Start session</Link></p>}

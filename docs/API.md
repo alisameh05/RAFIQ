@@ -2014,7 +2014,7 @@ paths:
     get:
       operationId: "downloadStudyAggregate"
       tags: ["M06"]
-      description: "Stream only an approved disclosure-checked same-run aggregate. Repeat suppression and source checks immediately before streaming. During local qualification, a current owned run returns 409 study_export_unavailable and no attachment."
+      description: "Stream the same-run aggregate as UTF-8 JSON (rafiq-studio-aggregate-json-v1), generated on demand from the immutable saved run with no retained artifact. Recheck ownership, current source, approval, readiness and individual and complementary suppression immediately before streaming. Until the format approval is configured, a current owned run returns 409 study_export_unavailable and no attachment. A run that is not ready returns 409 study_export_not_ready. A saved aggregate that fails the disclosure recheck returns 409 study_export_withheld. Every denial is a private problem response with no aggregate bytes."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathJob"}]
       responses:
@@ -2025,9 +2025,9 @@ paths:
             Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
             Content-Disposition: {"$ref":"#/components/headers/Disposition"}
           content:
-            "application/octet-stream":
+            "application/json":
               schema: {}
-              x-format-status: "Pending approval under section 18."
+              x-format-status: "Proposed format rafiq-studio-aggregate-json-v1. Owning-contributor approval is pending under section 18."
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
         "404": {"$ref":"#/components/responses/Http404"}
@@ -6016,18 +6016,18 @@ Current requirements reflect the later client-neutral MCP, independently qualifi
 | Browser-to-dispatch liveness and timing | FR-09/10 and TRD §6 require live per-attempt proof and cancellation precedence. The separate challenge plus confirmation protocol and tab binding are proposed. Qualify cancellation, camera pause, reconnect, stale destination and disconnect races at the final provider boundary. An HTTPS attestation cannot prove that the browser state stayed unchanged between observations. Withhold dispatch when live authority cannot be established and hold each live channel until this behavior passes its qualification. |
 | Contract limits and timings | Confirm measurement format/catalog, replay cadence, per-session size and sync envelope bounds. Qualify polling defaults, per-route body limits, upload timeout, provider deadlines, lease durations, admission and abuse limits, fresh MFA window, and authorization status checks against TRD §8 and the offline window. |
 | MCP revision and Clerk compatibility | Verify a client-neutral reference client for the proposed 2026-07-28 profile, Clerk CIMD admission, resource audience, separate consent, token refresh and immediate revocation on the zero-cost deployment. Confirm supported revisions from actual client evidence before publishing compatibility claims. |
-| Report and Studio export | Approve private export storage, retained artifact cleanup and PDF/DOCX verification. For Studio, record approval of the format, media type and storage and cleanup policy from the owning contributors in [#132](https://github.com/alisameh05/RAFIQ/issues/132). The D15 control and local download route remain unavailable pending approval and qualification. |
+| Report and Studio export | Approve private export storage, retained artifact cleanup and PDF/DOCX verification. For Studio, record approval of the format, media type and storage and cleanup policy from the owning contributors in [#132](https://github.com/alisameh05/RAFIQ/issues/132). The D15 control and local download route remain unavailable until the approved format ID is configured and the qualification evidence below is recorded. |
 | Admin publication and freshness | Approve fixed publication units, cross-range and cross-revision disclosure rules and freshness thresholds. Withhold results where anonymity or the necessary input cannot be established. |
 | Provider and hosting qualification | Record independent evidence for Google, Apple, email and each optional subscription chat adapter, including the provider-specific linking wire shape. Confirm public host, private media capacity, zero charge, independent backup destination and restore evidence. |
 | Runtime and design handoff | Freeze the qualified vision bundle ID, supported behavior catalog, recording format and approved evidence catalogs. Qualify browser binary playback and the dashboard payload on the reference laptop. Resolve RAFIQ-specific warning, chart and focus presentation through the existing experience and visual design handoff. |
 
 ### ANA-05 Studio aggregate qualification for #132
 
-The local route returns 409 `study_export_unavailable` for a current owned run while qualification is pending. Missing authentication or current authority follows the account gate. Unknown, cross-owner, stale and withdrawn runs return 404 `resource_unavailable`. Every denial uses a private, uncached problem response with no attachment or aggregate content.
+The route is gated on the approved format ID `rafiq-studio-aggregate-json-v1`, configured with `RAFIQ_STUDY_EXPORT_APPROVED_FORMAT` only after the owning contributors record approval of the format, media type and storage and cleanup policy on #132. Until then a current owned run returns 409 `study_export_unavailable`, and the result reports `exportAvailable: false` with the D15 unavailable state. Missing authentication or current authority follows the account gate. Unknown, cross-owner, stale and withdrawn runs return 404 `resource_unavailable`. A run that is not ready returns 409 `study_export_not_ready`, and a saved aggregate that fails the disclosure recheck returns 409 `study_export_withheld`. Every denial uses a private, uncached problem response with no attachment or aggregate content.
 
-Format, media type and artifact retention approval are pending. The proposal for review is UTF-8 JSON (`application/json`) generated on demand from the immutable reviewed revision, without a retained server artifact.
+Format, media type and artifact retention approval are still pending. The proposal for review is UTF-8 JSON (`application/json`, `Content-Disposition: attachment; filename="rafiq-studio-aggregate-{jobId}.json"`) generated on demand from the immutable saved run, without a retained server artifact, so there is no cleanup duty. The document carries `format`, `run`, `dataset` (with ordered conditions), `method`, `provenance`, `groups`, `inference`, `inferenceWithheldReason` and `limitations`. `groups`, `inference`, `inferenceWithheldReason`, `limitations` and `provenance` are identical to the saved view. Release repeats the ownership, current-source, readiness and individual and complementary suppression checks. Any group below 10 participants, any comparison or interval that would reveal it, any extra field or any provenance that differs from the saved revision withholds the whole file. A synthetic fixture can exercise the gate in CI, which records no owner approval.
 
-Before enabling downloads, record the owning-contributor approval and exact candidate. Compare the file against D15 and its accessible data for paired and independent fixtures, including provenance, method, exact counts, permitted numeric values and suppression of small groups and complementary totals, intervals and comparisons. Verify that changed IDs, account switches, stale or withdrawn sources and loss of authority before release yield zero aggregate bytes.
+Before enabling downloads outside fixtures, record the owning-contributor approval and exact candidate. The synthetic suite compares bytes with D15 and its accessible data for paired and independent fixtures, including provenance, method, exact counts, permitted numeric values and suppression of small groups and complementary totals, intervals and comparisons. It also verifies that changed IDs, account switches, stale or withdrawn sources and loss of authority before release yield zero aggregate bytes. Real approval and candidate evidence stay with the owners on #132.
 
 ### ANA-06 local benchmark release for #133
 

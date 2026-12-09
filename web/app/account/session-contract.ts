@@ -9,6 +9,8 @@ export type GateRequest = (
   path: string, signal: AbortSignal, method?: string, body?: unknown, options?: GateRequestOptions,
 ) => Promise<Record<string, unknown>>;
 
+export type GateDownload = (path: string, signal: AbortSignal) => Promise<Blob>;
+
 export class GateProblem extends Error {
   constructor(
     readonly code: string,

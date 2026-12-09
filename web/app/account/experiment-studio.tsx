@@ -2,7 +2,8 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Fragment, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { canRetryRead, GateProblem, retryAfterTime, type GateRequest } from './session-contract';
+import { canRetryRead, GateProblem, retryAfterTime, type GateDownload, type GateRequest } from './session-contract';
+import { studyAggregateName } from './study-export-contract';
 import './experiment-studio.css';
 
 const base = '/analysis/studio';
@@ -73,6 +74,7 @@ type StudyRun = {
     inference: PairedInference | { pValue: number } | null;
     limitations: string[];
     provenance: { inputRevision: string };
+    exportAvailable?: boolean;
   } | null;
 };
 type Page<T> = { items: T[]; nextCursor: string | null };
@@ -135,7 +137,7 @@ function formatDate(iso: string) {
     .format(new Date(iso)) + ' UTC';
 }
 
-export function ExperimentStudio({ active, request }: { active: boolean; request: GateRequest }) {
+export function ExperimentStudio({ active, request, download }: { active: boolean; request: GateRequest; download: GateDownload }) {
   const params = useSearchParams();
   const router = useRouter();
   const resultId = params.get('studyId');
@@ -264,7 +266,7 @@ export function ExperimentStudio({ active, request }: { active: boolean; request
   }
 
   if (!active) return <p role="status">Checking study access…</p>;
-  if (!setup) return <StudyResult key={resultId} id={resultId} request={request} back={() => {
+  if (!setup) return <StudyResult key={resultId} id={resultId} request={request} download={download} back={() => {
     history.reload();
     router.push(studio, { scroll: false });
   }} />;
@@ -376,7 +378,9 @@ function MethodDetails({ method, run }: { method: StudyMethod; run?: StudyRun })
   </details>;
 }
 
-function StudyResult({ id, request, back }: { id: string; request: GateRequest; back: () => void }) {
+function StudyResult({ id, request, download, back }: {
+  id: string; request: GateRequest; download: GateDownload; back: () => void;
+}) {
   const [load, setLoad] = useState<Load<StudyRun>>({ state: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const [retryCompute, setRetryCompute] = useState(false);
@@ -445,12 +449,72 @@ function StudyResult({ id, request, back }: { id: string; request: GateRequest; 
       {run.retryable && <button type="button" onClick={() => reload(true)}>Retry calculation</button>}
       {run.result && <StudyEvidence run={run} />}
       <MethodDetails method={run.acceptedInputs.method} run={run} />
-      {run.job.state === 'ready' && run.result && <div>
-        <button type="button" aria-disabled="true" aria-describedby="study-export-unavailable">Export aggregate</button>
-        <p id="study-export-unavailable">Aggregate downloads aren’t available yet.</p>
-      </div>}
+      {run.job.state === 'ready' && run.result && <StudyExport key={run.job.jobId} run={run} download={download}
+        onStudyUnavailable={() => { setLoad({ state: 'error', retryable: false }); }} />}
     </>}
   </section>;
+}
+
+type ExportState = 'idle' | 'working' | 'started' | 'failed' | 'withheld' | 'notReady' | 'formatPending';
+
+function StudyExport({ run, download, onStudyUnavailable }: {
+  run: StudyRun; download: GateDownload; onStudyUnavailable: () => void;
+}) {
+  const [state, setState] = useState<ExportState>('idle');
+  const sending = useRef<AbortController | null>(null);
+  const jobId = run.job.jobId;
+  const available = run.result?.exportAvailable === true && state !== 'formatPending';
+
+  useEffect(() => () => sending.current?.abort(), []);
+
+  async function save() {
+    if (!available || sending.current) return;
+    const control = new AbortController();
+    sending.current = control;
+    setState('working');
+    try {
+      // The server rechecks owner, source, approval and disclosure for this exact release.
+      const file = await download(base + '/runs/' + encodeURIComponent(jobId) + '/export', control.signal);
+      if (control.signal.aborted) return;
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = studyAggregateName(jobId);
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setState('started');
+    } catch (error) {
+      if (control.signal.aborted) return;
+      if (error instanceof GateProblem && ['authentication_required', 'verification_required',
+        'account_restricted', 'controlled_use_required'].includes(error.code)) return;
+      if (error instanceof GateProblem && error.status === 404) onStudyUnavailable();
+      else if (error instanceof GateProblem && error.code === 'study_export_unavailable') setState('formatPending');
+      else if (error instanceof GateProblem && error.code === 'study_export_withheld') setState('withheld');
+      else if (error instanceof GateProblem && error.code === 'study_export_not_ready') setState('notReady');
+      else setState('failed');
+    } finally {
+      if (sending.current === control) sending.current = null;
+    }
+  }
+
+  const messages: Record<ExportState, string> = {
+    idle: '',
+    working: 'Preparing download…',
+    started: 'Download started.',
+    failed: 'The download couldn’t be prepared. Try again.',
+    withheld: 'This aggregate can’t be released. It isn’t available for download.',
+    notReady: 'This result isn’t ready to download.',
+    formatPending: 'Aggregate downloads aren’t available yet.',
+  };
+  const blocked = !available || state === 'withheld' || state === 'notReady';
+  const message = !available ? 'Aggregate downloads aren’t available yet.' : messages[state];
+  return <div>
+    <button type="button" id="study-export" aria-disabled={state === 'working' || blocked}
+      aria-describedby="study-export-status" onClick={() => { if (!blocked) void save(); }}>Export aggregate</button>
+    <p id="study-export-status" role="status">{message}</p>
+  </div>;
 }
 
 function StudyEvidence({ run }: { run: StudyRun }) {
