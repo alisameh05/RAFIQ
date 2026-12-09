@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 from math import isclose
+import os
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -16,6 +17,7 @@ Version = Annotated[str, Field(min_length=1, max_length=64)]
 Count = Annotated[int, Field(ge=0)]
 Positive = Annotated[FiniteFloat, Field(ge=0)]
 CLASS_METRICS = ("precision", "recall", "f1", "accuracy", "coverage")
+SYNTHETIC_RELEASE_ID = "synthetic-controlled-release-v1"
 
 
 class AggregateModel(BaseModel):
@@ -135,7 +137,7 @@ class Benchmark(AggregateModel):
 
 
 class Release(AggregateModel):
-    state: Literal["approved", "pending", "withheld"]
+    state: Literal["approved", "pending", "withheld", "withdrawn"]
     artifact: Annotated[str, Field(pattern=r"^[a-z0-9_-]+\.json$")] | None = None
     digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
 
@@ -159,43 +161,69 @@ def benchmark_fingerprint(result):
     return sha256(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-def read_benchmark(*, local_fixture: bool, release_id: str | None = None):
-    # The fixture registry cannot supply approval to hosted accounts.
+def _is_synthetic_release(release_id: str, result: dict | None = None) -> bool:
+    if release_id == SYNTHETIC_RELEASE_ID or release_id.startswith("synthetic-"):
+        return True
+    if result is None:
+        return False
+    return (
+        str(result.get("datasetVersion", "")).startswith("synthetic-")
+        or str(result.get("scope", "")).lower().startswith("synthetic ")
+    )
+
+
+def read_benchmark(*, local_fixture: bool, release_id: str | None = None,
+                   registry_path: str | Path | None = None):
     if not local_fixture:
-        return {"state": "missing" if release_id else "pending"}
+        if release_id is not None and _is_synthetic_release(release_id):
+            return {"state": "missing"}
+        configured = registry_path if registry_path is not None else os.environ.get("RAFIQ_BENCHMARK_REGISTRY") or None
+        if configured is None:
+            return {"state": "missing" if release_id else "pending"}
+        registry = Path(configured)
+    else:
+        registry = Path(registry_path) if registry_path is not None else Path(__file__).with_name("benchmark_releases.json")
     try:
-        registry = Path(__file__).with_name("benchmark_releases.json")
         index = ReleaseIndex.model_validate_json(registry.read_text(encoding="utf-8"))
         if release_id is None and index.current is None:
             return {"state": "pending"}
         reference = release_id if release_id is not None else index.current
+        if not local_fixture and _is_synthetic_release(reference):
+            raise ValueError("Synthetic release cannot be published to hosted accounts")
         release = index.releases.get(reference)
         if release is None:
             return {"state": "missing"}
+        if release.state == "withdrawn":
+            return {"state": "withheld"}
         if release.state != "approved":
             return {"state": release.state}
         result = json.loads(registry.with_name(release.artifact).read_text(encoding="utf-8"))
         checked = Benchmark.model_validate(result)
         if checked.releaseId != reference or benchmark_fingerprint(result) != release.digest:
             raise ValueError("Approved benchmark fingerprint or reference differs")
+        if not local_fixture and _is_synthetic_release(reference, result):
+            raise ValueError("Synthetic benchmark artifact cannot be published to hosted accounts")
         return {"state": "approved", "result": result}
     except (OSError, ValueError, TypeError) as error:
         raise BenchmarkReadError from error
 
 
-def report_benchmark(*, local_fixture: bool, release_id: str | None = None):
+def report_benchmark(*, local_fixture: bool, release_id: str | None = None,
+                     registry_path: str | Path | None = None):
     try:
-        return read_benchmark(local_fixture=local_fixture, release_id=release_id).get("result")
+        return read_benchmark(local_fixture=local_fixture, release_id=release_id,
+                              registry_path=registry_path).get("result")
     except BenchmarkReadError:
         return None
 
 
-def register(app, access, *, local_fixture):
+def register(app, access, *, local_fixture, registry_path: str | Path | None = None):
     @app.get("/api/v1/analysis/benchmark", operation_id="getBenchmark")
     def read(request: Request, authorization: Annotated[str | None, Header()] = None,
              releaseId: Annotated[str | None, Query(min_length=1, max_length=64)] = None):
         with access(request, authorization):
             try:
-                return read_benchmark(local_fixture=local_fixture, release_id=releaseId)
+                return read_benchmark(local_fixture=local_fixture, release_id=releaseId,
+                                      registry_path=registry_path)
             except BenchmarkReadError:
                 raise SessionProblem(503, "benchmark_read_failed", "Benchmark results could not be loaded") from None

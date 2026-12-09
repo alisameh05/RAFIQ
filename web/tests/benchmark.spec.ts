@@ -61,3 +61,61 @@ for (const [state, message] of [
     await expect(page.getByRole('heading', { name: 'Detection by behavior' })).toHaveCount(0);
   });
 }
+
+test('benchmark displays all five held-out behaviors and reflows at 320 px', async ({ page }) => {
+  const base = JSON.parse(await readFile('../server/fixture/mcp_synthetic_benchmark.json', 'utf8'));
+  const extraClass = (behavior: string, tp: number, fp: number, tn: number, fn: number) => ({
+    behavior,
+    tp,
+    fp,
+    tn,
+    fn,
+    unusableFrameCount: 0,
+    precision: { status: 'available', value: tp / (tp + fp), unit: 'ratio', denominator: tp + fp, sampleSize: tp + fp + tn + fn, reason: null },
+    recall: { status: 'available', value: tp / (tp + fn), unit: 'ratio', denominator: tp + fn, sampleSize: tp + fp + tn + fn, reason: null },
+    f1: { status: 'available', value: (2 * tp) / (2 * tp + fp + fn), unit: 'ratio', denominator: 2 * tp + fp + fn, sampleSize: tp + fp + tn + fn, reason: null },
+    accuracy: { status: 'available', value: (tp + tn) / (tp + fp + tn + fn), unit: 'ratio', denominator: tp + fp + tn + fn, sampleSize: tp + fp + tn + fn, reason: null },
+    coverage: { status: 'available', value: 0.95, unit: 'ratio', denominator: 100, sampleSize: 100, reason: null },
+  });
+  const snapshot = {
+    ...base,
+    releaseId: 'heldout-candidate-preview',
+    scope: 'Controlled stationary held-out evaluation',
+    sample: 5,
+    sampleUnit: 'participants',
+    monitoredHours: 5,
+    falseWarningsPerHour: { status: 'available', value: 1, unit: 'perHour', denominator: 5, sampleSize: 5, reason: null },
+    warningDelayP95Ms: { status: 'available', value: 420, unit: 'ms', denominator: null, sampleSize: 100, reason: null },
+    warningDelay: [
+      { statistic: 'p50', metric: { status: 'available', value: 220, unit: 'ms', denominator: null, sampleSize: 100, reason: null } },
+      { statistic: 'p95', metric: { status: 'available', value: 420, unit: 'ms', denominator: null, sampleSize: 100, reason: null } },
+      { statistic: 'maximum', metric: { status: 'available', value: 640, unit: 'ms', denominator: null, sampleSize: 100, reason: null } },
+    ],
+    classes: [
+      extraClass('drowsiness', 95, 5, 890, 10),
+      extraClass('distraction', 90, 10, 890, 10),
+      extraClass('phoneUse', 88, 12, 890, 10),
+      extraClass('eating', 86, 14, 890, 10),
+      extraClass('drinking', 85, 10, 895, 10),
+    ],
+  };
+
+  await signInFixture(page, 'benchmark-a');
+  await installAnalysisAccount(page);
+  await page.route(analysisFixtureApi + '/analysis/benchmark*', route => route.request().method() === 'OPTIONS'
+    ? respondToPreflight(route)
+    : route.fulfill({ headers: { 'access-control-allow-origin': analysisFixtureOrigin! }, json: { state: 'approved', result: snapshot } }));
+  await page.setViewportSize({ width: 320, height: 760 });
+  await page.goto(analysisFixtureOrigin + '/account/benchmark');
+  await expect(page.getByText('5 monitored hours · 5 participants')).toBeVisible();
+  const comparison = page.getByRole('region', { name: 'Detection by behavior' });
+  await comparison.getByRole('button', { name: 'Drinking' }).press('Enter');
+  await expect(page.getByRole('table', { name: /Drinking/ })).toBeVisible();
+  await comparison.getByLabel('Measure').selectOption('f1');
+  await expect(comparison.getByRole('list').getByText('F1 score').first()).toBeVisible();
+  await page.getByText('View data', { exact: true }).press('Enter');
+  const table = page.getByRole('region', { name: 'Benchmark exact values' });
+  await expect(table.getByRole('columnheader', { name: 'Drinking' })).toBeVisible();
+  await expect(table.getByRole('row', { name: /False warnings/ })).toContainText('5 warnings over 5 monitored hours');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});

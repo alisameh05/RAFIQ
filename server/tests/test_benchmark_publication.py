@@ -121,3 +121,52 @@ def test_preexisting_report_keeps_its_frozen_snapshot_and_resolves_the_benchmark
     html = owner.request(report.replace("/api/v1", "/account")).read().decode()
     assert reference in html
     assert owner.request(f"/account/benchmark?releaseId={reference}&reportId={snapshot['reportId']}").status == 200
+
+
+def test_withdrawing_release_after_publication_blocks_report_review_and_d16(local, tmp_path, monkeypatch):
+    owner, report = published_export_report(local, tmp_path / "mcp.sqlite3", {
+        "requestId": str(uuid4()), "kind": "personalTrend",
+        "scope": {"range": {"kind": "allHistory"}, "timeZone": "UTC", "behaviors": []},
+    })
+    snapshot = json.load(owner.request(report))
+    reference = snapshot["benchmark"]["releaseId"]
+    read_text = Path.read_text
+
+    def withdrawn(path, *args, **kwargs):
+        value = read_text(path, *args, **kwargs)
+        if path.name != "benchmark_releases.json":
+            return value
+        index = json.loads(value)
+        index["releases"][reference] = {"state": "withdrawn"}
+        return json.dumps(index)
+
+    monkeypatch.setattr(Path, "read_text", withdrawn)
+    assert json.load(owner.request("/api/v1/analysis/benchmark")) == {"state": "withheld"}
+    assert json.load(owner.request("/api/v1/analysis/benchmark?releaseId=" + reference)) == {"state": "withheld"}
+    assert owner.request(report).status == 503
+    assert owner.request(f"/account/benchmark?releaseId={reference}&reportId={snapshot['reportId']}").status == 503
+
+
+def test_hosted_registry_publishes_non_synthetic_release_and_blocks_synthetic(tmp_path):
+    artifact = json.loads((Path(__file__).resolve().parents[1] / "fixture/mcp_synthetic_benchmark.json").read_text(encoding="utf-8"))
+    artifact["releaseId"] = "rafiq-heldout-rc1"
+    artifact["datasetVersion"] = "rafiq-heldout-v1"
+    artifact["scope"] = "Controlled stationary held-out benchmark"
+    (tmp_path / "rafiq-heldout-rc1.json").write_text(json.dumps(artifact), encoding="utf-8")
+    registry = tmp_path / "releases.json"
+    registry.write_text(json.dumps({
+        "current": "rafiq-heldout-rc1",
+        "releases": {
+            "rafiq-heldout-rc1": {
+                "state": "approved",
+                "artifact": "rafiq-heldout-rc1.json",
+                "digest": benchmark_fingerprint(artifact),
+            }
+        },
+    }), encoding="utf-8")
+
+    assert read_benchmark(local_fixture=False, registry_path=registry) == {"state": "approved", "result": artifact}
+    assert read_benchmark(local_fixture=False, release_id="synthetic-controlled-release-v1", registry_path=registry) == {
+        "state": "missing",
+    }
+    assert report_benchmark(local_fixture=False, release_id="rafiq-heldout-rc1", registry_path=registry) == artifact

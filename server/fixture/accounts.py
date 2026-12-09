@@ -78,6 +78,7 @@ class AccountSettings:
     required_version: str
     support_contact: str | None = None
     local_fixture: bool = False
+    benchmark_registry: str | None = None
 
     @classmethod
     def from_environment(cls, env: Mapping[str, str]):
@@ -95,8 +96,10 @@ class AccountSettings:
         support_contact = env.get("RAFIQ_SUPPORT_CONTACT") or None
         if support_contact and not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9.-]{1,189}", support_contact):
             raise ValueError("The support contact must be an email address")
+        benchmark_registry = env.get("RAFIQ_BENCHMARK_REGISTRY") or None
         return cls(web_origin, issuer, verification_key(env.get("CLERK_JWT_KEY", "")), secret,
-                   required_version, support_contact, local_fixture=local_fixture)
+                   required_version, support_contact, local_fixture=local_fixture,
+                   benchmark_registry=benchmark_registry)
 
 
 class Account(BaseModel):
@@ -769,7 +772,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             require_account_conditions(row, conditions)
             yield connection, row["id"]
 
-    benchmark_publication.register(app, playback_access, local_fixture=settings.local_fixture)
+    benchmark_publication.register(app, playback_access, local_fixture=settings.local_fixture,
+                                   registry_path=settings.benchmark_registry)
     what_if_routes.register(app, playback_access, local_fixture=settings.local_fixture, cursor_secret=settings.secret_key)
 
     @app.get("/api/v1/clips", operation_id="listClips")
