@@ -4,7 +4,11 @@ import json
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from os import environ, getenv, urandom
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Lock
+from time import monotonic, sleep
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 import pytest
@@ -13,6 +17,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import text
 
 from fixture.analytics import ValidatedAnalytics
+from fixture.benchmark_publication import read_benchmark
 from fixture.studies import APPROVAL_ENVIRONMENT, FORMAT_ID
 from resend_fixture import ResendInbox, resend_receipt
 from test_accounts import accounts, published_conditions
@@ -238,6 +243,204 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
     studio_b, _ = admitted_driver(client, credentials)
     replay_a, replay_owner = admitted_driver(client, credentials)
     replay_b, _ = admitted_driver(client, credentials)
+    j4_a, j4_owner_a = admitted_driver(client, credentials)
+    j4_b, _ = admitted_driver(client, credentials)
+    j4_lock = Lock()
+    j4_state: dict[str, object] = {}
+    benchmark_mode = "approved"
+    withheld_dir = TemporaryDirectory()
+    withheld_registry = Path(withheld_dir.name) / "benchmark_releases.json"
+    withheld_registry.write_text(json.dumps({
+        "current": "synthetic-controlled-release-v1",
+        "releases": {"synthetic-controlled-release-v1": {"state": "withheld"}},
+    }), encoding="utf-8")
+
+    def setup_j4():
+        with j4_lock:
+            if j4_state:
+                return j4_state["fixture"]
+            j4_consent = enable_recording(client, j4_a, behaviors=["drowsiness", "phoneUse"])
+            j4_device = uuid4()
+            j4_raw_key = b"j" * 32
+            j4_key = registration(j4_device, raw_key=j4_raw_key)
+            assert client.put(DEVICE_KEYS, headers=j4_a, json=j4_key).status_code == 200
+            base_now = datetime.now(timezone.utc)
+            yesterday_10 = (base_now - timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+            yesterday_12 = yesterday_10 + timedelta(hours=2)
+            two_days_ago = yesterday_10 - timedelta(days=1)
+            ten_days_ago = (base_now - timedelta(days=10)).replace(hour=12, minute=0, second=0, microsecond=0)
+
+            def create_session(session_started, elapsed_ms, specs, *, finalize=True, clip_incident=None):
+                session_id = str(uuid4())
+                body = start_body(device=j4_device, startedAt=session_started.isoformat())
+                if clip_incident is not None:
+                    body["readiness"]["recordingDecision"] = "granted"
+                    body["consentRevision"] = j4_consent["revision"]
+                assert client.put(f"{SESSIONS}/{session_id}", headers=j4_a, json=body).status_code == 201
+                items = []
+                envelopes = []
+                for spec in specs:
+                    item_id = str(uuid4())
+                    item = {"itemId": item_id, "sessionId": session_id, "schemaVersion": "local-item-1",
+                            "versions": VERSIONS, "captureTime": session_started.isoformat(), **spec}
+                    if "presetId" in item:
+                        item_id = item.pop("presetId")
+                        item["itemId"] = item_id
+                    items.append(item)
+                    aad = json.dumps({"ownerId": j4_owner_a, "sessionId": session_id, "deviceId": str(j4_device),
+                                      "keyId": j4_key["keyId"], "itemId": item_id}, separators=(",", ":")).encode()
+                    iv = urandom(12)
+                    ciphertext = AESGCM(j4_raw_key).encrypt(iv, json.dumps(item).encode(), aad)
+                    payload = token(json.dumps({"iv": token(iv), "ciphertext": token(ciphertext)}).encode())
+                    envelopes.append({**sync_item(item_id, payload=payload, end_ms=item.get("endMs", item.get("atMs"))),
+                                      "kind": item["kind"]})
+                synced = client.put(f"{SESSIONS}/{session_id}/sync", headers=j4_a,
+                                    json={"keyId": j4_key["keyId"], "items": envelopes})
+                assert synced.status_code == 200, synced.json()
+                assert all(row["status"] == "committed" for row in synced.json()["receipts"])
+                if finalize:
+                    ended_at = session_started + timedelta(milliseconds=elapsed_ms)
+                    finalized = client.put(f"{SESSIONS}/{session_id}/finalization", headers=j4_a, json={
+                        "kind": "normal", "endedAt": ended_at.isoformat(), "elapsedMs": elapsed_ms,
+                        "requiredItemIds": [row["itemId"] for row in envelopes],
+                    })
+                    assert finalized.status_code == 200, finalized.json()
+                    started_job = client.post(f"{SESSIONS}/{session_id}/analytics",
+                                              headers={**j4_a, "Idempotency-Key": str(uuid4())},
+                                              json={"schemaVersion": 1})
+                    assert started_job.status_code == 202, started_job.json()
+                    if clip_incident is not None:
+                        reg = client.put(f"{SESSIONS}/{session_id}/incidents/{clip_incident}", headers=j4_a,
+                                         params={"behaviors": "drowsiness", "startMs": 70000})
+                        assert reg.status_code == 200, reg.content
+                return session_id, items, envelopes, session_started
+
+            clip_started = base_now - timedelta(minutes=5)
+            clip_d1, clip_p1, clip_d2 = str(uuid4()), str(uuid4()), str(uuid4())
+            clip_inc1, clip_inc2 = str(uuid4()), str(uuid4())
+            clip_specs = [
+                {"kind": "observationInterval", "startMs": 0, "endMs": 810000, "status": "usable",
+                 "reason": None, "observableBehaviors": ["drowsiness", "phoneUse"]},
+                {"kind": "observationInterval", "startMs": 810000, "endMs": 860000, "status": "deliberatePause",
+                 "reason": "Deliberate pause", "observableBehaviors": []},
+                {"kind": "observationInterval", "startMs": 860000, "endMs": 950000, "status": "observationLoss",
+                 "reason": "cameraLost", "observableBehaviors": []},
+                {"presetId": clip_d1, "kind": "detection", "behavior": "drowsiness", "startMs": 20000,
+                 "endMs": 50000, "confidence": 0.92, "measurementRefs": []},
+                {"presetId": clip_p1, "kind": "detection", "behavior": "phoneUse", "startMs": 40000,
+                 "endMs": 60000, "confidence": 0.85, "measurementRefs": []},
+                {"presetId": clip_d2, "kind": "detection", "behavior": "drowsiness", "startMs": 70000,
+                 "endMs": 80000, "confidence": 0.88, "measurementRefs": []},
+                {"presetId": clip_inc1, "kind": "incident", "startMs": 20000, "endMs": 60000,
+                 "detectionIds": [clip_d1, clip_p1]},
+                {"presetId": clip_inc2, "kind": "incident", "startMs": 70000, "endMs": 80000,
+                 "detectionIds": [clip_d2]},
+                {"kind": "warning", "incidentId": clip_inc1, "detectionIds": [clip_d1, clip_p1],
+                 "level": 1, "atMs": 41000},
+                {"kind": "warning", "incidentId": clip_inc2, "detectionIds": [clip_d2],
+                 "level": 1, "atMs": 71000},
+            ]
+            clip_session_id, clip_items, _, _ = create_session(
+                clip_started, 950000, clip_specs, clip_incident=clip_inc2,
+            )
+
+            fifteen_d1, fifteen_p1, fifteen_d2 = str(uuid4()), str(uuid4()), str(uuid4())
+            fifteen_inc1, fifteen_inc2 = str(uuid4()), str(uuid4())
+            fifteen_specs = [
+                {"kind": "observationInterval", "startMs": 0, "endMs": 810000, "status": "usable",
+                 "reason": None, "observableBehaviors": ["drowsiness", "phoneUse"]},
+                {"kind": "observationInterval", "startMs": 810000, "endMs": 860000, "status": "deliberatePause",
+                 "reason": "Deliberate pause", "observableBehaviors": []},
+                {"kind": "observationInterval", "startMs": 860000, "endMs": 950000, "status": "observationLoss",
+                 "reason": "cameraLost", "observableBehaviors": []},
+                {"presetId": fifteen_d1, "kind": "detection", "behavior": "drowsiness", "startMs": 20000,
+                 "endMs": 50000, "confidence": 0.92, "measurementRefs": []},
+                {"presetId": fifteen_p1, "kind": "detection", "behavior": "phoneUse", "startMs": 40000,
+                 "endMs": 60000, "confidence": 0.85, "measurementRefs": []},
+                {"presetId": fifteen_d2, "kind": "detection", "behavior": "drowsiness", "startMs": 70000,
+                 "endMs": 80000, "confidence": 0.88, "measurementRefs": []},
+                {"presetId": fifteen_inc1, "kind": "incident", "startMs": 20000, "endMs": 60000,
+                 "detectionIds": [fifteen_d1, fifteen_p1]},
+                {"presetId": fifteen_inc2, "kind": "incident", "startMs": 70000, "endMs": 80000,
+                 "detectionIds": [fifteen_d2]},
+                {"kind": "warning", "incidentId": fifteen_inc1, "detectionIds": [fifteen_d1, fifteen_p1],
+                 "level": 1, "atMs": 41000},
+                {"kind": "warning", "incidentId": fifteen_inc2, "detectionIds": [fifteen_d2],
+                 "level": 1, "atMs": 71000},
+            ]
+            fifteen_id, fifteen_items, _, _ = create_session(yesterday_10, 950000, fifteen_specs)
+
+            thirty_d1, thirty_p1, thirty_inc = str(uuid4()), str(uuid4()), str(uuid4())
+            thirty_specs = [
+                {"kind": "observationInterval", "startMs": 0, "endMs": 1800000, "status": "usable",
+                 "reason": None, "observableBehaviors": ["drowsiness", "phoneUse"]},
+                {"presetId": thirty_d1, "kind": "detection", "behavior": "drowsiness", "startMs": 20000,
+                 "endMs": 50000, "confidence": 0.9, "measurementRefs": []},
+                {"presetId": thirty_p1, "kind": "detection", "behavior": "phoneUse", "startMs": 40000,
+                 "endMs": 60000, "confidence": 0.8, "measurementRefs": []},
+                {"presetId": thirty_inc, "kind": "incident", "startMs": 20000, "endMs": 60000,
+                 "detectionIds": [thirty_d1, thirty_p1]},
+                {"kind": "warning", "incidentId": thirty_inc, "detectionIds": [thirty_d1, thirty_p1],
+                 "level": 1, "atMs": 41000},
+            ]
+            thirty_id, thirty_items, _, _ = create_session(yesterday_12, 1800000, thirty_specs)
+
+            prior_eligible_id, _, _, _ = create_session(two_days_ago, 900000, [
+                {"kind": "observationInterval", "startMs": 0, "endMs": 810000, "status": "usable",
+                 "reason": None, "observableBehaviors": ["drowsiness", "phoneUse"]},
+                {"kind": "observationInterval", "startMs": 810000, "endMs": 900000, "status": "observationLoss",
+                 "reason": "poorLight", "observableBehaviors": []},
+            ])
+            prior_low_cov_id, _, _, _ = create_session(ten_days_ago, 900000, [
+                {"kind": "observationInterval", "startMs": 0, "endMs": 720000, "status": "usable",
+                 "reason": None, "observableBehaviors": ["drowsiness", "phoneUse"]},
+                {"kind": "observationInterval", "startMs": 720000, "endMs": 900000, "status": "observationLoss",
+                 "reason": "poorLight", "observableBehaviors": []},
+            ])
+            newer_started = datetime.now(timezone.utc) - timedelta(minutes=1)
+            newer_id, newer_items, newer_envelopes, _ = create_session(newer_started, 900000, [
+                {"kind": "observationInterval", "startMs": 0, "endMs": 900000, "status": "usable",
+                 "reason": None, "observableBehaviors": ["drowsiness", "phoneUse"]},
+            ], finalize=False)
+
+            deadline = monotonic() + 30
+            for ready_id in (clip_session_id, fifteen_id, thirty_id, prior_eligible_id, prior_low_cov_id):
+                while True:
+                    status = client.get(f"{SESSIONS}/{ready_id}/analytics", headers=j4_a).json()
+                    if status["state"] == "ready":
+                        break
+                    assert monotonic() < deadline, f"Timed out waiting for R job on {ready_id}: {status}"
+                    sleep(0.25)
+
+            j4_clip_id = str(uuid4())
+            j4_fixture = {
+                "yesterdayDate": yesterday_10.date().isoformat(),
+                "twoDaysAgoDate": two_days_ago.date().isoformat(),
+                "storage": {"ownerId": j4_owner_a, "dataKey": token(j4_raw_key), **j4_key},
+                "clipSession": {
+                    "sessionId": clip_session_id, "record": client.get(f"{SESSIONS}/{clip_session_id}", headers=j4_a).json(),
+                    "evidence": clip_items, "missingMediaIncidentId": clip_inc1,
+                    "clipIncidentId": clip_inc2, "clipId": j4_clip_id,
+                    "capturedAt": (clip_started + timedelta(seconds=72)).isoformat(),
+                },
+                "fifteen": {
+                    "sessionId": fifteen_id, "record": client.get(f"{SESSIONS}/{fifteen_id}", headers=j4_a).json(),
+                    "evidence": fifteen_items, "incidentId": fifteen_inc1,
+                },
+                "thirty": {
+                    "sessionId": thirty_id, "record": client.get(f"{SESSIONS}/{thirty_id}", headers=j4_a).json(),
+                    "evidence": thirty_items, "incidentId": thirty_inc,
+                },
+                "priorEligibleId": prior_eligible_id,
+                "priorLowCovId": prior_low_cov_id,
+                "newerId": newer_id,
+            }
+            j4_state["fixture"] = j4_fixture
+            j4_state["newer"] = {
+                "id": newer_id, "started": newer_started, "items": newer_envelopes,
+                "consentRevision": j4_consent["revision"], "fifteenStarted": yesterday_10,
+            }
+            return j4_fixture
     fixture = {
         "replaySession": retained_session(client, replay_a, replay_owner),
         "analytics": {
@@ -287,6 +490,7 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
         "emergency-a": emergency_a, "emergency-b": emergency_b,
         "supervision-a": supervision_a, "supervision-b": supervision_b,
         "dispatch-a": dispatch_a, "dispatch-b": dispatch_b, "outcomes-a": outcomes_a,
+        "j4-a": j4_a, "j4-b": j4_b,
     }
 
     class FixtureHandler(BaseHTTPRequestHandler):
@@ -321,6 +525,27 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             if self.path == "/fixture":
                 self.send_content(200, json.dumps(fixture).encode())
                 return
+            if self.path == "/fixture/j4":
+                self.send_content(200, json.dumps(setup_j4()).encode())
+                return
+            if self.path.startswith("/api/v1/analysis/benchmark") and benchmark_mode != "approved":
+                driver = self.headers.get("X-RAFIQ-Fixture-Driver")
+                if driver not in credentials_by_driver:
+                    self.send_content(404, b"{}")
+                    return
+                auth_check = client.get("/api/v1/account", headers=credentials_by_driver[driver])
+                if auth_check.status_code != 200:
+                    self.send_content(auth_check.status_code, auth_check.content, auth_check.headers)
+                    return
+                query = parse_qs(urlsplit(self.path).query)
+                release_id = query.get("releaseId", [None])[0]
+                if benchmark_mode == "pending":
+                    payload = read_benchmark(local_fixture=False, release_id=release_id)
+                else:
+                    payload = read_benchmark(local_fixture=True, registry_path=withheld_registry,
+                                             release_id=release_id)
+                self.send_content(200, json.dumps(payload).encode(), {"Cache-Control": "private, no-store"})
+                return
             if self.path == "/fixture/emergency-deliveries":
                 self.send_content(200, json.dumps(synthetic_recipient.evidence()).encode())
                 return
@@ -346,6 +571,51 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             self.relay()
 
         def do_PUT(self):
+            if self.path in ("/fixture/benchmark-mode/approved", "/fixture/benchmark-mode/pending",
+                             "/fixture/benchmark-mode/withheld"):
+                nonlocal benchmark_mode
+                benchmark_mode = self.path.rsplit("/", 1)[1]
+                self.send_content(204, b"")
+                return
+            if self.path == "/fixture/j4-finalize-newer":
+                setup_j4()
+                newer = j4_state["newer"]
+                newer_id = newer["id"]
+                finalized = client.put(f"{SESSIONS}/{newer_id}/finalization", headers=j4_a, json={
+                    "kind": "normal",
+                    "endedAt": (newer["started"] + timedelta(milliseconds=900000)).isoformat(),
+                    "elapsedMs": 900000,
+                    "requiredItemIds": [row["itemId"] for row in newer["items"]],
+                })
+                assert finalized.status_code == 200, finalized.json()
+                started_job = client.post(f"{SESSIONS}/{newer_id}/analytics",
+                                          headers={**j4_a, "Idempotency-Key": str(uuid4())},
+                                          json={"schemaVersion": 1})
+                assert started_job.status_code == 202, started_job.json()
+                self.send_content(200, json.dumps({"sessionId": newer_id, "job": started_job.json()}).encode())
+                return
+            if self.path == "/fixture/j4-clip":
+                j4_fix = setup_j4()
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 250_000:
+                    self.send_content(413, b"{}")
+                    return
+                data = self.rfile.read(length)
+                clip_info = j4_fix["clipSession"]
+                clip_id = clip_info["clipId"]
+                clip_path = f"{CLIPS}/{clip_id}"
+                metadata = clip_registration(
+                    clip_info["clipIncidentId"], j4_state["newer"]["consentRevision"],
+                    durationMs=12000, byteLength=length, capturedAt=clip_info["capturedAt"], truncated=True,
+                )
+                registered_clip = client.put(clip_path, headers=j4_a, json=metadata)
+                if registered_clip.status_code not in (200, 201):
+                    self.send_content(registered_clip.status_code, registered_clip.content, registered_clip.headers)
+                    return
+                published = client.put(clip_path + "/content", headers={**j4_a, "Content-Type": "video/webm"},
+                                       content=data)
+                self.send_content(published.status_code, published.content, published.headers)
+                return
             if self.path in ("/fixture/emergency-clock/expired", "/fixture/emergency-clock/current"):
                 synthetic_recipient.expire_sequences(self.path.endswith("/expired"))
                 self.send_content(204, b"")
