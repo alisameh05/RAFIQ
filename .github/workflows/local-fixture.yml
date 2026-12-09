@@ -228,7 +228,7 @@ jobs:
           RAFIQ_DAT04_BROWSER_API=http://127.0.0.1:3188 RAFIQ_LANDING_LOCAL=1 \
             npm run test:e2e -- mon-01.spec.ts studio.spec.ts what-if.spec.ts --grep 'driver B signs in before Back|DAT-02 filters|DAT-03 deletes|EME-01|EME-02 authenticates supervised admission|EME-03|ANA-01|ANA-04 durable|ANA-05'
           RAFIQ_DAT04_BROWSER_API=http://127.0.0.1:3188 RAFIQ_LANDING_LOCAL=1 \
-            npm run test:e2e -- j4-j5-local.spec.ts --workers=1
+            npm run test:e2e -- j4-j5-local.spec.ts --workers=1 --output="${RUNNER_TEMP:-/tmp}/j4-j5-results"
       - name: Upload synthetic emergency settings evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
