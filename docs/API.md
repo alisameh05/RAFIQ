@@ -34,7 +34,7 @@ flowchart LR
     Agent["Authorized agent"] -->|MCP Streamable HTTP| Mcp["FastAPI · MCP"]
     Clerk["Clerk"] -->|Verified identity and signed events| Api
     Clerk -->|OAuth token verification| Mcp
-    Alerts["Resend and WhatsApp"] -->|Signed callbacks| Hook["FastAPI · integrations"]
+    Alerts["Resend"] -->|Signed callbacks| Hook["FastAPI · integrations"]
     Api -->|Qualified send| Alerts
     Api -->|Consented request| Chat["Qualified chat provider"]
     Api -->|Authorized private gateway| Object["Private object storage"]
@@ -130,8 +130,6 @@ The browser clears decrypted views and active keys across tabs on sign-out, acco
 | M05 | `GET /api/v1/sessions/{sessionId}/emergency/sequences` | `listRecordedEmergencySequences` |
 | M05 | `GET /api/v1/sessions/{sessionId}/emergency/attempts?incidentId=…` | `listEmergencyAttempts` |
 | M05 | `POST /webhooks/resend` | `receiveResendEvent` |
-| M05 | `GET /webhooks/whatsapp` | `verifyWhatsAppWebhook` |
-| M05 | `POST /webhooks/whatsapp` | `receiveWhatsAppEvent` |
 | M06 | `GET /api/v1/dashboard` | `getDashboard` |
 | M06 | `GET /api/v1/sessions/{sessionId}/analytics` | `getSessionAnalytics` |
 | M06 | `POST /api/v1/analysis/personal-overview` | `resolvePersonalOverview` |
@@ -1150,7 +1148,7 @@ paths:
     get:
       operationId: "getEmergencySettings"
       tags: ["M05"]
-      description: "Return ordered registered contacts, current channel eligibility, location sharing and the fixed message preview. Qualification and opt-out are server-owned."
+      description: "Return ordered registered contacts, current email eligibility, location sharing and the fixed message preview. Qualification is server-owned."
       x-authority: "Verified eligible driver · current owner and action"
       responses:
         "200":
@@ -1162,9 +1160,9 @@ paths:
             "application/json":
               schema: {"$ref":"#/components/schemas/EmergencySettings"}
               example:
-                contacts: [{"contactId":"8e3a6200-4d85-4abd-a790-000000000008","name":"Leila Ahmed","email":"leila@example.net","whatsappNumber":null,"destinationVersion":"dest-1","channels":[{"channel":"email","status":"eligible"}]}]
+                contacts: [{"contactId":"8e3a6200-4d85-4abd-a790-000000000008","name":"Leila Ahmed","email":"leila@example.net","destinationVersion":"dest-1","channels":[{"channel":"email","status":"eligible"}]}]
                 messageTemplate: "RAFIQ observed sustained signs of drowsiness for [driver name] at [time]. Please call [driver name] to check on them."
-                availableChannels: [{"channel":"email","status":"eligible"},{"channel":"whatsapp","status":"notQualified"}]
+                availableChannels: [{"channel":"email","status":"eligible"}]
                 sharePreciseLocation: false
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
@@ -1173,7 +1171,7 @@ paths:
     put:
       operationId: "putEmergencyContact"
       tags: ["M05"]
-      description: "Create or replace one of at most two owned contacts with at least one valid destination. Deduplicate identical writes. Rotate destination version on changes, recheck WhatsApp eligibility for the exact saved number, and invalidate pending authority for old destinations."
+      description: "Create or replace one of at most two owned contacts with a valid email destination. Deduplicate identical writes. Rotate destination version on changes and invalidate pending authority for old destinations."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathContact"}]
       requestBody:
@@ -1181,7 +1179,7 @@ paths:
         content:
           "application/json":
             schema: {"$ref":"#/components/schemas/ContactInput"}
-            example: {"name":"Leila Ahmed","email":"leila@example.net","whatsappNumber":null}
+            example: {"name":"Leila Ahmed","email":"leila@example.net"}
       responses:
         "200":
           description: "Successful response."
@@ -1191,7 +1189,7 @@ paths:
           content:
             "application/json":
               schema: {"$ref":"#/components/schemas/Contact"}
-              example: {"contactId":"8e3a6200-4d85-4abd-a790-000000000008","name":"Leila Ahmed","email":"leila@example.net","whatsappNumber":null,"destinationVersion":"dest-1","channels":[{"channel":"email","status":"eligible"}]}
+              example: {"contactId":"8e3a6200-4d85-4abd-a790-000000000008","name":"Leila Ahmed","email":"leila@example.net","destinationVersion":"dest-1","channels":[{"channel":"email","status":"eligible"}]}
         "201":
           description: "Resource created."
           headers:
@@ -1200,7 +1198,7 @@ paths:
           content:
             "application/json":
               schema: {"$ref":"#/components/schemas/Contact"}
-              example: {"contactId":"8e3a6200-4d85-4abd-a790-000000000008","name":"Leila Ahmed","email":"leila@example.net","whatsappNumber":null,"destinationVersion":"dest-1","channels":[{"channel":"email","status":"eligible"}]}
+              example: {"contactId":"8e3a6200-4d85-4abd-a790-000000000008","name":"Leila Ahmed","email":"leila@example.net","destinationVersion":"dest-1","channels":[{"channel":"email","status":"eligible"}]}
         "400": {"$ref":"#/components/responses/Http400"}
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
@@ -1248,9 +1246,9 @@ paths:
             "application/json":
               schema: {"$ref":"#/components/schemas/EmergencySettings"}
               example:
-                contacts: [{"contactId":"8e3a6200-4d85-4abd-a790-000000000008","name":"Leila Ahmed","email":"leila@example.net","whatsappNumber":null,"destinationVersion":"dest-1","channels":[{"channel":"email","status":"eligible"}]}]
+                contacts: [{"contactId":"8e3a6200-4d85-4abd-a790-000000000008","name":"Leila Ahmed","email":"leila@example.net","destinationVersion":"dest-1","channels":[{"channel":"email","status":"eligible"}]}]
                 messageTemplate: "RAFIQ observed sustained signs of drowsiness for [driver name] at [time]. Please call [driver name] to check on them."
-                availableChannels: [{"channel":"email","status":"eligible"},{"channel":"whatsapp","status":"notQualified"}]
+                availableChannels: [{"channel":"email","status":"eligible"}]
                 sharePreciseLocation: false
         "400": {"$ref":"#/components/responses/Http400"}
         "401": {"$ref":"#/components/responses/Http401"}
@@ -1527,50 +1525,6 @@ paths:
         "400": {"$ref":"#/components/responses/Http400"}
         "409": {"$ref":"#/components/responses/Http409"}
         "413": {"$ref":"#/components/responses/Http413"}
-        "500": {"$ref":"#/components/responses/Http500"}
-        "503": {"$ref":"#/components/responses/Http503"}
-  "/webhooks/whatsapp":
-    get:
-      operationId: "verifyWhatsAppWebhook"
-      tags: ["M05"]
-      description: "Verify the provider subscription mode and verification token. Echo the provider challenge as text only for a valid setup request. Protect the token from logs."
-      x-authority: "Provider setup token"
-      security: []
-      parameters: [{"$ref":"#/components/parameters/HubMode"},{"$ref":"#/components/parameters/HubVerifyToken"},{"$ref":"#/components/parameters/HubChallenge"}]
-      responses:
-        "200":
-          description: "Successful response."
-          headers:
-            X-Request-Id: {"$ref":"#/components/headers/RequestId"}
-            Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
-          content:
-            "text/plain":
-              schema: {"type":"string"}
-              example: "123456789"
-        "400": {"$ref":"#/components/responses/Http400"}
-        "403": {"$ref":"#/components/responses/Http403"}
-        "500": {"$ref":"#/components/responses/Http500"}
-    post:
-      operationId: "receiveWhatsAppEvent"
-      tags: ["M05"]
-      description: "Verify the raw Meta signature first. Check account and expected message identity. Deduplicate and apply each relevant status durably, including batched, repeated, or out-of-order events."
-      x-authority: "Verified whatsapp callback"
-      security: [{"whatsappSignature":[]}]
-      parameters: [{"$ref":"#/components/parameters/MetaSignature"}]
-      requestBody:
-        required: true
-        content:
-          "application/json":
-            schema: {"$ref":"#/components/schemas/WhatsAppEnvelope"}
-            example: {"object":"whatsapp_business_account","entry":[{"id":"1023456789","changes":[{"field":"messages","value":{"statuses":[{"id":"wamid.example_42","status":"delivered","timestamp":"1794302100"}]}}]}]}
-      responses:
-        "200":
-          description: "Authenticated callback was applied durably, already recorded, or safe to ignore. Empty body."
-          headers:
-            X-Request-Id: {"$ref":"#/components/headers/RequestId"}
-            Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
-        "400": {"$ref":"#/components/responses/Http400"}
-        "401": {"$ref":"#/components/responses/Http401"}
         "500": {"$ref":"#/components/responses/Http500"}
         "503": {"$ref":"#/components/responses/Http503"}
   "/api/v1/dashboard":
@@ -3149,11 +3103,6 @@ components:
       in: "header"
       name: "svix-signature"
       description: "Validate against configured Resend secret and corresponding Svix ID and timestamp."
-    whatsappSignature:
-      type: "apiKey"
-      in: "header"
-      name: "X-Hub-Signature-256"
-      description: "Validate against configured Meta app secret and raw body."
   parameters:
     Cursor:
       name: "cursor"
@@ -3289,34 +3238,6 @@ components:
       description: "Signature over raw body and associated Svix headers. Syntax-only fixture."
       schema: {"type":"string","minLength":1,"maxLength":1024}
       example: "v1,Zml4dHVyZS1zaWduYXR1cmU="
-    MetaSignature:
-      name: "X-Hub-Signature-256"
-      in: "header"
-      required: true
-      description: "Meta signature over the raw body. Syntax-only fixture."
-      schema: {"type":"string","pattern":"^sha256=[0-9a-f]{64}$"}
-      example: "sha256=1111111111111111111111111111111111111111111111111111111111111111"
-    HubMode:
-      name: "hub.mode"
-      in: "query"
-      required: true
-      description: "Meta setup mode."
-      schema: {"const":"subscribe"}
-      example: "subscribe"
-    HubVerifyToken:
-      name: "hub.verify_token"
-      in: "query"
-      required: true
-      description: "Configured Meta verification token. Redact it from access logs."
-      schema: {"type":"string","minLength":1,"maxLength":256}
-      example: "verify_fixture_only"
-    HubChallenge:
-      name: "hub.challenge"
-      in: "query"
-      required: true
-      description: "Return the exact challenge on successful verification."
-      schema: {"type":"string","minLength":1,"maxLength":256}
-      example: "123456789"
     McpProtocolVersion:
       name: "MCP-Protocol-Version"
       in: "header"
@@ -4216,12 +4137,12 @@ components:
     ContactInput:
       type: "object"
       additionalProperties: false
-      required: ["name","email","whatsappNumber"]
-      properties: {"name":{"type":"string","minLength":1,"maxLength":100},"email":{"anyOf":[{"type":"string","format":"email"},{"type":"null"}]},"whatsappNumber":{"anyOf":[{"type":"string","pattern":"^\\+[1-9][0-9]{1,14}$"},{"type":"null"}]}}
+      required: ["name","email"]
+      properties: {"name":{"type":"string","minLength":1,"maxLength":100},"email":{"type":"string","format":"email","minLength":3,"maxLength":254}}
     Contact:
       type: "object"
       additionalProperties: false
-      required: ["contactId","name","email","whatsappNumber","destinationVersion","channels"]
+      required: ["contactId","name","email","destinationVersion","channels"]
       properties:
         contactId:
           type: "string"
@@ -4231,9 +4152,8 @@ components:
           minLength: 1
           maxLength: 100
         email:
-          anyOf: [{"type":"string","format":"email"},{"type":"null"}]
-        whatsappNumber:
-          anyOf: [{"type":"string","pattern":"^\\+[1-9][0-9]{1,14}$"},{"type":"null"}]
+          type: "string"
+          format: "email"
         destinationVersion:
           type: "string"
           minLength: 1
@@ -4241,15 +4161,15 @@ components:
         channels:
           type: "array"
           items: {"$ref":"#/components/schemas/ChannelEligibility"}
-          maxItems: 2
+          maxItems: 1
     Channel:
       type: "string"
-      enum: ["email","whatsapp"]
+      enum: ["email"]
     ChannelEligibility:
       type: "object"
       additionalProperties: false
       required: ["channel","status"]
-      properties: {"channel":{"$ref":"#/components/schemas/Channel"},"status":{"type":"string","enum":["eligible","notQualified","optInRequired","optedOut","unavailable"]}}
+      properties: {"channel":{"$ref":"#/components/schemas/Channel"},"status":{"type":"string","enum":["eligible","notQualified","unavailable"]}}
     OrderContacts:
       type: "object"
       additionalProperties: false
@@ -4429,41 +4349,6 @@ components:
       type: "object"
       required: ["type","created_at","data"]
       properties: {"type":{"type":"string","minLength":1,"maxLength":160},"created_at":{"type":"string","format":"date-time"},"data":{"type":"object","properties":{"email_id":{"type":"string","format":"uuid"},"tags":{"type":"object","properties":{"rafiq_attempt":{"type":"string","format":"uuid"}},"additionalProperties":{"type":"string"}}}}}
-    WhatsAppEnvelope:
-      type: "object"
-      required: ["object","entry"]
-      properties:
-        object:
-          const: "whatsapp_business_account"
-        entry:
-          type: "array"
-          items:
-            type: "object"
-            required: ["id","changes"]
-            properties:
-              id:
-                type: "string"
-                minLength: 1
-                maxLength: 128
-              changes:
-                type: "array"
-                items:
-                  type: "object"
-                  required: ["field","value"]
-                  properties:
-                    field:
-                      type: "string"
-                      minLength: 1
-                      maxLength: 120
-                    value:
-                      type: "object"
-                      properties:
-                        statuses:
-                          type: "array"
-                          items:
-                            type: "object"
-                            required: ["id","status","timestamp"]
-                            properties: {"id":{"type":"string","minLength":1,"maxLength":128},"status":{"type":"string","minLength":1,"maxLength":60},"timestamp":{"type":"string","pattern":"^[0-9]+$"}}
     SyncItem:
       oneOf: [{"type":"object","additionalProperties":false,"required":["itemId","capturedAt","kind","payload"],"properties":{"itemId":{"type":"string","format":"uuid"},"capturedAt":{"type":"string","format":"date-time"},"kind":{"const":"observationInterval"},"payload":{"$ref":"#/components/schemas/ObservationInterval"}}},{"type":"object","additionalProperties":false,"required":["itemId","capturedAt","kind","payload"],"properties":{"itemId":{"type":"string","format":"uuid"},"capturedAt":{"type":"string","format":"date-time"},"kind":{"const":"measurements"},"payload":{"$ref":"#/components/schemas/MeasurementSeries"}}},{"type":"object","additionalProperties":false,"required":["itemId","capturedAt","kind","payload"],"properties":{"itemId":{"type":"string","format":"uuid"},"capturedAt":{"type":"string","format":"date-time"},"kind":{"const":"detection"},"payload":{"$ref":"#/components/schemas/Detection"}}},{"type":"object","additionalProperties":false,"required":["itemId","capturedAt","kind","payload"],"properties":{"itemId":{"type":"string","format":"uuid"},"capturedAt":{"type":"string","format":"date-time"},"kind":{"const":"incident"},"payload":{"$ref":"#/components/schemas/Incident"}}},{"type":"object","additionalProperties":false,"required":["itemId","capturedAt","kind","payload"],"properties":{"itemId":{"type":"string","format":"uuid"},"capturedAt":{"type":"string","format":"date-time"},"kind":{"const":"warning"},"payload":{"$ref":"#/components/schemas/Warning"}}},{"type":"object","additionalProperties":false,"required":["itemId","capturedAt","kind","payload"],"properties":{"itemId":{"type":"string","format":"uuid"},"capturedAt":{"type":"string","format":"date-time"},"kind":{"const":"warningAcknowledgment"},"payload":{"$ref":"#/components/schemas/WarningAcknowledgment"}}},{"type":"object","additionalProperties":false,"required":["itemId","capturedAt","kind","payload"],"properties":{"itemId":{"type":"string","format":"uuid"},"capturedAt":{"type":"string","format":"date-time"},"kind":{"const":"emergencyMarker"},"payload":{"$ref":"#/components/schemas/EmergencyLocalMarker"}}}]
     EmergencyLocalMarker:
@@ -5770,13 +5655,13 @@ The local simulator reads the admitted `operatingMode` through the owner-scoped 
 
 The authenticated #90 fixture adds a `PUT` to the sequence resource with `monitoringTabId` and the session's `incidentId`. The server persists the start time and returns `EmergencySequence`. It holds the full cancellation window from that time before issuing a challenge. Invalidation includes the same `monitoringTabId` and can arrive before the start request. The owner reads per-incident attempts by passing `incidentId` to the attempts collection. The fixture's application opt-in returns `syntheticDispatch: true` in the session context for its authorized test driver.
 
-For each eligible channel of the current contact, prepare a challenge tied to the authenticated monitoring tab, owned session, sequence, channel and current contact destination version. Obtain fresh final confirmation only while the active tab can attest to current qualification, usable observation, absence of cancellation and current session state. The final confirmation includes `observedAt` and `supervisorAuthorized`. Check the tab connection, live request, standing eligibility, remaining provider deadline, current supervision, consent, and destination again at the dispatch boundary. Serialize invalidation against the claim and consume the short-lived challenge and unique attempt in one durable transition. Call the provider at most once and in the live dispatch flow. A claimed attempt can remain uncertain after interruption and is never reclaimed by a background worker. Loss of proof withholds dispatch. [Simulator race decision and owner handoff](PHASE_4_DISPATCH_QUALIFICATION.md)
+For the current contact, prepare a challenge tied to the authenticated monitoring tab, owned session, sequence, email channel and current contact destination version. Obtain fresh final confirmation only while the active tab can attest to current qualification, usable observation, absence of cancellation and current session state. The final confirmation includes `observedAt` and `supervisorAuthorized`. Check the tab connection, live request, standing eligibility, remaining provider deadline, current supervision, consent, and destination again at the dispatch boundary. Serialize invalidation against the claim and consume the short-lived challenge and unique attempt in one durable transition. Call the provider at most once and in the live dispatch flow. A claimed attempt can remain uncertain after interruption and is never reclaimed by a background worker. Loss of proof withholds dispatch. [Simulator race decision and owner handoff](PHASE_4_DISPATCH_QUALIFICATION.md)
 
-Skip contacts with no eligible channels. For the current contact, advance only after every eligible channel was attempted and reports terminal failure. Positive delivery on either closes progression. Provider acceptance records `accepted` and keeps the contact active. A pending or ambiguous outcome prevents fallback and becomes `unconfirmed` at expiry. A later bounce can update recorded channel evidence while the closed sequence remains closed. Each new attempt, including for the second contact, requires its own fresh confirmation. On ambiguous HTTP outcome, read sequence status. Reconnect and ordinary retry cannot send the same attempt again.
+Advance to the second contact only after the current contact’s attempt reports terminal failure. Positive delivery closes progression. Provider acceptance records `accepted` and holds progression. A pending or ambiguous outcome prevents fallback and becomes `unconfirmed` at expiry. A later bounce can update recorded attempt evidence while the closed sequence remains closed. Each new attempt, including for the second contact, requires its own fresh confirmation. On ambiguous HTTP outcome, read sequence status. Reconnect and ordinary retry cannot send the same attempt again.
 
-The #91 simulator includes `checkedAt` and `nextTarget` in the sequence read. `checkedAt` is the server time used to evaluate the deadline. An available `nextTarget` contains `contactId`, `destinationVersion`, `contactOrder`, and `channel`. This read carries no authority. The first claim records the eligible contact and channel order for that sequence. Each later claim still checks the selected destination and its current eligibility. The simulator accepts signed synthetic receipts at `POST /fixture/webhooks/emergency` only when a synthetic recipient and receipt verifier are configured. The signed provider event ID is deduplicated within its channel. The owner-scoped incident read lists recorded delivery updates with their timestamps.
+The #91 simulator includes `checkedAt` and `nextTarget` in the sequence read. `checkedAt` is the server time used to evaluate the deadline. An available `nextTarget` contains `contactId`, `destinationVersion`, `contactOrder`, and `channel`. This read carries no authority. The first claim records the eligible contact order for that sequence. Each later claim still checks the selected destination and its current eligibility. The simulator accepts signed synthetic receipts at `POST /fixture/webhooks/emergency` only when a synthetic recipient and receipt verifier are configured. The signed provider event ID is deduplicated within its channel. The owner-scoped incident read lists recorded delivery updates with their timestamps.
 
-The Resend and WhatsApp adapters verify raw request signatures before extracting provider identifiers. Deduplicate by durable provider event identity. For a provider that has no separate status-event ID, use the provider/account, message ID, status and provider timestamp tuple. Apply only evidence associated with a known attempt, preserve event timestamps and precedence, and make duplicate and reordered events safe. Persist before acknowledgment, returning retryable provider errors only when durable processing remains unresolved. Provider acceptance and confirmed delivery are distinct. The recipient receives the alert and any permitted map link directly. [Resend raw signature guidance](https://resend.com/changelog/managing-webhooks-via-api) · [Meta webhook event verification](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
+The Resend adapter verifies raw request signatures before extracting provider identifiers. Deduplicate by durable provider event identity. Apply only evidence associated with a known attempt, preserve event timestamps and precedence, and make duplicate and reordered events safe. Persist before acknowledgment, returning retryable provider errors only when durable processing remains unresolved. Provider acceptance and confirmed delivery are distinct. The recipient receives the alert and any permitted map link directly. [Resend raw signature guidance](https://resend.com/changelog/managing-webhooks-via-api)
 
 The #92 simulator can send through the Resend adapter when injected for an allowlisted driver and destination, and when email independently qualifies. Sequence creation advertises `emailLocationEnabled`. The browser uses an existing geolocation grant and checks D21 sharing before capture. The server checks sharing again at dispatch and omits coordinates at 24 hours from capture. It uses the fixed alert with the observation time, and keeps the coordinates transient. Signed Resend events at `POST /webhooks/resend` correlate the `rafiq_attempt` tag and `email_id` to a durable email attempt. A signed event can establish the provider message ID after a lost send response. Live email follows separate qualification. [Email verification and owner handoff](PHASE_4_RESEND_QUALIFICATION.md)
 
@@ -6061,7 +5946,7 @@ Use additive backward-compatible v1 response fields and new operation IDs for ne
 | Clerk | Verified email identity, recovery, same-account verified linking, signed lifecycle events, and MCP OAuth. Qualify Google and Apple independently and verify account supporting message behavior with the deployed identity configuration. Confirm CIMD client admission, resource and token audience checks, current grant and revocation, refresh behavior and available free-plan capacity. |
 | Supabase PostgreSQL | Private authoritative structured data, job leases, lifecycle and RLS. Qualify quota, connection pool, database growth and independent recovery. |
 | Private media and artifacts | FastAPI uses server credentials. Neon S3-compatible storage is a pilot candidate; qualify public media separately. Qualify export storage and independent encrypted recovery before activation. |
-| Resend and official WhatsApp Cloud API | Use independent adapters and signed callback configuration. Qualify verified sender and live delivery independently. Qualify WhatsApp recipient opt-in, opt-out, approved template, cost and the official provider status contract. |
+| Resend Free | Use the Resend adapter and signed callback configuration. Qualify verified sender, live delivery, and zero project cost independently. |
 | Optional ChatGPT and Claude | Link using independently qualified official subscription-backed access and current disclosure. Existing docs identify a program requirement for ChatGPT and leave Claude pending an eligible official consumer path. Keep each capability gated until its own integration evidence passes. |
 | Next.js on Vercel, Python/R host | Serve public web assets through the selected frontend. Confirm qualified zero-cost frontend and always-on hosted API/worker behavior before public exposure. A local or attended demo does not complete public availability and recovery checks. |
 
@@ -6133,7 +6018,7 @@ Current requirements reflect the later client-neutral MCP, independently qualifi
 | MCP revision and Clerk compatibility | Verify a client-neutral reference client for the proposed 2026-07-28 profile, Clerk CIMD admission, resource audience, separate consent, token refresh and immediate revocation on the zero-cost deployment. Confirm supported revisions from actual client evidence before publishing compatibility claims. |
 | Report and Studio export | Approve private export storage, retained artifact cleanup and PDF/DOCX verification. For Studio, record approval of the format, media type and storage and cleanup policy from the owning contributors in [#132](https://github.com/alisameh05/RAFIQ/issues/132). The D15 control and local download route remain unavailable pending approval and qualification. |
 | Admin publication and freshness | Approve fixed publication units, cross-range and cross-revision disclosure rules and freshness thresholds. Withhold results where anonymity or the necessary input cannot be established. |
-| Provider and hosting qualification | Record independent evidence for Google, Apple, email, WhatsApp and each optional subscription chat adapter, including the provider-specific linking wire shape. Confirm public host, private media capacity, zero charge, independent backup destination and restore evidence. |
+| Provider and hosting qualification | Record independent evidence for Google, Apple, email and each optional subscription chat adapter, including the provider-specific linking wire shape. Confirm public host, private media capacity, zero charge, independent backup destination and restore evidence. |
 | Runtime and design handoff | Freeze the qualified vision bundle ID, supported behavior catalog, recording format and approved evidence catalogs. Qualify browser binary playback and the dashboard payload on the reference laptop. Resolve RAFIQ-specific warning, chart and focus presentation through the existing experience and visual design handoff. |
 
 ### ANA-05 Studio aggregate qualification for #132

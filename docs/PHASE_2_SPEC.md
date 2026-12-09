@@ -279,7 +279,7 @@ Every evidence record names the slice, requirement/gate, environment/origin, exa
 | Signup, social providers, profile and settings UI, legal/consent wording | Phase 1 account and preferences flow; Phase 2 consumes approved interfaces. |
 | Clip capture/admission/publication, private play, range reads, library, consent deletion and purge | Phase 3 DAT-01–DAT-03, carrying video-only capture, 3 s default context, 0–5 s ranges, 30 s/20 MB first segment, quota and lifecycle gates. |
 | Full session history, incident timeline and deep review | Phase 3 DAT-04 with ANA-02; Phase 2 delivers summary, status, recovery and handoffs. |
-| Contact/consent setup, live countdown/delivery, callbacks and provider eligibility | Phase 4 EME-01–EME-05 and separate institutional qualification. |
+| Contact/consent setup, live countdown/delivery, callbacks and provider eligibility | Phase 4 EME-01–EME-04 and separate institutional qualification. |
 | Full dashboards/comparisons, What-If, Experiment Studio and driver-facing benchmark publication | Phase 5 ANA-02–ANA-06; Phase 2 supplies durable sources and approved benchmark evidence. |
 | Report export/MCP, chat, admin dashboard and public promotion | Phases 6–9 and their independent gates. |
 | Mobile monitoring, routine unsupervised operation, driver interaction during motion, vehicle control, EMS dispatch, medical/accident prediction, raw data export, manual correction, risk score, personal calibration, fingerprinting and behavior chains | PRD exclusions/deferrals; reaching is a qualification candidate and training/fine-tuning needs separate approval. |

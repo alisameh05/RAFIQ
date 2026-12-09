@@ -4,7 +4,7 @@ import { cancellationMs } from './emergency-fixture';
 const maxSampleAgeMs = 250;
 const maxLocationAgeMs = 24 * 60 * 60 * 1_000;
 export const initialDeliveryPollMs = 2_000;
-const channelLabels = { email: 'Email', whatsapp: 'WhatsApp' };
+const channelLabels = { email: 'Email' };
 const stateLabels = {
   pending: 'Pending', accepted: 'Accepted', delivered: 'Delivered', failed: 'Failed', unconfirmed: 'Unconfirmed',
 };
@@ -22,7 +22,7 @@ function record(value: unknown) {
 }
 
 function channel(value: unknown): value is Channel {
-  return value === 'email' || value === 'whatsapp';
+  return value === 'email';
 }
 
 export function parseAttempts(value: unknown): ContactAttempt[] {

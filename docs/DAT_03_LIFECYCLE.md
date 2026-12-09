@@ -12,7 +12,7 @@ Migration `0015_data_lifecycle` is forward-only because it holds the authoritati
 
 Before applying `0016_emergency_settings`, roll out and smoke-test the compatible Accounts API and Clerk callback on `0015_data_lifecycle`. Earlier binaries accept only 0015. Apply 0016 after those binaries have drained, then smoke-test D21 and the existing account and callback paths. Keep the 0016-compatible runtime available for rollback. The 0016 migration is forward-only because removing its journal entries would undo destination revocation.
 
-While reopening a restored database, replay destination invalidations before serving D21. The journal records contact and version identifiers and leaves out names, email addresses, phone numbers, and coordinates. If a backup holds a superseded contact version, clear that contact and let the driver enter current details again. After restore, precise sharing, WhatsApp opt-in, and positive channel qualification must be renewed. WhatsApp opt-outs present in the restored data remain in force.
+While reopening a restored database, replay destination invalidations before serving D21. The journal records contact and version identifiers and leaves out names, email addresses, and coordinates. If a backup holds a superseded contact version, clear that contact and let the driver enter current details again. After restore, precise sharing and positive email channel qualification must be renewed.
 
 ### Operator procedure
 

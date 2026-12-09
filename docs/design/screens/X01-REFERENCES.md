@@ -2,9 +2,12 @@
 
 Approved for Pen.dev implementation on 25 November 2026. The selected email treatment is single-column HTML with a plain-text fallback.
 
-The recipient is a driver-registered emergency contact opening an authorized alert in email or WhatsApp. The job is to understand what RAFIQ observed and when, then call the driver to check on them. When the driver has separately permitted sharing and a usable location exists, the recipient can open it directly from the message. Both channels support reading without a RAFIQ account or check-in. **Mode** Operate. [X01 screen requirements](../../SCREENS.md#x01-emergency-recipient) · [Approved alert policy](../../PRD.md#85-emergency-alerts-by-email-and-whatsapp)
+The recipient is a driver-registered emergency contact opening an authorized alert in email. The job is to understand what RAFIQ observed and when, then call the driver to check on them. When the driver has separately permitted sharing and a usable location exists, the recipient can open it directly from the email. Reading requires no RAFIQ account or check-in. **Mode** Operate. [X01 screen requirements](../../SCREENS.md#x01-emergency-recipient) · [Approved alert policy](../../PRD.md#85-emergency-alerts-by-email)
 
-![Four X01 body references showing desktop email with a map link, narrow email with Location unavailable, and both WhatsApp payload variants. The same alert leads every reference. Full text and variant details follow.](X01-REFERENCES.png)
+> [!NOTE]
+> The existing `X01-REFERENCES.png` image still includes the legacy four-panel Pen capture and awaits re-export from Pen with email-only panels.
+
+![X01 body reference showing desktop email with a map link and narrow email with Location unavailable. The same alert leads every reference. Full text and variant details follow.](X01-REFERENCES.png)
 
 ## Message and variants
 
@@ -14,10 +17,10 @@ Insert the same driver name in both positions and the event's observation time i
 
 | Location at dispatch | What the recipient receives |
 | --- | --- |
-| Separately permitted and usable | Append a usable map location or direct map link immediately after the alert. The email reference shows an underlined **Open location in maps** link. The WhatsApp reference shows the map-link payload form. A native location attachment can be represented if the qualified template and delivery path support it. |
+| Separately permitted and usable | Append a usable map location or direct map link immediately after the alert. The email reference shows an underlined **Open location in maps** link. |
 | Permission absent or withdrawn, or usable location missing | Append exactly **Location unavailable.** as readable text. The message carries no location data or map affordance. |
 
-The board uses a synthetic name, observation time, and example URL. **Open location in maps** is a proposed email link label. Production timestamp formatting and time zone, sender display identity, subject and any custom preheader still need confirmation. The WhatsApp payload's permitted location representation depends on provider qualification. [Emergency-channel qualification](../../TRD.md#6-external-protocols)
+The board uses a synthetic name, observation time, and example URL. **Open location in maps** is a proposed email link label. Production timestamp formatting and time zone, sender display identity, subject and any custom preheader still need confirmation. [Emergency-channel qualification](../../TRD.md#6-external-protocols)
 
 ## Email presentation selected
 
@@ -31,9 +34,9 @@ The editable [RAFIQ Pen document](<../../../Pen Design/RAFIQ.pen>) contains both
 
 | Board | Pen node | Coverage |
 | --- | --- | --- |
-| X01 · Emergency recipient | `x0PSF` | Desktop and narrow HTML email plus both WhatsApp payload variants |
+| X01 · Emergency recipient | `x0PSF` | Desktop and narrow HTML email (`RAFIQ.pen` awaits email-only cleanup) |
 | X01 · Plain-text email alternatives | `i0uh7e` | Both location outcomes in the email fallback |
 
-- Use the static payload references to show the fixed text and the two location outcomes. WhatsApp owns the surrounding interface, wrapping, message timestamps, link previews, and native location rendering. Show the observation time inside the alert text even if the client displays a separate message time.
+- Use the static payload references to show the fixed text and the two location outcomes. Show the observation time inside the alert text even if the email client displays a separate message time.
 - The boards use editable paragraphs with the channel and variant annotations outside each payload. The email map label is visibly underlined. Pen.dev dropped the fixture hyperlink, so the label is a static visual reference.
-- All six samples were checked against D21 for the full body and their location outcome. During delivery qualification, check direct map opening without RAFIQ sign-in, keyboard and screen-reader reading order in email, narrow-width and enlarged text, and light/dark client rendering. Check native WhatsApp rendering and provider delivery independently.
+- All email samples were checked against D21 for the full body and their location outcome. During delivery qualification, check direct map opening without RAFIQ sign-in, keyboard and screen-reader reading order in email, narrow-width and enlarged text, and light/dark client rendering.

@@ -49,7 +49,7 @@ flowchart LR
     API -->|"Private object gateway"| Storage[("Private objects · Neon pilot candidate")]
     Worker -->|"Private artifact staging · target pending"| Exports[("Private report artifact storage · open")]
     API -->|"Authorized export streaming"| Exports
-    API -->|"Qualified outbound calls"| Providers["Resend, WhatsApp and optional chat providers"]
+    API -->|"Qualified outbound calls"| Providers["Resend and optional chat providers"]
     Providers -->|"Configured delivery callbacks"| Edge
     DB -->|"Independent encrypted backups and ordered log"| Recovery[("Recovery destination · open")]
     subgraph Local["Local Compose only · app and data networks"]
@@ -74,7 +74,7 @@ flowchart LR
 | Vercel · managed | Hosted Next.js, driver and staff UI and public assets | Node 24.x per TRD, record observed patch | Provider managed | HTTPS | Deployments and public assets | Isolated Clerk and API origin per environment |
 | Supabase · managed | Authoritative structured data, jobs, scope, receipt, lifecycle and result records | Managed PostgreSQL | Provider endpoint | No RAFIQ public DB endpoint | Managed data, separate qualified recovery | Scoped credentials and verified TLS |
 | Private objects and recovery · external | Clip bytes, private report artifacts, backups and ordered recovery log | Neon S3-compatible pilot candidate, other targets pending | Provider endpoint | No user-facing public objects | Managed private stores, independent recovery | API/worker or backup identities by operation, configured lifecycle and key recovery |
-| Identity and provider APIs · external | Identity/OAuth, delivery and optional chat | Clerk, Resend, WhatsApp Cloud API via PyWa, qualified chat providers | Provider endpoints | HTTPS on configured provider/RAFIQ routes | Provider-specific, per qualification | Isolated credentials, verified callback and consent policy |
+| Identity and provider APIs · external | Identity/OAuth, delivery and optional chat | Clerk, Resend, qualified chat providers | Provider endpoints | HTTPS on configured provider/RAFIQ routes | Provider-specific, per qualification | Isolated credentials, verified callback and consent policy |
 | Browser · device | Camera, readiness, live warnings, encrypted offline queue and optional bounded recording | Current and previous patched Chrome on Windows 11 x64 for release qualification | N/A | N/A | Encrypted IndexedDB, usable keys in memory | Versioned model/WASM assets and same-driver online eligibility for setup/recovery |
 
 Use Compose DNS for private service discovery. A driver reaches the web and API through host addresses. The worker discovers jobs in PostgreSQL. Cleanup and operational scheduling use the same worker and platform contracts or a narrowly scoped attended runner once approved. A backup command or timer needs independent failure detection and credentials, even if invoked from the same operations environment. [Architecture §§12–16](ARCHITECTURE.md) · [Docker Compose networking](https://docs.docker.com/compose/how-tos/networking/)

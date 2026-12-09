@@ -10,7 +10,7 @@ web
 
 - **Drivers** are adults using a laptop with a built-in camera in controlled sessions. The initial audience already uses monitoring tools. Drivers need to know when monitoring is active, understand what triggered a warning, and review their own observations afterward.
 - **Supervisors** are present during approved vehicle testing. The driver can authorize them while stationary to acknowledge warnings, cancel a pending contact alert, or pause monitoring on the driver’s device.
-- **Emergency contacts** receive eligible alerts directly by email or WhatsApp. They can receive and read the alert without a RAFIQ account.
+- **Emergency contacts** receive eligible alerts directly by email. They can receive and read the alert without a RAFIQ account.
 - **RAFIQ Owners and Staff** use a separate, invitation-only dashboard for service health, adoption, and narrowly scoped account support.
 
 ## Product Purpose
@@ -32,7 +32,7 @@ RAFIQ connects a warning to evidence the driver can inspect and analyze. A drive
 - The initial behavior catalog covers visible cues for drowsiness, distraction, phone use, eating, and drinking. Each behavior requires qualification. When the camera cannot reliably observe a cue, the experience explains the limitation. When the view is unusable, monitoring pauses.
 - Live camera processing stays on-device. Hosted review uses driver-owned records and separately consented, bounded video-only incident clips. Drivers can decline clip recording and still monitor. Access, retention, deletion, and revocation apply to records and connected tools.
 - What-If uses eligible personal sessions and leaves live monitoring policy intact. Experiment Studio uses approved study inputs and privacy-checked aggregates. Benchmark publishes approved held-out results. Drivers review authorized agent-authored reports and can export them as PDF or Word.
-- Emergency Mode is limited to qualifying sustained drowsiness during eligible supervised sessions. Email and WhatsApp activate independently after qualification. Provider acceptance and confirmed delivery are distinct outcomes.
+- Emergency Mode is limited to qualifying sustained drowsiness during eligible supervised sessions. Email activates after qualification. Provider acceptance and confirmed delivery are distinct outcomes.
 - Compatible MCP clients receive separately scoped, revocable permissions. In-app chat is optional and requires provider qualification and first-use consent. Public signup can open independently of chat.
 - Public activation depends on release evidence for the core journey, device and detection performance, privacy, accessibility, capacity, recovery, analysis, reporting, MCP, and administration. Hosted services must qualify at zero project cost. See the [release gates](docs/PRD.md#8-planning-decisions-and-release-gates) and [system architecture](docs/ARCHITECTURE.md).
 

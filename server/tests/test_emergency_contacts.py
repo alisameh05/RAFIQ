@@ -8,7 +8,7 @@ from test_accounts import ACCOUNT, accounts, published_conditions  # noqa: F401
 
 
 EMERGENCY = "/api/v1/emergency"
-CONTACT = {"name": "Synthetic Contact", "email": "contact@example.net", "whatsappNumber": None}
+CONTACT = {"name": "Synthetic Contact", "email": "contact@example.net"}
 
 
 @pytest.fixture
@@ -60,8 +60,9 @@ def test_capacity_order_destination_versions_and_removed_replays(drivers):
     settings = EMERGENCY + "/settings"
     order = EMERGENCY + "/contact-order"
     assert client.put(paths[0], headers=driver, json={"name": "No destination"}).status_code == 422
+    assert client.put(paths[0], headers=driver, json={"name": "Blank email", "email": ""}).status_code == 422
     assert client.put(paths[0], headers=driver, json={**CONTACT, "email": "x@host..test"}).status_code == 422
-    assert client.put(paths[0], headers=driver, json={**CONTACT, "whatsappNumber": "123"}).status_code == 422
+    assert client.put(paths[0], headers=driver, json={**CONTACT, "whatsappNumber": "+12025550101"}).status_code == 422
     assert client.put(paths[0], headers=driver, json={**CONTACT, "driverId": second}).status_code == 422
     created = client.put(paths[0], headers=driver, json=CONTACT).json()
 
@@ -92,41 +93,32 @@ def test_capacity_order_destination_versions_and_removed_replays(drivers):
     assert client.put(new_path, headers=driver, json=CONTACT).status_code == 201
 
 
-def test_eligibility_comes_from_current_channel_and_exact_recipient(drivers, published_conditions):
-    client, driver_a, driver_b = drivers
-    owner = client.get(ACCOUNT, headers=driver_a).json()["accountId"]
-    other = client.get(ACCOUNT, headers=driver_b).json()["accountId"]
+def test_eligibility_comes_from_current_channel_qualification(drivers, published_conditions):
+    client, driver_a, _ = drivers
     path = f"{EMERGENCY}/contacts/{uuid4()}"
-    first_number, second_number = "+12025550101", "+12025550102"
-    draft = {**CONTACT, "whatsappNumber": first_number}
-    initial = client.put(path, headers=driver_a, json=draft).json()
-    assert initial["channels"] == [
-        {"channel": "email", "status": "notQualified"}, {"channel": "whatsapp", "status": "notQualified"},
-    ]
+    initial = client.put(path, headers=driver_a, json=CONTACT).json()
+    assert initial["channels"] == [{"channel": "email", "status": "notQualified"}]
     try:
         with published_conditions.begin() as connection:
             connection.execute(text("""
                 UPDATE rafiq_fixture.emergency_channel_qualification
-                SET status = CASE WHEN channel = 'email' THEN 'unavailable' ELSE 'eligible' END
+                SET status = 'eligible' WHERE channel = 'email'
             """))
-            connection.execute(text("""
-                INSERT INTO rafiq_fixture.emergency_whatsapp_permissions VALUES
-                    (:owner, :first, true), (:other, :second, true)
-            """), {"owner": owner, "other": other, "first": first_number, "second": second_number})
 
         def channels():
             return client.get(EMERGENCY + "/settings", headers=driver_a).json()["contacts"][0]["channels"]
 
-        assert channels() == [{"channel": "email", "status": "unavailable"}, {"channel": "whatsapp", "status": "eligible"}]
-        changed = client.put(path, headers=driver_a, json={**draft, "whatsappNumber": second_number}).json()
-        assert changed["destinationVersion"] != initial["destinationVersion"]
-        assert changed["channels"][1] == {"channel": "whatsapp", "status": "optInRequired"}
+        assert channels() == [{"channel": "email", "status": "eligible"}]
         with published_conditions.begin() as connection:
             connection.execute(text("""
-                INSERT INTO rafiq_fixture.emergency_whatsapp_permissions VALUES (:owner, :number, false)
-            """), {"owner": owner, "number": second_number})
-        assert channels()[1] == {"channel": "whatsapp", "status": "optedOut"}
-        spoofed = {**draft, "channels": [{"channel": "whatsapp", "status": "eligible"}]}
+                UPDATE rafiq_fixture.emergency_channel_qualification
+                SET status = 'unavailable' WHERE channel = 'email'
+            """))
+        assert channels() == [{"channel": "email", "status": "unavailable"}]
+        changed = client.put(path, headers=driver_a, json={**CONTACT, "email": "updated@example.net"}).json()
+        assert changed["destinationVersion"] != initial["destinationVersion"]
+        assert changed["channels"] == [{"channel": "email", "status": "unavailable"}]
+        spoofed = {**CONTACT, "channels": [{"channel": "email", "status": "eligible"}]}
         assert client.put(path, headers=driver_a, json=spoofed).status_code == 422
     finally:
         with published_conditions.begin() as connection:

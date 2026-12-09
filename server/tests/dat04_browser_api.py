@@ -46,7 +46,7 @@ class BrowserRecipient:
     def accepts(self, channel, destination):
         return (channel, destination) in {
             ("email", "eme03-browser@example.net"), ("email", "eme03-fallback@example.net"),
-            ("email", "eme03-outcomes@example.net"), ("whatsapp", "+12025550101"),
+            ("email", "eme03-outcomes@example.net"),
         }
 
     def send(self, *, attempt_id, session_id, channel, destination, message):
@@ -265,17 +265,17 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
     }).status_code == 200
     synthetic_recipient.owners.update((UUID(dispatch_owner), UUID(outcomes_owner)))
     contact = client.put(f"/api/v1/emergency/contacts/{uuid4()}", headers=dispatch_a, json={
-        "name": "Synthetic Contact", "email": "eme03-browser@example.net", "whatsappNumber": None,
+        "name": "Synthetic Contact", "email": "eme03-browser@example.net",
     })
     assert contact.status_code == 201
-    for headers, whatsapp in ((dispatch_a, None), (outcomes_a, "+12025550101")):
-        if whatsapp:
+    for headers, primary_email in ((dispatch_a, None), (outcomes_a, "eme03-outcomes@example.net")):
+        if primary_email:
             primary = client.put(f"/api/v1/emergency/contacts/{uuid4()}", headers=headers, json={
-                "name": "Synthetic Contact", "email": "eme03-outcomes@example.net", "whatsappNumber": whatsapp,
+                "name": "Synthetic Contact", "email": primary_email,
             })
             assert primary.status_code == 201
         fallback = client.put(f"/api/v1/emergency/contacts/{uuid4()}", headers=headers, json={
-            "name": "Synthetic Fallback", "email": "eme03-fallback@example.net", "whatsappNumber": None,
+            "name": "Synthetic Fallback", "email": "eme03-fallback@example.net",
         })
         assert fallback.status_code == 201
     credentials_by_driver = {
@@ -358,12 +358,8 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             if self.path == "/fixture/enable-synthetic-outcomes":
                 with published_conditions.begin() as connection:
                     connection.execute(text("""
-                        UPDATE rafiq_fixture.emergency_channel_qualification SET status = 'eligible';
+                        UPDATE rafiq_fixture.emergency_channel_qualification SET status = 'eligible' WHERE channel = 'email';
                     """))
-                    connection.execute(text("""
-                        INSERT INTO rafiq_fixture.emergency_whatsapp_permissions VALUES (:owner, '+12025550101', true)
-                        ON CONFLICT (driver_id, whatsapp_number) DO UPDATE SET opted_in = true;
-                    """), {"owner": outcomes_owner})
                 self.send_content(204, b"")
                 return
             if self.path.startswith("/api/v1/emergency/") or (

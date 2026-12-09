@@ -24,7 +24,7 @@ class Recipient:
 
     def accepts(self, channel, destination):
         return (channel, destination) in {
-            ("email", "eme03@example.net"), ("whatsapp", "+12025550101"), ("email", "eme03-fallback@example.net"),
+            ("email", "eme03@example.net"), ("email", "eme03-fallback@example.net"),
         }
 
     def send(self, *, attempt_id, session_id, channel, destination, message):
@@ -54,7 +54,7 @@ def monitoring(accounts, published_conditions, synthetic_recipient):
             WHERE channel = 'email'
         """))
     contact = client.put(f"/api/v1/emergency/contacts/{contact_id}", headers=driver, json={
-        "name": "Synthetic Contact", "email": "eme03@example.net", "whatsappNumber": None,
+        "name": "Synthetic Contact", "email": "eme03@example.net",
     }).json()
     try:
         yield client, driver, other, path, contact, {
@@ -194,7 +194,7 @@ def test_changed_authority_withholds_the_provider(monitoring, synthetic_recipien
         assert end.status_code == 200, end.json()
     elif change == "edited":
         edited = client.put(f"/api/v1/emergency/contacts/{contact['contactId']}", headers=driver, json={
-            "name": "Edited fixture", "email": "eme03@example.net", "whatsappNumber": None,
+            "name": "Edited fixture", "email": "eme03@example.net",
         })
         assert edited.json()["destinationVersion"] != contact["destinationVersion"]
     elif change == "restricted":
@@ -222,28 +222,17 @@ def test_competing_confirmations_produce_one_provider_call(monitoring, synthetic
     assert len(synthetic_recipient.deliveries) == 1
 
 
-def test_opt_out_invalidates_an_outstanding_whatsapp_challenge(monitoring, synthetic_recipient, published_conditions):
-    client, driver, _, path, contact, _ = monitoring
+def test_channel_disqualification_invalidates_an_outstanding_email_challenge(
+    monitoring, synthetic_recipient, published_conditions,
+):
+    client, driver, _, path, _, _ = monitoring
     target = begin(monitoring, synthetic_recipient)
-    owner = client.get("/api/v1/account", headers=driver).json()["accountId"]
-    updated = client.put(f"/api/v1/emergency/contacts/{contact['contactId']}", headers=driver, json={
-        "name": "Synthetic Contact", "email": None, "whatsappNumber": "+12025550101",
-    }).json()
-    with published_conditions.begin() as connection:
-        connection.execute(text("""
-            UPDATE rafiq_fixture.emergency_channel_qualification SET status = 'eligible' WHERE channel = 'whatsapp'
-        """))
-        connection.execute(text("""
-            INSERT INTO rafiq_fixture.emergency_whatsapp_permissions VALUES (:owner, '+12025550101', true)
-        """), {"owner": owner})
-    proof = confirm_request(monitoring, synthetic_recipient, {
-        **target, "channel": "whatsapp", "destinationVersion": updated["destinationVersion"],
-    })
-    for opted_in in (False, True):
+    proof = confirm_request(monitoring, synthetic_recipient, target)
+    for status in ("unavailable", "eligible"):
         with published_conditions.begin() as connection:
             connection.execute(text("""
-                UPDATE rafiq_fixture.emergency_whatsapp_permissions SET opted_in = :value WHERE driver_id = :owner
-            """), {"owner": owner, "value": opted_in})
+                UPDATE rafiq_fixture.emergency_channel_qualification SET status = :status WHERE channel = 'email'
+            """), {"status": status})
         assert client.post(path + "/attempts", headers=driver, json=proof).status_code == 409
     assert synthetic_recipient.deliveries == []
 
@@ -380,40 +369,6 @@ def test_ambiguous_transport_result_expires_without_retry(monitoring, synthetic_
     assert len(synthetic_recipient.deliveries) == 1
 
 
-def test_active_tab_can_authorize_the_other_channel_while_email_is_accepted(
-    monitoring, synthetic_recipient, published_conditions,
-):
-    client, driver, _, path, contact, sequence = monitoring
-    qualify_whatsapp(client, driver, published_conditions)
-    updated = client.put(f"/api/v1/emergency/contacts/{contact['contactId']}", headers=driver, json={
-        "name": "Synthetic Contact", "email": "eme03@example.net", "whatsappNumber": "+12025550101",
-    }).json()
-    email = {**begin(monitoring, synthetic_recipient), "destinationVersion": updated["destinationVersion"]}
-    email_proof = confirm_request(monitoring, synthetic_recipient, email)
-    assert client.post(path + "/attempts", headers=driver, json=email_proof).status_code == 202
-    whatsapp = {**email, "channel": "whatsapp"}
-    assert client.post(path + "/attempts", headers=driver, json={**email_proof, "target": whatsapp}).status_code == 409
-    whatsapp_proof = confirm_request(monitoring, synthetic_recipient, whatsapp)
-    assert client.post(path + "/attempts", headers=driver, json=whatsapp_proof).status_code == 202
-    status = client.get(f"{path}/sequences/{sequence['sequenceId']}", headers=driver).json()
-    assert [(row["contactOrder"], row["channel"], row["state"]) for row in status["attempts"]] == [
-        (1, "email", "accepted"), (1, "whatsapp", "accepted"),
-    ]
-    assert [call[0] for call in synthetic_recipient.deliveries] == ["email", "whatsapp"]
-
-
-def qualify_whatsapp(client, driver, publisher):
-    owner = client.get("/api/v1/account", headers=driver).json()["accountId"]
-    with publisher.begin() as connection:
-        connection.execute(text("""
-            UPDATE rafiq_fixture.emergency_channel_qualification SET status = 'eligible'
-            WHERE channel = 'whatsapp'
-        """))
-        connection.execute(text("""
-            INSERT INTO rafiq_fixture.emergency_whatsapp_permissions VALUES (:owner, '+12025550101', true)
-        """), {"owner": owner})
-
-
 def signed_receipt(client, *, session, attempt, occurred, state, event_id=None, channel=None,
                    account=EMERGENCY_PROVIDER_ACCOUNT, tamper=False):
     event_id = event_id or str(uuid4())
@@ -432,7 +387,7 @@ def signed_receipt(client, *, session, attempt, occurred, state, event_id=None, 
 
 def add_fallback(client, driver):
     contact = client.put(f"/api/v1/emergency/contacts/{uuid4()}", headers=driver, json={
-        "name": "Second Contact", "email": "eme03-fallback@example.net", "whatsappNumber": None,
+        "name": "Second Contact", "email": "eme03-fallback@example.net",
     })
     assert contact.status_code == 201
     return contact.json()
@@ -471,15 +426,13 @@ def test_terminal_failure_allows_fallback_only_with_fresh_live_authority(
     assert sequence_status["nextTarget"] is None
 
 
-@pytest.mark.parametrize("eligible", ["whatsapp", "neither", "fallback"])
+@pytest.mark.parametrize("eligible", ["neither", "fallback"])
 def test_server_skips_only_contacts_with_no_eligible_channel(
-    monitoring, synthetic_recipient, published_conditions, eligible,
+    monitoring, synthetic_recipient, eligible,
 ):
     client, driver, _, path, contact, sequence = monitoring
-    if eligible == "whatsapp":
-        qualify_whatsapp(client, driver, published_conditions)
     edited = client.put(f"/api/v1/emergency/contacts/{contact['contactId']}", headers=driver, json={
-        "name": "First Contact", "email": None, "whatsappNumber": "+12025550101",
+        "name": "First Contact", "email": "unaccepted@example.net",
     }).json()
     fallback = add_fallback(client, driver) if eligible == "fallback" else None
     target = begin(monitoring, synthetic_recipient)
@@ -487,60 +440,50 @@ def test_server_skips_only_contacts_with_no_eligible_channel(
     if eligible == "neither":
         assert status["state"] == "closed" and status["nextTarget"] is None
         assert client.post(path + "/confirmation", headers=driver, json={
-            **target, "channel": "whatsapp", "destinationVersion": edited["destinationVersion"],
+            **target, "destinationVersion": edited["destinationVersion"],
         }).status_code == 409
         assert synthetic_recipient.deliveries == []
         return
     candidate = dict(status["nextTarget"])
-    assert candidate.pop("contactOrder") == (2 if fallback else 1)
-    assert candidate["contactId"] == (fallback or edited)["contactId"]
+    assert candidate.pop("contactOrder") == 2
+    assert candidate["contactId"] == fallback["contactId"]
     proof = confirm_request(monitoring, synthetic_recipient, {**target, **candidate})
     assert client.post(path + "/attempts", headers=driver, json=proof).status_code == 202
-    assert [call[:2] for call in synthetic_recipient.deliveries] == (
-        [("email", "eme03-fallback@example.net")] if fallback else [("whatsapp", "+12025550101")]
-    )
+    assert [call[:2] for call in synthetic_recipient.deliveries] == [("email", "eme03-fallback@example.net")]
 
 
 def test_receipts_keep_acceptance_pending_and_late_bounce_does_not_reopen(
-    monitoring, synthetic_recipient, published_conditions,
+    monitoring, synthetic_recipient,
 ):
-    client, driver, other, path, contact, sequence = monitoring
-    qualify_whatsapp(client, driver, published_conditions)
-    both = client.put(f"/api/v1/emergency/contacts/{contact['contactId']}", headers=driver, json={
-        "name": "First Contact", "email": "eme03@example.net", "whatsappNumber": "+12025550101",
-    }).json()
+    client, driver, other, path, _, sequence = monitoring
     fallback = add_fallback(client, driver)
-    email = {**begin(monitoring, synthetic_recipient), "destinationVersion": both["destinationVersion"]}
-    attempts = {}
-    for channel in ("email", "whatsapp"):
-        proof = confirm_request(monitoring, synthetic_recipient, {**email, "channel": channel})
-        reply = client.post(path + "/attempts", headers=driver, json=proof)
-        assert reply.status_code == 202
-        attempts[channel] = reply.json()
+    email = begin(monitoring, synthetic_recipient)
+    proof = confirm_request(monitoring, synthetic_recipient, email)
+    reply = client.post(path + "/attempts", headers=driver, json=proof)
+    assert reply.status_code == 202
+    attempt = reply.json()
     status_path = f"{path}/sequences/{sequence['sequenceId']}"
     second = {**email, "contactId": fallback["contactId"], "destinationVersion": fallback["destinationVersion"]}
-    failed = dict(session=path.split("/")[-2], attempt=attempts["email"], occurred=synthetic_recipient.now(),
+    failed = dict(session=path.split("/")[-2], attempt=attempt, occurred=synthetic_recipient.now(),
                   state="failed", event_id="synthetic-" + uuid4().hex)
     assert signed_receipt(client, **failed, tamper=True).status_code == 400
     assert signed_receipt(client, **failed, account="unexpected-account").status_code == 400
-    assert signed_receipt(client, **failed, channel="whatsapp").status_code == 404
-    assert signed_receipt(client, **{**failed, "attempt": {**attempts["email"], "attemptId": str(uuid4())}}).status_code == 404
-    assert signed_receipt(client, **failed).status_code == 204
+    assert signed_receipt(client, **failed, channel="whatsapp").status_code == 400
+    assert signed_receipt(client, **{**failed, "attempt": {**attempt, "attemptId": str(uuid4())}}).status_code == 404
     assert client.post(path + "/confirmation", headers=driver, json=second).status_code == 409
 
     synthetic_recipient.time += timedelta(seconds=104, milliseconds=999)
     before = client.get(status_path, headers=driver).json()
     assert before["state"] == "active" and before["nextTarget"] is None
-    assert [row["state"] for row in before["attempts"]] == ["failed", "accepted"]
+    assert [row["state"] for row in before["attempts"]] == ["accepted"]
     synthetic_recipient.time += timedelta(milliseconds=1)
     at_deadline = client.get(status_path, headers=driver).json()
     assert at_deadline["state"] == "closed"
-    assert [row["state"] for row in at_deadline["attempts"]] == ["failed", "unconfirmed"]
+    assert [row["state"] for row in at_deadline["attempts"]] == ["unconfirmed"]
     assert client.post(path + "/confirmation", headers=driver, json=second).status_code == 409
 
     delivered_at = synthetic_recipient.now()
-    delivered = {**failed, "attempt": attempts["whatsapp"], "state": "delivered",
-                 "occurred": delivered_at, "event_id": "synthetic-" + uuid4().hex}
+    delivered = {**failed, "state": "delivered", "occurred": delivered_at, "event_id": "synthetic-" + uuid4().hex}
     assert signed_receipt(client, **delivered).status_code == 204
     synthetic_recipient.time += timedelta(seconds=1)
     assert signed_receipt(client, **{**delivered, "state": "failed", "occurred": synthetic_recipient.now(),
@@ -552,12 +495,12 @@ def test_receipts_keep_acceptance_pending_and_late_bounce_does_not_reopen(
         assert signed_receipt(restarted, **{**delivered, "state": "accepted", "event_id": None}).status_code == 204
         assert client.get(incident_url, headers=other).status_code == 404
         latest = restarted.get(incident_url, headers=driver).json()["attempts"]
-        assert [row["state"] for row in latest] == ["failed", "failed"]
-        assert [item["state"] for item in latest[1]["updates"]] == ["accepted", "delivered", "failed"]
+        assert [row["state"] for row in latest] == ["failed"]
+        assert [item["state"] for item in latest[0]["updates"]] == ["accepted", "delivered", "failed"]
         archived = restarted.get(path + "/sequences", headers=driver).json()["items"]
         assert archived[0]["attempts"] == latest
         assert restarted.get(status_path, headers=driver).json()["nextTarget"] is None
-    assert len(synthetic_recipient.deliveries) == 2
+    assert len(synthetic_recipient.deliveries) == 1
 
 
 def test_signed_receipt_cannot_change_an_expired_session_awaiting_purge(
@@ -578,35 +521,26 @@ def test_signed_receipt_cannot_change_an_expired_session_awaiting_purge(
     assert client.get(f"{path}/sequences/{sequence['sequenceId']}", headers=driver).status_code == 404
 
 
-def test_confirmed_delivery_closes_mixed_outcomes_even_if_a_later_bounce_replaces_it(
-    monitoring, synthetic_recipient, published_conditions,
+def test_confirmed_delivery_closes_progression_even_if_a_later_bounce_replaces_it(
+    monitoring, synthetic_recipient,
 ):
-    client, driver, _, path, contact, sequence = monitoring
-    qualify_whatsapp(client, driver, published_conditions)
-    both = client.put(f"/api/v1/emergency/contacts/{contact['contactId']}", headers=driver, json={
-        "name": "First Contact", "email": "eme03@example.net", "whatsappNumber": "+12025550101",
-    }).json()
+    client, driver, _, path, _, sequence = monitoring
     fallback = add_fallback(client, driver)
-    target = {**begin(monitoring, synthetic_recipient), "destinationVersion": both["destinationVersion"]}
+    target = begin(monitoring, synthetic_recipient)
     status_path = f"{path}/sequences/{sequence['sequenceId']}"
     session = path.split("/")[-2]
     first = client.post(path + "/attempts", headers=driver,
                         json=confirm_request(monitoring, synthetic_recipient, target)).json()
-    whatsapp = {**target, "channel": "whatsapp"}
-    second = client.post(path + "/attempts", headers=driver,
-                         json=confirm_request(monitoring, synthetic_recipient, whatsapp)).json()
     assert signed_receipt(client, session=session, attempt=first, occurred=synthetic_recipient.now(),
-                          state="failed").status_code == 204
-    assert signed_receipt(client, session=session, attempt=second, occurred=synthetic_recipient.now(),
                           state="delivered").status_code == 204
     status = client.get(status_path, headers=driver).json()
-    assert status["state"] == "closed" and [row["state"] for row in status["attempts"]] == ["failed", "delivered"]
+    assert status["state"] == "closed" and [row["state"] for row in status["attempts"]] == ["delivered"]
     synthetic_recipient.time += timedelta(seconds=1)
-    assert signed_receipt(client, session=session, attempt=second, occurred=synthetic_recipient.now(),
+    assert signed_receipt(client, session=session, attempt=first, occurred=synthetic_recipient.now(),
                           state="failed").status_code == 204
     status = client.get(status_path, headers=driver).json()
-    assert status["state"] == "closed" and [row["state"] for row in status["attempts"]] == ["failed", "failed"]
+    assert status["state"] == "closed" and [row["state"] for row in status["attempts"]] == ["failed"]
     assert client.post(path + "/confirmation", headers=driver, json={
         **target, "contactId": fallback["contactId"], "destinationVersion": fallback["destinationVersion"],
     }).status_code == 409
-    assert len(synthetic_recipient.deliveries) == 2
+    assert len(synthetic_recipient.deliveries) == 1
