@@ -2475,7 +2475,7 @@ paths:
           content:
             "application/json":
               schema: {"$ref":"#/components/schemas/ChatConnection"}
-              example: {"provider":"chatgpt","qualification":"qualified","connection":"connected","consent":"required","disclosureVersion":"chat-disclosure-1","disclosure":"Your messages and relevant approved driving summaries are sent to the connected provider."}
+              example: {"provider":"chatgpt","qualification":"qualified","connection":"connected","consent":"granted","disclosureVersion":"chat-disclosure-1","disclosure":"Your messages and relevant approved driving summaries are sent to the connected provider."}
         "400": {"$ref":"#/components/responses/Http400"}
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}

@@ -67,6 +67,8 @@ class ChatProviderAdapter(Protocol):
 
     def exchange_code(self, *, provider: ChatProvider, code: str) -> LinkExchange: ...
 
+    def disconnect(self, *, provider: ChatProvider, credentials: dict[str, str] | None = None) -> None: ...
+
 
 class HostedDisabledChatAdapter:
     """Default hosted adapter until an official provider qualification passes."""
@@ -83,6 +85,9 @@ class HostedDisabledChatAdapter:
     def exchange_code(self, *, provider: ChatProvider, code: str) -> LinkExchange:
         raise ProviderNotQualified(provider)
 
+    def disconnect(self, *, provider: ChatProvider, credentials: dict[str, str] | None = None) -> None:
+        return None
+
 
 @dataclass
 class LocalTestChatAdapter:
@@ -93,6 +98,7 @@ class LocalTestChatAdapter:
     disclosure_version: str = DEFAULT_TEST_DISCLOSURE_VERSION
     disclosure: str = DEFAULT_TEST_DISCLOSURE
     authorize_origin: str | None = None
+    disconnect_calls: list[tuple[ChatProvider, dict[str, str] | None]] = field(default_factory=list, repr=False)
     adapter_kind: str = "local_test"
     is_synthetic: bool = True
 
@@ -139,6 +145,13 @@ class LocalTestChatAdapter:
                 credentials={"token": f"local-test-{provider}-primary", "kind": "local_test"},
             )
         raise ProviderInvalidCode(provider)
+
+    def disconnect(self, *, provider: ChatProvider, credentials: dict[str, str] | None = None) -> None:
+        if provider in self.outage_providers:
+            raise ProviderUnavailable(provider)
+        if provider not in self.qualified_providers:
+            raise ProviderNotQualified(provider)
+        self.disconnect_calls.append((provider, credentials))
 
 
 def resolve_chat_adapter(adapter: ChatProviderAdapter | None, *, local_fixture: bool) -> ChatProviderAdapter:

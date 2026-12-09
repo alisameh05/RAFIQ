@@ -21,9 +21,16 @@ type ProviderState = {
 type ChatMockBroker = {
   driverStates: Record<'a' | 'b', ProviderState[]>;
   failChatReads: boolean;
+  failNextChatRead: boolean;
   failLinkStart: boolean;
+  consentDelayMs: number;
+  failNextConsentWith: { status: number; code: string; commitBeforeFail?: boolean } | null;
+  failNextDisconnectWith: { status: number; code: string; commitBeforeFail?: boolean } | null;
+  outageOnDisconnect: boolean;
   usedStates: Set<string>;
   pendingStates: Map<string, { driver: 'a' | 'b'; provider: string }>;
+  consentCalls: Array<{ driver: 'a' | 'b'; provider: string; decision: string; disclosureVersion: string }>;
+  disconnectCalls: Array<{ driver: 'a' | 'b'; provider: string }>;
   nextStateIndex: number;
 };
 
@@ -58,6 +65,14 @@ async function checkViewportReflow(page: Page, width: number, zoom = 1) {
   }
 }
 
+async function fulfillProblem(route: Parameters<Parameters<Page['route']>[1]>[0], status: number, code: string, title: string) {
+  return route.fulfill({
+    status,
+    headers: corsHeaders,
+    json: { type: `urn:rafiq:problem:${code}`, title, status, code, requestId: `req-${code}` },
+  });
+}
+
 async function installChatMockRoutes(
   page: Page,
   broker: ChatMockBroker,
@@ -69,23 +84,84 @@ async function installChatMockRoutes(
     const driver = resolveDriver(route.request().headers().authorization);
 
     if (reqUrl.pathname === '/api/v1/connections/chat') {
-      if (broker.failChatReads) {
-        return route.fulfill({
-          status: 503,
-          headers: corsHeaders,
-          json: {
-            type: 'urn:rafiq:problem:provider_unavailable',
-            title: 'Chat providers unavailable',
-            status: 503,
-            code: 'provider_unavailable',
-            requestId: 'req-chat-err',
-          },
-        });
+      if (broker.failChatReads || broker.failNextChatRead) {
+        broker.failNextChatRead = false;
+        return fulfillProblem(route, 503, 'provider_unavailable', 'Chat providers unavailable');
       }
       return route.fulfill({ headers: corsHeaders, json: { providers: broker.driverStates[driver] } });
     }
 
     const provider = reqUrl.pathname.split('/')[5];
+    if (reqUrl.pathname.endsWith('/consent') && route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON() as { decision: 'grant' | 'revoke'; disclosureVersion: string };
+      broker.consentCalls.push({ driver, provider, ...body });
+      if (broker.consentDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, broker.consentDelayMs));
+      }
+      if (broker.failNextConsentWith) {
+        const failure = broker.failNextConsentWith;
+        broker.failNextConsentWith = null;
+        if (failure.commitBeforeFail) {
+          broker.driverStates[driver] = broker.driverStates[driver].map((item) =>
+            item.provider === provider ? { ...item, consent: body.decision === 'grant' ? 'granted' : 'revoked' } : item,
+          );
+        }
+        return fulfillProblem(route, failure.status, failure.code, 'Consent write failed');
+      }
+      const current = broker.driverStates[driver].find((item) => item.provider === provider);
+      if (body.decision === 'grant') {
+        if (!current || current.qualification !== 'qualified' || current.connection !== 'connected'
+          || !current.disclosure || !current.disclosureVersion) {
+          return fulfillProblem(route, 409, 'disclosure_unavailable', 'Unavailable');
+        }
+        if (body.disclosureVersion !== current.disclosureVersion) {
+          return fulfillProblem(route, 409, 'disclosure_version_changed', 'Disclosure changed');
+        }
+        broker.driverStates[driver] = broker.driverStates[driver].map((item) =>
+          item.provider === provider ? { ...item, consent: 'granted' as const } : item,
+        );
+      } else {
+        if (!current || current.connection === 'disconnected') {
+          return fulfillProblem(route, 409, 'connection_required', 'Not connected');
+        }
+        broker.driverStates[driver] = broker.driverStates[driver].map((item) =>
+          item.provider === provider ? { ...item, consent: 'revoked' as const } : item,
+        );
+      }
+      return route.fulfill({
+        headers: corsHeaders,
+        json: broker.driverStates[driver].find((item) => item.provider === provider),
+      });
+    }
+
+    if (reqUrl.pathname === `/api/v1/connections/chat/${provider}` && route.request().method() === 'DELETE') {
+      broker.disconnectCalls.push({ driver, provider });
+      if (broker.consentDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, broker.consentDelayMs));
+      }
+      if (broker.failNextDisconnectWith) {
+        const failure = broker.failNextDisconnectWith;
+        broker.failNextDisconnectWith = null;
+        if (failure.commitBeforeFail) {
+          broker.driverStates[driver] = broker.driverStates[driver].map((item) =>
+            item.provider === provider
+              ? { ...item, connection: broker.outageOnDisconnect ? 'unavailable' : 'disconnected', consent: 'required' }
+              : item,
+          );
+        }
+        return fulfillProblem(route, failure.status, failure.code, 'Disconnect failed');
+      }
+      broker.driverStates[driver] = broker.driverStates[driver].map((item) =>
+        item.provider === provider
+          ? {
+            ...item,
+            connection: broker.outageOnDisconnect ? 'unavailable' as const : 'disconnected' as const,
+            consent: 'required' as const,
+          }
+          : item,
+      );
+      return route.fulfill({ status: 204, headers: corsHeaders, body: '' });
+    }
     if (reqUrl.pathname.endsWith('/link')) {
       if (broker.failLinkStart) {
         return route.fulfill({
@@ -228,9 +304,16 @@ test('D23 and D25 manage optional chat provider status, linking, owner isolation
       ],
     },
     failChatReads: true,
+    failNextChatRead: false,
     failLinkStart: false,
+    consentDelayMs: 0,
+    failNextConsentWith: null,
+    failNextDisconnectWith: null,
+    outageOnDisconnect: false,
     usedStates: new Set<string>(),
     pendingStates: new Map<string, { driver: 'a' | 'b'; provider: string }>(),
+    consentCalls: [],
+    disconnectCalls: [],
     nextStateIndex: 0,
   };
 
@@ -498,4 +581,402 @@ test('D23 gates Open chat strictly on server state, supports reduced motion, and
   // Public landing / sign-up remains accessible even when chat is disabled or unavailable.
   const landing = await page.goto(origin + '/');
   expect(landing?.status()).toBe(200);
+});
+
+test('D25 captures versioned first-use consent, handles decline, duplicate clicks, uncertain writes, and disclosure updates', async ({ page }) => {
+  await signInFixture(page, 'consent-a');
+  await installAnalysisAccount(page, { accountId: 'account-consent-a' });
+
+  const broker: ChatMockBroker = {
+    driverStates: {
+      a: [
+        {
+          provider: 'chatgpt',
+          qualification: 'qualified',
+          connection: 'connected',
+          consent: 'required',
+          disclosureVersion: DISCLOSURE_VERSION,
+          disclosure: DISCLOSURE_TEXT,
+        },
+        {
+          provider: 'claude',
+          qualification: 'notQualified',
+          connection: 'unavailable',
+          consent: 'required',
+          disclosureVersion: null,
+          disclosure: null,
+        },
+      ],
+      b: [],
+    },
+    failChatReads: false,
+    failNextChatRead: false,
+    failLinkStart: false,
+    consentDelayMs: 0,
+    failNextConsentWith: null,
+    failNextDisconnectWith: null,
+    outageOnDisconnect: false,
+    usedStates: new Set<string>(),
+    pendingStates: new Map(),
+    consentCalls: [],
+    disconnectCalls: [],
+    nextStateIndex: 0,
+  };
+
+  await page.route(api + '/connections/mcp', async (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    return route.fulfill({
+      headers: corsHeaders,
+      json: { endpoint: 'https://api.rafiq.example/mcp', grants: [], availableScopes: ['driving:read', 'reports:author'] },
+    });
+  });
+  await installChatMockRoutes(page, broker, () => 'a');
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(origin + '/account/chat-connection?provider=chatgpt');
+
+  // All four decision-critical sections are visible without expanding <details>.
+  await expect(page.getByRole('heading', { name: 'Share driving data with ChatGPT?' })).toBeVisible();
+  for (const sectionTitle of [
+    'What RAFIQ sends',
+    'Data RAFIQ excludes',
+    'How ChatGPT handles data',
+    'How to stop sharing',
+  ]) {
+    await expect(page.getByRole('heading', { name: sectionTitle })).toBeVisible();
+  }
+  await expect(page.getByText(DISCLOSURE_TEXT)).toBeVisible();
+
+  // Optional native <details> is collapsed initially and keeps focus on its trigger when toggled.
+  const policyDetails = page.locator('details', { hasText: 'More about ChatGPT’s data handling' });
+  const policySummary = policyDetails.locator('summary');
+  await expect(policyDetails).not.toHaveAttribute('open', '');
+  await policySummary.focus();
+  await policySummary.press('Enter');
+  await expect(policyDetails).toHaveAttribute('open', '');
+  await expect(policySummary).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'How to stop sharing' })).toBeVisible();
+  await policySummary.press('Space');
+  await expect(policyDetails).not.toHaveAttribute('open', '');
+  await expect(policySummary).toBeFocused();
+
+  // Equal-prominence Allow sharing and Decline buttons with no preselection.
+  const allowBtn = page.getByRole('button', { name: 'Allow sharing' });
+  const declineBtn = page.getByRole('button', { name: 'Decline' });
+  await expect(allowBtn).toBeVisible();
+  await expect(declineBtn).toBeVisible();
+  const allowBox = await allowBtn.boundingBox();
+  const declineBox = await declineBtn.boundingBox();
+  expect(allowBox).not.toBeNull();
+  expect(declineBox).not.toBeNull();
+  expect(Math.abs(allowBox!.height - declineBox!.height)).toBeLessThanOrEqual(2);
+  await expect(allowBtn).not.toBeFocused();
+  await expect(declineBtn).not.toBeFocused();
+
+  // Decline returns to D23 with Connected and sharing off without calling putChatConsent with revoke.
+  await declineBtn.click();
+  await expect(page).toHaveURL(/\/account\/connections$/);
+  const chatgptCard = page.locator('[data-chat-provider="chatgpt"]');
+  await expect(chatgptCard).toContainText('Connected');
+  await expect(chatgptCard).toContainText('Off · review required');
+  await expect(chatgptCard.getByRole('link', { name: 'Review sharing for ChatGPT' })).toBeVisible();
+  await expect(chatgptCard.getByRole('link', { name: /Open chat/ })).toHaveCount(0);
+  expect(broker.consentCalls).toHaveLength(0);
+
+  // Missing disclosure text/version keeps Allow sharing unavailable.
+  broker.driverStates.a[0] = {
+    ...broker.driverStates.a[0],
+    disclosureVersion: null,
+    disclosure: null,
+  };
+  await chatgptCard.getByRole('link', { name: 'Review sharing for ChatGPT' }).click();
+  await expect(page.getByRole('button', { name: 'Allow sharing' })).toHaveAttribute('aria-disabled', 'true');
+  await page.getByRole('button', { name: 'Allow sharing' }).click({ force: true });
+  expect(broker.consentCalls).toHaveLength(0);
+
+  // Restore v1 disclosure, then simulate server upgrading to v2 before the driver clicks Allow sharing.
+  broker.driverStates.a[0] = {
+    ...broker.driverStates.a[0],
+    disclosureVersion: DISCLOSURE_VERSION,
+    disclosure: DISCLOSURE_TEXT,
+  };
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Allow sharing' })).toHaveAttribute('aria-disabled', 'false');
+
+  broker.driverStates.a[0] = {
+    ...broker.driverStates.a[0],
+    disclosureVersion: 'chat-disclosure-2',
+    disclosure: 'Updated v2 provider data-handling terms.',
+  };
+  await page.getByRole('button', { name: 'Allow sharing' }).click();
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('disclosure changed');
+  await expect(page.getByText('Updated v2 provider data-handling terms.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Allow sharing' })).toBeVisible();
+
+  // Uncertain consent write whose immediate refresh fails, followed by Retry refreshing state first.
+  broker.failNextConsentWith = { status: 503, code: 'provider_unavailable', commitBeforeFail: true };
+  broker.failNextChatRead = true;
+  await page.getByRole('button', { name: 'Allow sharing' }).click();
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('Couldn’t confirm your sharing choice.');
+  const retryBtn = page.getByRole('button', { name: 'Retry' });
+  await expect(retryBtn).toBeVisible();
+  const callsBeforeRetry = broker.consentCalls.length;
+  await retryBtn.click();
+  await expect(page.getByRole('heading', { name: 'Driving-data sharing is on' })).toBeVisible();
+  expect(broker.consentCalls.length).toBe(callsBeforeRetry);
+
+  // Reset consent to required on v2 to verify duplicate-click guard, D25-C02 fade, and D23 refresh.
+  broker.driverStates.a[0] = { ...broker.driverStates.a[0], consent: 'required' };
+  await page.goto(origin + '/account/chat-connection?provider=chatgpt');
+  broker.consentDelayMs = 250;
+  const callsBeforeSave = broker.consentCalls.length;
+  const allowV2 = page.getByRole('button', { name: 'Allow sharing' });
+  await allowV2.dblclick();
+  await expect(page.getByText('Saving your choice…')).toBeVisible();
+  await expect(allowV2).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByRole('heading', { name: 'Driving-data sharing is on' })).toBeVisible();
+  expect(broker.consentCalls.length).toBe(callsBeforeSave + 1);
+  await expect(page.locator('.chat-confirm-cue.chat-confirm-animate').first()).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Sharing on for ChatGPT (chat-disclosure-2).' })).toBeVisible();
+  broker.consentDelayMs = 0;
+
+  // Back to Connections refreshes authoritative state before exposing Open chat.
+  await page.locator('.chat-stage').getByRole('link', { name: 'Back to Connections' }).click();
+  await expect(chatgptCard.getByRole('link', { name: 'Open chat with ChatGPT' })).toBeVisible();
+
+  // Post-grant disclosure-version bump invalidates prior grant in D23 and requires fresh consent in D25.
+  broker.driverStates.a[0] = {
+    ...broker.driverStates.a[0],
+    consent: 'required',
+    disclosureVersion: 'chat-disclosure-3',
+    disclosure: 'Updated v3 provider data-handling terms.',
+  };
+  await page.reload();
+  await expect(chatgptCard).toContainText('Off · review required');
+  await expect(chatgptCard.getByRole('link', { name: 'Open chat with ChatGPT' })).toHaveCount(0);
+  await chatgptCard.getByRole('link', { name: 'Review sharing for ChatGPT' }).click();
+  await expect(page.getByText('Updated v3 provider data-handling terms.')).toBeVisible();
+
+  // Reduced motion skips the D25-C02 check-glyph animation immediately while updating text/actions at 0 ms.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.getByRole('button', { name: 'Allow sharing' }).click();
+  await expect(page.getByRole('heading', { name: 'Driving-data sharing is on' })).toBeVisible();
+  const consentMotion = await page.evaluate(() => ({
+    reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+    runningAnimations: document.getAnimations().filter((item) => item.playState === 'running').length,
+  }));
+  expect(consentMotion).toEqual({ reducedMotion: true, runningAnimations: 0 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  // Check reflow at 320 CSS px and 200% zoom on D25 Review sharing with <details> expanded.
+  broker.driverStates.a[0] = { ...broker.driverStates.a[0], consent: 'required' };
+  await page.goto(origin + '/account/chat-connection?provider=chatgpt');
+  await page.locator('details summary', { hasText: 'More about ChatGPT’s data handling' }).click();
+  await checkViewportReflow(page, 320);
+  await checkViewportReflow(page, 640, 2);
+});
+
+test('D23 manages revoke sharing, disconnect, outage resilience, MCP independence, keyboard dialogs, and reflow', async ({ page }) => {
+  await signInFixture(page, 'revoke-a');
+  const driverB = fixtureIdentity('revoke-b');
+  await installAnalysisAccount(page, { accountId: 'account-revoke-a' });
+
+  const broker: ChatMockBroker = {
+    driverStates: {
+      a: [
+        {
+          provider: 'chatgpt',
+          qualification: 'qualified',
+          connection: 'connected',
+          consent: 'granted',
+          disclosureVersion: DISCLOSURE_VERSION,
+          disclosure: DISCLOSURE_TEXT,
+        },
+        {
+          provider: 'claude',
+          qualification: 'notQualified',
+          connection: 'unavailable',
+          consent: 'required',
+          disclosureVersion: null,
+          disclosure: null,
+        },
+      ],
+      b: [
+        {
+          provider: 'chatgpt',
+          qualification: 'qualified',
+          connection: 'disconnected',
+          consent: 'required',
+          disclosureVersion: DISCLOSURE_VERSION,
+          disclosure: DISCLOSURE_TEXT,
+        },
+        {
+          provider: 'claude',
+          qualification: 'notQualified',
+          connection: 'unavailable',
+          consent: 'required',
+          disclosureVersion: null,
+          disclosure: null,
+        },
+      ],
+    },
+    failChatReads: false,
+    failNextChatRead: false,
+    failLinkStart: false,
+    consentDelayMs: 0,
+    failNextConsentWith: null,
+    failNextDisconnectWith: null,
+    outageOnDisconnect: false,
+    usedStates: new Set<string>(),
+    pendingStates: new Map(),
+    consentCalls: [],
+    disconnectCalls: [],
+    nextStateIndex: 0,
+  };
+
+  let mcpDeleteCalls = 0;
+  await page.route(api + '/connections/mcp**', async (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    if (route.request().method() === 'DELETE') {
+      mcpDeleteCalls += 1;
+      return route.fulfill({ status: 204, headers: corsHeaders, body: '' });
+    }
+    return route.fulfill({
+      headers: corsHeaders,
+      json: {
+        endpoint: 'https://api.rafiq.example/mcp',
+        availableScopes: ['driving:read', 'reports:author'],
+        grants: [
+          {
+            grantId: '8e3a6200-4d85-4abd-a790-000000000011',
+            clientId: 'https://reference-client.example/metadata.json',
+            clientName: 'RAFIQ Reference Client',
+            scope: 'driving:read',
+            grantedAt: '2026-12-09T10:00:00Z',
+          },
+          {
+            grantId: '8e3a6200-4d85-4abd-a790-000000000012',
+            clientId: 'https://reference-client.example/metadata.json',
+            clientName: 'RAFIQ Reference Client',
+            scope: 'reports:author',
+            grantedAt: '2026-12-09T10:01:00Z',
+          },
+        ],
+      },
+    });
+  });
+
+  await installChatMockRoutes(page, broker, (auth) => (auth === 'Bearer ' + driverB.token ? 'b' : 'a'));
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(origin + '/account/connections');
+
+  const mcpSection = page.getByRole('region', { name: 'MCP clients' });
+  const chatgptCard = page.locator('[data-chat-provider="chatgpt"]');
+  const claudeCard = page.locator('[data-chat-provider="claude"]');
+  await expect(mcpSection).toContainText('RAFIQ Reference Client');
+  await expect(chatgptCard.getByRole('link', { name: 'Open chat with ChatGPT' })).toBeVisible();
+
+  // Keyboard open Revoke sharing dialog: initial focus on Cancel, Escape restores opener focus.
+  const revokeOpener = chatgptCard.getByRole('button', { name: 'Revoke sharing with ChatGPT' });
+  await revokeOpener.focus();
+  await revokeOpener.press('Enter');
+
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Revoke sharing with ChatGPT?' })).toBeVisible();
+  await expect(dialog).toContainText('RAFIQ stops sharing driving data and clears the open temporary chat.');
+  const cancelBtn = dialog.getByRole('button', { name: 'Cancel' });
+  await expect(cancelBtn).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(revokeOpener).toBeFocused();
+  expect(broker.consentCalls).toHaveLength(0);
+
+  // Scoped failure recovery, duplicate-submit prevention, and success outcome for Revoke sharing.
+  await revokeOpener.click();
+  broker.failNextConsentWith = { status: 500, code: 'request_failed' };
+  const confirmRevoke = dialog.getByRole('button', { name: 'Revoke sharing' });
+  await confirmRevoke.click();
+  await expect(dialog.getByRole('alert')).toContainText('Couldn’t revoke sharing with ChatGPT.');
+  await expect(dialog).toBeVisible();
+
+  broker.consentDelayMs = 200;
+  await confirmRevoke.dblclick();
+  await expect(dialog.getByText('Revoking…')).toBeVisible();
+  await expect(confirmRevoke).toHaveAttribute('aria-disabled', 'true');
+  await expect(dialog).toBeHidden();
+  broker.consentDelayMs = 0;
+  expect(broker.consentCalls.filter((c) => c.decision === 'revoke')).toHaveLength(2);
+
+  await expect(chatgptCard).toContainText('Connected');
+  await expect(chatgptCard).toContainText('Revoked');
+  await expect(chatgptCard.getByRole('link', { name: 'Review sharing for ChatGPT' })).toBeVisible();
+  await expect(chatgptCard.getByRole('link', { name: /Open chat/ })).toHaveCount(0);
+  await expect(chatgptCard.getByRole('status')).toHaveText('Sharing revoked for ChatGPT.');
+  await expect(chatgptCard.getByRole('heading', { name: 'ChatGPT' })).toBeFocused();
+  await expect(claudeCard).toContainText('Not qualified');
+  await expect(mcpSection).toContainText('Active');
+  expect(mcpDeleteCalls).toBe(0);
+
+  // Disconnect dialog: initial focus on Cancel, Cancel restores opener, Confirm removes link & sharing.
+  const disconnectOpener = chatgptCard.getByRole('button', { name: 'Disconnect ChatGPT' });
+  await disconnectOpener.click();
+  await expect(dialog.getByRole('heading', { name: 'Disconnect ChatGPT?' })).toBeVisible();
+  await expect(dialog).toContainText('RAFIQ removes the saved connection, turns off sharing, and clears the open temporary chat.');
+  await expect(cancelBtn).toBeFocused();
+  await cancelBtn.click();
+  await expect(dialog).toBeHidden();
+  await expect(disconnectOpener).toBeFocused();
+
+  await disconnectOpener.click();
+  broker.consentDelayMs = 200;
+  const confirmDisconnect = dialog.getByRole('button', { name: 'Disconnect' });
+  await confirmDisconnect.dblclick();
+  await expect(dialog.getByText('Disconnecting…')).toBeVisible();
+  await expect(dialog).toBeHidden();
+  broker.consentDelayMs = 0;
+  expect(broker.disconnectCalls).toHaveLength(1);
+
+  await expect(chatgptCard).toContainText('Not connected');
+  await expect(chatgptCard).toContainText('Off · review required');
+  await expect(chatgptCard.getByRole('link', { name: 'Connect ChatGPT' })).toBeVisible();
+  await expect(chatgptCard.getByRole('status')).toHaveText('ChatGPT disconnected.');
+  await expect(chatgptCard.getByRole('heading', { name: 'ChatGPT' })).toBeFocused();
+  await expect(mcpSection.locator('dd[data-state="ready"]')).toHaveCount(2);
+  expect(mcpDeleteCalls).toBe(0);
+
+  // Provider outage preserves Revoke sharing and Disconnect when grant/link data supports them.
+  broker.driverStates.a[0] = {
+    ...broker.driverStates.a[0],
+    connection: 'unavailable',
+    consent: 'granted',
+  };
+  broker.outageOnDisconnect = true;
+  await page.reload();
+  await expect(chatgptCard).toContainText('Unavailable');
+  await expect(chatgptCard.getByRole('button', { name: 'Revoke sharing with ChatGPT' })).toBeVisible();
+  await expect(chatgptCard.getByRole('button', { name: 'Disconnect ChatGPT' })).toBeVisible();
+  await chatgptCard.getByRole('button', { name: 'Disconnect ChatGPT' }).click();
+  await dialog.getByRole('button', { name: 'Disconnect' }).click();
+  await expect(chatgptCard.getByRole('status')).toHaveText('ChatGPT disconnected.');
+  await expect(chatgptCard.getByRole('button', { name: 'Disconnect ChatGPT' })).toHaveCount(0);
+
+  // Two-driver isolation: Driver B remains unaffected.
+  await page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-switch', { detail }));
+  }, driverB);
+  await expect(chatgptCard).toContainText('Not connected');
+
+  // Check 320 CSS px reflow and 200% zoom with Revoke + Disconnect controls visible.
+  broker.driverStates.a[0] = {
+    ...broker.driverStates.a[0],
+    connection: 'connected',
+    consent: 'granted',
+  };
+  await page.reload();
+  await expect(chatgptCard.getByRole('button', { name: 'Revoke sharing with ChatGPT' })).toBeVisible();
+  await checkViewportReflow(page, 320);
+  await checkViewportReflow(page, 640, 2);
 });
