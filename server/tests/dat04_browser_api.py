@@ -596,25 +596,24 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                 return
             if self.path == "/fixture/j4-clip":
                 j4_fix = setup_j4()
-                length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 250_000:
+                j4_length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < j4_length <= 250_000:
                     self.send_content(413, b"{}")
                     return
-                data = self.rfile.read(length)
-                clip_info = j4_fix["clipSession"]
-                clip_id = clip_info["clipId"]
-                clip_path = f"{CLIPS}/{clip_id}"
-                metadata = clip_registration(
-                    clip_info["clipIncidentId"], j4_state["newer"]["consentRevision"],
-                    durationMs=12000, byteLength=length, capturedAt=clip_info["capturedAt"], truncated=True,
+                j4_data = self.rfile.read(j4_length)
+                j4_clip_info = j4_fix["clipSession"]
+                j4_target_clip = f"{CLIPS}/{j4_clip_info['clipId']}"
+                j4_metadata = clip_registration(
+                    j4_clip_info["clipIncidentId"], j4_state["newer"]["consentRevision"],
+                    durationMs=12000, byteLength=j4_length, capturedAt=j4_clip_info["capturedAt"], truncated=True,
                 )
-                registered_clip = client.put(clip_path, headers=j4_a, json=metadata)
-                if registered_clip.status_code not in (200, 201):
-                    self.send_content(registered_clip.status_code, registered_clip.content, registered_clip.headers)
+                j4_registered = client.put(j4_target_clip, headers=j4_a, json=j4_metadata)
+                if j4_registered.status_code not in (200, 201):
+                    self.send_content(j4_registered.status_code, j4_registered.content, j4_registered.headers)
                     return
-                published = client.put(clip_path + "/content", headers={**j4_a, "Content-Type": "video/webm"},
-                                       content=data)
-                self.send_content(published.status_code, published.content, published.headers)
+                j4_published = client.put(j4_target_clip + "/content", headers={**j4_a, "Content-Type": "video/webm"},
+                                          content=j4_data)
+                self.send_content(j4_published.status_code, j4_published.content, j4_published.headers)
                 return
             if self.path in ("/fixture/emergency-clock/expired", "/fixture/emergency-clock/current"):
                 synthetic_recipient.expire_sequences(self.path.endswith("/expired"))
