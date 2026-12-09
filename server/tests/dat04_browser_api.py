@@ -295,7 +295,7 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                     envelopes.append({**sync_item(item_id, payload=payload, end_ms=item.get("endMs", item.get("atMs"))),
                                       "kind": item["kind"]})
                 synced = client.put(f"{SESSIONS}/{session_id}/sync", headers=j4_a,
-                                    json={"keyId": j4_key["keyId"], "items": envelopes})
+                                    json={"keyId": j4_key["keyId"], "ending": not finalize, "items": envelopes})
                 assert synced.status_code == 200, synced.json()
                 assert all(row["status"] == "committed" for row in synced.json()["receipts"])
                 if finalize:

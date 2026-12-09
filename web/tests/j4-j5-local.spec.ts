@@ -137,14 +137,12 @@ async function checkReflowAndZoom(page: Page, width: number) {
   }
 }
 
-async function connectDurable(page: Page, initialDriver: string, {
-  holdOverview = false,
-}: { holdOverview?: boolean } = {}) {
+async function connectDurable(page: Page, initialDriver: string) {
   let driver = initialDriver;
-  let overviewBlocked = holdOverview;
+  let holdOverview = false;
   let overviewHeld = false;
   let releaseOverview: (() => void) | undefined;
-  const overviewGate = new Promise<void>((resolve) => { releaseOverview = resolve; });
+  let overviewGate: Promise<void> | null = null;
   const token = await signInFixture(page, initialDriver);
   const headers = {
     ...corsHeaders,
@@ -156,15 +154,16 @@ async function connectDurable(page: Page, initialDriver: string, {
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
     const { pathname, search } = new URL(req.url());
     const key = req.headers()['idempotency-key'];
-    if (overviewBlocked && pathname === '/api/v1/analysis/personal-overview') {
-      overviewBlocked = false;
+    const requestDriver = driver;
+    if (holdOverview && pathname === '/api/v1/analysis/personal-overview') {
+      holdOverview = false;
       overviewHeld = true;
       await overviewGate;
     }
     const response = await route.fetch({
       url: durableApi! + pathname + search,
       headers: {
-        'x-rafiq-fixture-driver': driver,
+        'x-rafiq-fixture-driver': requestDriver,
         'content-type': 'application/json',
         ...(key ? { 'idempotency-key': key } : {}),
       },
@@ -173,7 +172,25 @@ async function connectDurable(page: Page, initialDriver: string, {
   });
   return {
     token,
-    setDriver(next: string) { driver = next; },
+    async switchDriver(next: string, { dispatch = false } = {}) {
+      driver = next;
+      const identity = fixtureIdentity(next);
+      await page.context().addCookies([
+        { url: origin!, name: '__session', value: identity.token },
+        { url: origin!, name: '__client_uat', value: String(identity.now) },
+      ]);
+      if (dispatch) {
+        await page.evaluate((detail) => {
+          window.dispatchEvent(new CustomEvent('rafiq-fixture-switch', { detail }));
+        }, identity);
+      }
+      return identity;
+    },
+    holdNextOverview() {
+      holdOverview = true;
+      overviewHeld = false;
+      overviewGate = new Promise<void>((resolve) => { releaseOverview = resolve; });
+    },
     isOverviewHeld() { return overviewHeld; },
     releaseOverview() { releaseOverview?.(); },
   };
@@ -201,7 +218,7 @@ test('J4 local journey verifies first use, syncing handoff, session detail, clip
   expect(clipUpload.status()).toBe(200);
 
   // 1. Second owner (j4-b) experiences first use and zero unauthorized access.
-  const conn = await connectDurable(page, 'j4-b', { holdOverview: false });
+  const conn = await connectDurable(page, 'j4-b');
   await page.goto(origin + '/account/dashboard');
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
   await expect(page.getByText('No sessions yet.')).toBeVisible();
@@ -235,12 +252,7 @@ test('J4 local journey verifies first use, syncing handoff, session detail, clip
   expect(foreignOverviewBody.result).toBeUndefined();
 
   // 2. Owner (j4-a) Dashboard during newer session sync -> finalizes -> keyboard handoff.
-  conn.setDriver('j4-a');
-  const aIdentity = fixtureIdentity('j4-a');
-  await page.context().addCookies([
-    { url: origin!, name: '__session', value: aIdentity.token },
-    { url: origin!, name: '__client_uat', value: String(aIdentity.now) },
-  ]);
+  await conn.switchDriver('j4-a');
   await page.goto(origin + '/healthz');
   await seedEvidence(page, j4.clipSession.sessionId, j4.clipSession.evidence, j4.storage);
   await seedEvidence(page, j4.thirty.sessionId, j4.thirty.evidence, j4.storage);
@@ -301,13 +313,16 @@ test('J4 local journey verifies first use, syncing handoff, session detail, clip
 
   // Select second incident via ordered event list -> open authorized clip -> return to same incident.
   const eventList = main.getByRole('region', { name: 'Visible range events' });
-  await eventList.getByRole('button', { name: /Incident.*Drowsiness/ }).last().click();
+  await eventList.getByRole('button', { name: /^Incident ·/ }).last().click();
   const openClip = main.getByRole('link', { name: 'Open clip' });
   await expect(openClip).toBeVisible();
   await openClip.click();
-  await expect(page).toHaveURL(new RegExp('/account/clip\\?clip=' + j4.clipSession.clipId));
-  await expect(main.locator('video')).toBeVisible({ timeout: 20_000 });
-  await main.getByRole('link', { name: /Back to incident/ }).click();
+  await expect(page).toHaveURL(new RegExp('/account/replay\\?clip=' + j4.clipSession.clipId));
+  await expect(page.getByText('Available first segment')).toBeVisible();
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(main.locator('video')).toHaveAttribute('src', /^blob:/);
+  await main.getByRole('link', { name: 'Back to incident' }).click();
   await expect(page).toHaveURL(new RegExp('incident=' + j4.clipSession.clipIncidentId));
   await expect(openClip).toBeFocused();
   await checkReflowAndZoom(page, 320);
@@ -366,25 +381,17 @@ test('J4 local journey verifies first use, syncing handoff, session detail, clip
     .toHaveCount(3, { timeout: 30_000 });
 
   // 6. Account switch with an in-flight Personal Overview request discards j4-a bytes.
-  const switchedConn = await connectDurable(page, 'j4-a', { holdOverview: true });
+  conn.holdNextOverview();
   try {
     await page.goto(origin + '/account/overview');
-    await expect.poll(() => switchedConn.isOverviewHeld()).toBe(true);
-    switchedConn.setDriver('j4-b');
-    const bIdentity = fixtureIdentity('j4-b');
-    await page.context().addCookies([
-      { url: origin!, name: '__session', value: bIdentity.token },
-      { url: origin!, name: '__client_uat', value: String(bIdentity.now) },
-    ]);
-    await page.evaluate((detail) => {
-      window.dispatchEvent(new CustomEvent('rafiq-fixture-switch', { detail }));
-    }, bIdentity);
-    switchedConn.releaseOverview();
+    await expect.poll(() => conn.isOverviewHeld()).toBe(true);
+    await conn.switchDriver('j4-b', { dispatch: true });
+    conn.releaseOverview();
     await expect(page.getByText('No ready analytics in this date range.')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByRole('table', { name: 'Selected session metrics' })).toHaveCount(0);
     await expect(page.getByText('2,610,000 usable ms')).toHaveCount(0);
   } finally {
-    switchedConn.releaseOverview();
+    conn.releaseOverview();
   }
 });
 
@@ -422,7 +429,7 @@ test('J5 local journey verifies What-If without labels, Studio designs/export pa
   expect(replayConn.token).toBeTruthy();
 
   // 2. Benchmark (D16): pending -> withheld -> missing -> approved against real FastAPI.
-  await connectDurable(page, 'j4-a');
+  await replayConn.switchDriver('j4-a');
   try {
     expect((await request.put(durableApi + '/fixture/benchmark-mode/pending')).status()).toBe(204);
     await page.goto(origin + '/account/benchmark');
@@ -454,7 +461,7 @@ test('J5 local journey verifies What-If without labels, Studio designs/export pa
   }
 
   // 3. Studio gated state + approved export parity across paired and independent designs.
-  await connectDurable(page, 'studio-a');
+  await replayConn.switchDriver('studio-a');
   await page.goto(origin + '/account/studio');
   await page.getByLabel('Dataset').selectOption('synthetic-paired');
   await page.getByLabel('First condition').selectOption('baseline');
