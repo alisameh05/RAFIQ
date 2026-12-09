@@ -6,7 +6,7 @@ import { signInPath, type EntryContext, type PrivateDestination } from '../accou
 import { EntryIdentity, EntryShell } from '../account-entry/shell';
 import { AccountGate } from './account-gate';
 
-export async function AccountEntry({ entry, destination, linkId, appleLinkResult, fromReadiness, whatIfSourceId, whatIfRunId, benchmarkReleaseId }: {
+export async function AccountEntry({ entry, destination, linkId, appleLinkResult, fromReadiness, whatIfSourceId, whatIfRunId, benchmarkReleaseId, chatProvider }: {
   entry: EntryContext;
   destination?: PrivateDestination;
   linkId?: string;
@@ -15,6 +15,7 @@ export async function AccountEntry({ entry, destination, linkId, appleLinkResult
   whatIfSourceId?: string;
   whatIfRunId?: string;
   benchmarkReleaseId?: string;
+  chatProvider?: string;
 }) {
   if (!accountEntryEnabled()) notFound();
   if (!(await auth()).userId) redirect(signInPath(entry, false, whatIfRunId));
@@ -23,5 +24,6 @@ export async function AccountEntry({ entry, destination, linkId, appleLinkResult
     destination={destination} linkId={linkId} identityManagementEnabled={profileIdentityEnabled()}
     appleOrigin={appleOrigin} appleLinkResult={appleLinkResult} fromReadiness={fromReadiness}
     whatIfSourceId={whatIfSourceId} whatIfRunId={whatIfRunId} benchmarkReleaseId={benchmarkReleaseId}
+    chatProvider={chatProvider}
     monitoringFixture={process.env.RAFIQ_MONITORING_FIXTURE === '1'} /></EntryShell></EntryIdentity>;
 }

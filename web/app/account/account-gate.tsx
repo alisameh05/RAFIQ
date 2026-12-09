@@ -22,6 +22,9 @@ import { parseRecordingConsent, RecordingRevisionConflict, type RecordingChange 
 import { clearPrivateStores, clearPrivateStoreForOwner } from './private-store';
 import { clearLocalClips } from './clip-private-store';
 import { PrivacySettings } from './privacy-settings';
+import { ConnectionsSettings } from './connections-settings';
+import { ChatConnectionSettings } from './chat-connection-settings';
+import { isChatProvider, rememberReturnProvider } from './chat-connection-contract';
 import { EmergencyContactsSettings } from './emergency-contacts-settings';
 import { MonitoringSettings, ReadinessPreferences, parsePreferences, type Preferences } from './monitoring-preferences';
 import { SessionReadiness, type RequestAdmission } from './session-readiness';
@@ -60,6 +63,7 @@ type GateProps = {
   whatIfSourceId?: string;
   whatIfRunId?: string;
   benchmarkReleaseId?: string;
+  chatProvider?: string;
 };
 
 function isAnalysisEntry(view: View) {
@@ -67,7 +71,8 @@ function isAnalysisEntry(view: View) {
 }
 
 function isSettingsEntry(view: View) {
-  return view === 'profile' || view === 'monitoring' || view === 'privacy' || view === 'sessions'
+  return view === 'profile' || view === 'monitoring' || view === 'privacy' || view === 'connections'
+    || view === 'chat-connection' || view === 'sessions'
     || view === 'clips' || view === 'replay' || view === 'emergency-contacts' || view === 'overview' || isAnalysisEntry(view);
 }
 
@@ -130,7 +135,7 @@ export function AccountGate(props: GateProps) {
 }
 
 function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId, identityManagementEnabled,
-  appleOrigin, appleLinkResult, monitoringFixture = false, fromReadiness, whatIfSourceId, whatIfRunId, benchmarkReleaseId }: GateProps & {
+  appleOrigin, appleLinkResult, monitoringFixture = false, fromReadiness, whatIfSourceId, whatIfRunId, benchmarkReleaseId, chatProvider }: GateProps & {
   userId: string;
   sessionId: string;
 }) {
@@ -333,8 +338,12 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           || path.startsWith('/analysis/studio/'));
       const rejectedDeletion = (method === 'DELETE' || path.endsWith('/deletion'))
         && error instanceof GateProblem && error.status === 404;
+      const optionalConnectionError = (path === '/connections/mcp' || path.startsWith('/connections/chat'))
+        && error instanceof GateProblem && error.status !== 401
+        && !['authentication_required', 'verification_required', 'account_restricted', 'controlled_use_required'].includes(error.code);
       if (!scopedSignal.aborted && !unavailablePage && !unavailableDashboardSession
-        && !missingLocalKey && !optionalClipUnavailable && !optionalEvidenceUnavailable && !rejectedDeletion) {
+        && !missingLocalKey && !optionalClipUnavailable && !optionalEvidenceUnavailable && !rejectedDeletion
+        && !optionalConnectionError) {
         showAccessProblem(error);
       }
       throw error;
@@ -992,6 +1001,42 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           ? <EmergencyContactsSettings key={settingsAccountId} active={sessionReadsActive} request={requestSessionView} />
           : view === 'unavailable' ? <p><button className="entry-action" onClick={retry}>Retry account check</button></p>
             : <p role="status">Checking account status…</p>}
+      </SettingsLayout>
+    </div>;
+  }
+
+  if ((destination === 'connections' || destination === 'chat-connection')
+    && (view === destination || view === 'checking' || view === 'unavailable')) {
+    const layoutCurrent = destination === 'chat-connection' ? 'chat-connection' : 'connections';
+    const beforeHeading = destination === 'chat-connection' ? (
+      <p className="connections-back">
+        <Link
+          href={privatePath('connections')}
+          prefetch={false}
+          onClick={() => { if (isChatProvider(chatProvider)) rememberReturnProvider(chatProvider); }}
+        >
+          Back to Connections
+        </Link>
+      </p>
+    ) : undefined;
+    return <div ref={panel} className="driver-private">
+      <SettingsLayout current={layoutCurrent} heading={heading} title={privateTitles[destination]}
+        beforeHeading={beforeHeading}>
+        {view === 'connections' && settingsAccountId ? (
+          <ConnectionsSettings key={settingsAccountId} active={sessionReadsActive}
+            generation={privateReadGeneration} request={requestSessionView} />
+        ) : view === 'chat-connection' && settingsAccountId ? (
+          <ChatConnectionSettings key={settingsAccountId + ':' + (chatProvider ?? '')}
+            provider={chatProvider} active={sessionReadsActive}
+            generation={privateReadGeneration} request={requestSessionView} />
+        ) : view === 'checking' ? (
+          <p role="status">Checking account status…</p>
+        ) : (
+          <>
+            <p role="alert">Couldn’t check account access.</p>
+            <button className="entry-action" type="button" onClick={retry}>Retry</button>
+          </>
+        )}
       </SettingsLayout>
     </div>;
   }

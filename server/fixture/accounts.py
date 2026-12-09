@@ -37,8 +37,14 @@ from fixture.clips import (
     MAX_CLIP_BYTES, ClipProblem, ClipRegister, delete_clip, get_clip, register_clip, register_incident,
     upload_clip,
 )
+from fixture.chat_adapters import ChatProviderAdapter, LocalTestChatAdapter, resolve_chat_adapter
+from fixture.chat_connections import (
+    ChatConnection, ChatConnections, ChatLinkCompletion, ChatProblem, LinkStart,
+    complete_chat_link, derive_credential_key, list_chat_connections, start_chat_link,
+)
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, DATA_LIFECYCLE_SCHEMA_REVISIONS,
+    ACCOUNT_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, CHAT_CONNECTIONS_SCHEMA_REVISIONS,
+    DATA_LIFECYCLE_SCHEMA_REVISIONS,
     EMERGENCY_OUTCOMES_SCHEMA_REVISIONS,
     EMERGENCY_SCHEMA_REVISIONS,
     PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
@@ -317,10 +323,15 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                        *, callback: ClerkCallback | None = None,
                        synthetic_recipient: emergency_dispatch.SyntheticRecipient | None = None,
                        synthetic_receipts: SyntheticReceipts | None = None,
-                       resend_channel: ResendChannel | None = None):
+                       resend_channel: ResendChannel | None = None,
+                       chat_adapter: ChatProviderAdapter | None = None):
     dispatch_fixture = synthetic_recipient if settings.local_fixture else None
     dispatch_revisions = (RESEND_SCHEMA_REVISIONS if resend_channel is not None
                           else EMERGENCY_OUTCOMES_SCHEMA_REVISIONS)
+    resolved_chat_adapter = resolve_chat_adapter(chat_adapter, local_fixture=settings.local_fixture)
+    chat_credential_key = derive_credential_key(
+        os.environ.get("RAFIQ_CHAT_CREDENTIAL_SECRET") or settings.secret_key
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -372,6 +383,10 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             response.headers.update(error.headers)
         return response
 
+    @app.exception_handler(ChatProblem)
+    async def chat_problem(request: Request, error: ChatProblem):
+        return await account_problem(request, AccountProblem(error.status, error.code, error.title))
+
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, error: RequestValidationError):
         errors = error.errors()
@@ -396,6 +411,9 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         elif request.url.path.startswith("/api/v1/device-keys"):
             allowed_fields = set(WrappedKey.model_fields) | set(KeyUnwrap.model_fields)
             title = "Check the device key fields"
+        elif request.url.path.startswith("/api/v1/connections/chat"):
+            allowed_fields = set(ChatLinkCompletion.model_fields)
+            title = "Check the chat connection request"
         elif profile:
             allowed_fields = {"displayName"}
             title = "Check the display name"
@@ -988,6 +1006,47 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 raise SessionProblem(422, "validation_failed", "Use analytics request schema version 1") from None
             return await run_in_threadpool(accept_analysis, request, authorization, session_id, idempotency_key)
 
+    @app.get("/api/v1/connections/chat", operation_id="getChatConnections", response_model=ChatConnections)
+    def get_chat_connections(request: Request, authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=CHAT_CONNECTIONS_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return list_chat_connections(
+                connection, row["id"], resolved_chat_adapter, local_fixture=settings.local_fixture
+            )
+
+    @app.post("/api/v1/connections/chat/{provider}/link", operation_id="startChatLink", response_model=LinkStart)
+    def post_chat_link_start(provider: str, request: Request, authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=CHAT_CONNECTIONS_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return start_chat_link(
+                connection, row["id"], identity.session_id, provider, resolved_chat_adapter,
+                local_fixture=settings.local_fixture, web_origin=settings.web_origin,
+            )
+
+    @app.post("/api/v1/connections/chat/{provider}/link/completion", operation_id="completeChatLink",
+              response_model=ChatConnection)
+    def post_chat_link_completion(provider: str, completion: ChatLinkCompletion, request: Request,
+                                  authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        outcome = None
+        with account_access(engine, identity, settings, exclusive=True,
+                            supported_revisions=CHAT_CONNECTIONS_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            try:
+                return complete_chat_link(
+                    connection, row["id"], identity.session_id, provider, completion, resolved_chat_adapter,
+                    local_fixture=settings.local_fixture, credential_key=chat_credential_key,
+                )
+            except ChatProblem as error:
+                if not error.committed_outcome:
+                    raise
+                outcome = error
+        raise outcome
+
     @app.get("/api/v1/qualification/reaching", operation_id="getReachingDisposition")
     def get_reaching_disposition(request: Request, authorization: Annotated[str | None, Header()] = None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
@@ -1127,4 +1186,10 @@ def from_environment():
     if any((instance, signing, callback_url)) and not all((instance, signing, callback_url)):
         raise ValueError("Clerk callback requires an instance ID, signing secret and database connection")
     callback = ClerkCallback(engine_for("callback"), instance, signing) if instance and signing else None
-    return create_account_app(settings, engine_for("api"), callback=callback)
+    qualified = {
+        item.strip()
+        for item in os.environ.get("RAFIQ_LOCAL_CHAT_QUALIFIED", "").split(",")
+        if item.strip() in ("chatgpt", "claude")
+    }
+    chat_adapter = LocalTestChatAdapter(qualified_providers=qualified) if settings.local_fixture else None
+    return create_account_app(settings, engine_for("api"), callback=callback, chat_adapter=chat_adapter)

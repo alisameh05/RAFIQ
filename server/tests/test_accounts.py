@@ -42,7 +42,7 @@ CONDITIONS = {
 
 
 @pytest.fixture
-def accounts(request, synthetic_recipient, resend_inbox):
+def accounts(request, synthetic_recipient, resend_inbox, chat_adapter):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
@@ -107,7 +107,8 @@ def accounts(request, synthetic_recipient, resend_inbox):
                 resend = ResendChannel(resend_inbox.alert, callback_engine, RESEND_TEST_SECRET) if resend_inbox else None
                 with TestClient(create_account_app(settings, engine, provider, callback=callback,
                                                    synthetic_recipient=synthetic_recipient,
-                                                   synthetic_receipts=receipts, resend_channel=resend)) as client:
+                                                   synthetic_receipts=receipts, resend_channel=resend,
+                                                   chat_adapter=chat_adapter)) as client:
                     client.app.state.synthetic_users = users
                     client.app.state.fresh_account_app = running_app
                     yield client, engine

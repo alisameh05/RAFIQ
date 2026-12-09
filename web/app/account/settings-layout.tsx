@@ -4,7 +4,7 @@ import { privatePath, privateTitles } from '../account-entry/return';
 import './settings.css';
 
 type WorkspaceSection = 'sessions' | 'clips' | 'analysis' | 'overview';
-type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | WorkspaceSection;
+type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | 'connections' | 'chat-connection' | WorkspaceSection;
 type AnalysisDestination = 'analysis' | 'what-if' | 'studio' | 'benchmark';
 
 export function AnalysisNavigation({ current }: { current: AnalysisDestination }) {
@@ -40,16 +40,20 @@ function SettingsLinks({ current }: { current: Exclude<Section, WorkspaceSection
       aria-current={current === 'emergency-contacts' ? 'page' : undefined}>Emergency contacts</Link>
     <Link href={privatePath('privacy')} prefetch={false}
       aria-current={current === 'privacy' ? 'page' : undefined}>Privacy</Link>
+    <Link href={privatePath('connections')} prefetch={false}
+      aria-current={current === 'connections' || current === 'chat-connection' ? 'page' : undefined}>Connections</Link>
   </nav>;
 }
 
-export function SettingsLayout({ current, heading, children, title = privateTitles[current] }: {
+export function SettingsLayout({ current, heading, children, title = privateTitles[current], beforeHeading }: {
   current: Section;
   heading: Ref<HTMLHeadingElement>;
   children: ReactNode;
   title?: string;
+  beforeHeading?: ReactNode;
 }) {
   const workspace = current === 'sessions' || current === 'clips' || current === 'analysis' || current === 'overview';
+  const selectorLabel = privateTitles[current === 'chat-connection' ? 'connections' : current];
   return <>
     <a className="driver-skip" href="#driver-content">Skip to content</a>
     <DriverNavigation current={workspace ? current : 'settings'} />
@@ -58,11 +62,12 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
       {!workspace && <>
         <div className="settings-navigation"><SettingsLinks current={current} /></div>
         <details className="settings-selector">
-          <summary>Settings · {privateTitles[current]}</summary>
+          <summary>Settings · {selectorLabel}</summary>
           <SettingsLinks current={current} />
         </details>
       </>}
       <div className="settings-content">
+        {beforeHeading}
         <h1 id="driver-content" ref={heading} tabIndex={-1}>{title}</h1>
         {children}
       </div>

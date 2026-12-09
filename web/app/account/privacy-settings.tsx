@@ -54,6 +54,7 @@ export function PrivacySettings({ accountId, email, recordingRequest, request, r
     <section aria-labelledby="privacy-external">
       <h2 id="privacy-external">External access</h2>
       <p>Read driving data and Author reports are separate grants. Revocation ends the affected access immediately. Provider sharing and precise location require separate permission.</p>
+      <Link href={privatePath('connections')} prefetch={false}>Manage connections</Link>
     </section>
     <section aria-labelledby="privacy-delete">
       <h2 id="privacy-delete">Delete account</h2>
