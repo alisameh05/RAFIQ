@@ -1,6 +1,6 @@
 # Emergency attempt qualification
 
-[#90](https://github.com/alisameh05/RAFIQ/issues/90) exercises one J3 countdown from the admitted supervised simulator tab to a synthetic recipient. D04 displays the attempt outcome and D08 reads the outcome for the owner of the incident. Email and WhatsApp activation remain subject to independent qualification.
+[#90](https://github.com/alisameh05/RAFIQ/issues/90) exercises one J3 countdown from the admitted supervised simulator tab to a synthetic recipient. D04 displays the attempt outcome and D08 reads the outcome for the owner of the incident. Live email activation remains subject to independent qualification.
 
 ## Simulator decision and owner review
 

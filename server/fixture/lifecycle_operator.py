@@ -13,8 +13,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from fixture.data_lifecycle import RECOVERY_LOCK, SESSION_RETENTION
 from fixture.database import (
-    DATA_LIFECYCLE_SCHEMA_REVISIONS, EMERGENCY_DISPATCH_SCHEMA_REVISIONS,
-    EMERGENCY_SCHEMA_REVISIONS,
+    DATA_LIFECYCLE_SCHEMA_REVISIONS, EMAIL_ONLY_EMERGENCY_SCHEMA_REVISIONS,
+    EMERGENCY_DISPATCH_SCHEMA_REVISIONS, EMERGENCY_SCHEMA_REVISIONS,
     engine_for, schema_revision,
 )
 from fixture.emergency_contacts import invalidate_destination
@@ -132,10 +132,11 @@ def reopen_reads(engine):
             connection.execute(text("""
                 UPDATE rafiq_fixture.driver_accounts
                 SET share_precise_location = false WHERE share_precise_location;
-                DELETE FROM rafiq_fixture.emergency_whatsapp_permissions WHERE opted_in;
                 UPDATE rafiq_fixture.emergency_channel_qualification
                 SET status = 'notQualified' WHERE status = 'eligible';
             """))
+            if revision not in EMAIL_ONLY_EMERGENCY_SCHEMA_REVISIONS:
+                connection.execute(text("DELETE FROM rafiq_fixture.emergency_whatsapp_permissions WHERE opted_in"))
         if revision in EMERGENCY_DISPATCH_SCHEMA_REVISIONS:
             # Even a snapshot taken before the claim cannot reauthorize its tab.
             connection.execute(text("""

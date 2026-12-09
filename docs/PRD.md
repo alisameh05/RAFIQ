@@ -21,7 +21,7 @@ The project plans a free, English-language public release. Adult drivers can reg
 | Source features | Disposition |
 |---|---|
 | 1–10 and 12 | MVP. On-device monitoring, a versioned behavior catalog, concurrent detections, warnings with explanations, escalation within local warnings, and pause for unreliable observation. |
-| 11 | Emergency Mode for eligible supervised sessions. Enable email and WhatsApp independently after the applicable operating and delivery checks pass. |
+| 11 | Emergency Mode for eligible supervised sessions. Enable email after the applicable operating and delivery checks pass. |
 | 13–16 | Deferred. Risk score, personal calibration, behavior fingerprint, and behavior chains. |
 | 17–18 and 20–24 | MVP. Session observations, descriptive and approved inferential statistics, personal dashboard, timeline, what-if simulation, and Experiment Studio. |
 | 19 | Required release evidence. Publish approved aggregate benchmark results and include a summary in general reports. Running evaluations and exporting dedicated benchmark reports are outside the driver-facing scope. |
@@ -47,7 +47,7 @@ Billing, organization workspaces, fleet dashboards, cross-driver browsing of dri
 
 **Supervisor.** A person present during supervised vehicle testing whom the driver authorizes while stationary to use the warning acknowledgment, emergency countdown cancellation, and pause controls on the driver’s device. The driver starts sessions and uses controls while stationary. The supervisor has no separate RAFIQ sign-in or account access. If authorized interaction is unavailable, workflows that require interaction during motion are unavailable for that test session. See §8.2.
 
-**Emergency contact.** A person the driver registers with an email address, a WhatsApp number, or both. A contact receives the alert and available, permitted location directly in their messaging app or inbox. Receiving an alert requires no RAFIQ account, confirmation link, or check-in. WhatsApp requires the contact’s opt-in under its provider rules.
+**Emergency contact.** A person the driver registers with an email address. A contact receives the alert and available, permitted location directly in their inbox. Receiving an alert requires no RAFIQ account, confirmation link, or check-in.
 
 ### UJ-1. First controlled session
 
@@ -63,9 +63,9 @@ Nour, an illustrative first-time driver, creates a public account and signs in o
 | Warning | Visual feedback, with optional audio, for qualifying behavior detections. Acknowledging a warning does not erase the underlying observation. |
 | Observation coverage | Usable observation time divided by elapsed monitoring time as defined in §8.3. |
 | Incident clip | Consented, video-only recording linked to an incident, with bounded configurable context around the event. |
-| Emergency Mode | The controlled escalation state that can send an alert to driver-registered contacts by email and WhatsApp in eligible supervised sessions. |
-| Accepted alert | A delivery provider accepted the alert for processing. The interface shows acceptance and delivery separately for each channel. |
-| Confirmed delivery | Positive delivery evidence from a provider. Delivery on either channel stops progression to a later contact. Reading or replying is a separate action. |
+| Emergency Mode | The controlled escalation state that can send an alert to driver-registered contacts by email in eligible supervised sessions. |
+| Accepted alert | A delivery provider accepted the alert for processing. The interface shows acceptance and delivery separately for each attempt. |
+| Confirmed delivery | Positive delivery evidence from a provider. Confirmed delivery stops progression to a later contact. Reading or replying is a separate action. |
 | Benchmark | A repeatable run against a held-out, controlled RAFIQ dataset. Labeled frames are the primary matching unit for per-behavior precision and recall. |
 
 ## 5. Functional requirements
@@ -82,7 +82,7 @@ Nour, an illustrative first-time driver, creates a public account and signs in o
 
 **FR-03. Profile and settings.** The driver can view monitoring history and manage emergency contacts, the supported camera, optional warning audio, recording categories and context, and privacy settings. Emergency settings show the alert message and available contact channels. The product supplies the live behavior, severity, and timing rules.
 
-- **AC-03.** The driver can save supported preferences and apply them in a subsequent session. Verify that a driver can register, edit, and remove contact channels without requiring a recipient account or RAFIQ confirmation. Recheck WhatsApp eligibility when its number changes and block pending sends to removed destinations. Simulation and settings changes cannot alter live thresholds.
+- **AC-03.** The driver can save supported preferences and apply them in a subsequent session. Verify that a driver can register, edit, and remove emergency contacts without requiring a recipient account or RAFIQ confirmation, and block pending sends to removed destinations. Simulation and settings changes cannot alter live thresholds.
 
 **FR-04. Session readiness and lifecycle.** A signed-in driver starts a session after camera readiness and consent checks. The app shows the current session state, supports pausing and ending, and requires manual resume after an interruption. The driver can review an ended session. A camera preview is available during stationary setup.
 
@@ -122,13 +122,13 @@ V1 uses pretrained face and hand tracking and object detection with RAFIQ's cali
 
 **FR-09. Control entry and cancellation.** Sustained drowsiness is the only trigger for Emergency Mode in an eligible supervised session. Use distinct controls and statuses for acknowledging a regular warning and canceling a contact alert. Cancellation or observed recovery stops unsent alerts. A camera pause clears the qualifying dwell and countdown. After manual resume, a fresh qualification starts a full cancellation window. Enable live delivery per channel under §8.5.
 
-- **AC-09.** Verify the countdown and explicit cancellation with each enabled channel. Acknowledging a warning leaves the alert state unchanged. Cancellation, recovery, or a camera pause prevents any unsent alert. Verify that an ordinary blink, an isolated yawn, and any other behavior class alone leave dispatch inactive. Resume requires a fresh qualifying observation and a full cancellation window.
+- **AC-09.** Verify the countdown and explicit cancellation when email alerting is enabled. Acknowledging a warning leaves the alert state unchanged. Cancellation, recovery, or a camera pause prevents any unsent alert. Verify that an ordinary blink, an isolated yawn, and any other behavior class alone leave dispatch inactive. Resume requires a fresh qualifying observation and a full cancellation window.
 
-**FR-10. Send an emergency message and location to registered contacts.** The driver registers contacts and their email addresses or WhatsApp numbers. RAFIQ sends the emergency message and available, separately permitted location directly over email and WhatsApp when both channels qualify for the contact. A contact can read the message and open the location in a map without a RAFIQ account or check-in. If location is unavailable or sharing permission is absent, send the message with a location-unavailable notice. RAFIQ retains precise location for a separate, bounded period.
+**FR-10. Send an emergency message and location to registered contacts.** The driver registers contacts and their email addresses. RAFIQ sends the emergency message and available, separately permitted location directly over email when the channel qualifies. A contact can read the message and open the location in a map without a RAFIQ account or check-in. If location is unavailable or sharing permission is absent, send the message with a location-unavailable notice. RAFIQ retains precise location for a separate, bounded period.
 
-RAFIQ tries the driver’s contacts in order. For the current contact, it attempts each eligible channel once within the time limit. Delivery on either channel stops progression to the next contact. Advance after all eligible channels for the current contact have been attempted and have reported terminal failures. Show Pending, Accepted, Delivered, Failed, and Unconfirmed per channel. A pending or ambiguous outcome expires as Unconfirmed if evidence is still missing at the deadline. See §8.5.
+RAFIQ tries the driver’s contacts in order. For the current contact, it attempts the eligible email channel once within the time limit. Confirmed delivery stops progression to the next contact. Advance to the next contact only after the current contact’s attempt has reported a terminal failure. Show Pending, Accepted, Delivered, Failed, and Unconfirmed per attempt. A pending or ambiguous outcome expires as Unconfirmed if evidence is still missing at the deadline. See §8.5.
 
-- **AC-10.** Test email only, WhatsApp only, both channels, and an unavailable channel. Verify that contacts can read the message and open the map location directly. Test absent or revoked location permission, WhatsApp opt-in and opt-out, delivery on one channel while the other fails, total confirmed failure, ambiguous outcomes, and duplicate callbacks. Verify that ending the session, expiry, contact edits or removal, and offline cancellation prevent stale sends.
+- **AC-10.** Test email eligible, channel not qualified/unavailable, and ordered fallback to a second contact. Verify that contacts can read the message and open the map location directly. Test absent or revoked location permission, delivery on the first contact, fallback after terminal failure, total confirmed failure, ambiguous outcomes, and duplicate callbacks. Verify that ending the session, expiry, contact edits or removal, and offline cancellation prevent stale sends.
 
 ### 5.4 History, recordings, and data lifecycle
 
@@ -207,7 +207,7 @@ RAFIQ tries the driver’s contacts in order. For the current contact, it attemp
 
 | View | What it shows |
 |---|---|
-| Service Health | Status cards for key services, trend charts for uptime, API error rate, and API latency, and tables for session sync and report queues, storage quotas, backup status and lag, deletion and purge progress, and emergency delivery. Default to the last 24 hours, with 1-hour, 7-day, and 30-day ranges. Show when each signal last updated. Use Healthy, Degraded, Unavailable, and Unknown statuses based on approved thresholds and freshness. Show Pending, Accepted, Delivered, Failed, and Unconfirmed counts separately for email and WhatsApp. |
+| Service Health | Status cards for key services, trend charts for uptime, API error rate, and API latency, and tables for session sync and report queues, storage quotas, backup status and lag, deletion and purge progress, and emergency delivery. Default to the last 24 hours, with 1-hour, 7-day, and 30-day ranges. Show when each signal last updated. Use Healthy, Degraded, Unavailable, and Unknown statuses based on approved thresholds and freshness. Show Pending, Accepted, Delivered, Failed, and Unconfirmed counts for emergency email delivery. |
 | Release Readiness | Within Service Health, show each release gate as Passed, Failed, or Pending with its last verification date and an approved evidence reference when available. Release approval and activation follow the existing release process. |
 | Adoption | Show five cards for signups, verified accounts, drivers completing a first session, active drivers, and completed sessions. Show a signup → email verification → first completed session funnel and trend lines for active drivers and completed sessions. Follow accounts that signed up in the selected period and count funnel milestones reached within seven days of signup. Label signup cohorts that are still in progress. An active driver is a distinct driver who completed at least one session in the selected period. |
 | Account Support | Search by exact registered email or account ID. Show only the ID, registered email, verification status, account status, and signup date. Send verification or recovery messages only to the registered email through a rate-limited flow that keeps access codes and tokens private. Authorized staff can suspend or reinstate an account with a required reason. Account deletion stays with the existing driver workflow. |
@@ -298,12 +298,12 @@ The defaults below close the remaining product decisions under Ali Sameh’s ins
 
 - Target 99% hosted availability over the seven-day test window, recovery within 15 minutes in controlled service-recovery drills, and a recovery point of at most five minutes for hosted records in a disaster-recovery drill. Normal disconnect, reconnect, and retry tests require zero missing or duplicated eligible queued records within the supported limits.
 
-### 8.5 Emergency alerts by email and WhatsApp
+### 8.5 Emergency alerts by email
 
-- Start controlled validation with 10 seconds of continuous qualifying drowsiness and a separate 15-second cancellation window. A camera pause clears both timers. Manual resume requires fresh qualification and the full window. Test cancellation, camera loss, recovery, and expiry while stationary or in a simulator. Obtain Ali Sameh’s approval before enabling each live channel in eligible supervised use.
-- Allow up to two driver-registered contacts in driver-selected order. Attempt each eligible channel for the current contact at most once. Apply a 120-second deadline from the start of the cancellation window. Skip contacts with no eligible channel. Advance only after every eligible channel for the current contact has been attempted and reports a terminal failure. Pending or ambiguous outcomes keep progression on hold. Delivery on either channel stops progression. Duplicate events cause no duplicate sends. A later bounce can update the channel status while the closed sequence stays closed.
+- Start controlled validation with 10 seconds of continuous qualifying drowsiness and a separate 15-second cancellation window. A camera pause clears both timers. Manual resume requires fresh qualification and the full window. Test cancellation, camera loss, recovery, and expiry while stationary or in a simulator. Obtain Ali Sameh’s approval before enabling live email alerts in eligible supervised use.
+- Allow up to two driver-registered contacts in driver-selected order. Attempt the eligible email channel for the current contact at most once. Apply a 120-second deadline from the start of the cancellation window. Advance to the second contact only after the first contact’s attempt reports a terminal failure. Pending or ambiguous outcomes keep progression on hold. Confirmed delivery stops progression. Duplicate events cause no duplicate sends. A later bounce can update the attempt status while the closed sequence stays closed.
 - Use a fixed message the driver can preview. “RAFIQ observed sustained signs of drowsiness for [driver name] at [time]. Please call [driver name] to check on them.” Append the available location as a map location or map link with separate driver permission. Otherwise show “Location unavailable.” The recipient reads the alert and location directly. Expire precise coordinates in RAFIQ 24 hours after capture. Delivered copies remain with the recipient.
-- Qualify email via **Resend Free** with a verified sending domain. Qualify WhatsApp via the official Business Platform only if the recipient can opt in outside RAFIQ, the alert format qualifies under provider rules, and delivery and zero project cost can be verified. Respect opt-outs. A driver can save a contact before WhatsApp qualifies. Enable email independently. [Resend events](https://resend.com/docs/webhooks/event-types) · [WhatsApp Business Messaging Policy](https://whatsappbusiness.com/policy/) · [WhatsApp pricing](https://whatsappbusiness.com/products/platform-pricing/)
+- Qualify email via **Resend Free** with a verified sending domain. A driver can save contacts before live email qualifies. [Resend events](https://resend.com/docs/webhooks/event-types)
 
 ### 8.6 Clip and report lifecycle
 

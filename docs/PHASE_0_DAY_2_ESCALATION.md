@@ -30,7 +30,7 @@ This record carries the unmet prerequisites from the qualification register into
 3. Approve an always-on zero-cost API and worker host, or record a narrower launch and the resulting NFR-03 evidence gap.
 4. Name the independent encrypted backup and change-log destination, its key-recovery owner, and the restore-drill date.
 5. Approve private report artifact storage with retention, cleanup and PDF/Word verification.
-6. Confirm each capability gate independently: Google, Apple, Resend, WhatsApp, Clerk CIMD/PKCE, ChatGPT and Claude.
+6. Confirm each capability gate independently: Google, Apple, Resend, Clerk CIMD/PKCE, ChatGPT and Claude.
 7. Name the study coordinator, reserve the reference device and participant slots, and approve consent and withdrawal rules.
 
 ## 3. Escalation checklist
@@ -45,7 +45,6 @@ Gate, schedule impact and supporting dependency lines are in the register's [Day
 | E-04 | Independent encrypted backup and change-log destination | Name the destination, encryption and key-recovery owner, and the restore-drill date. | Platform and data owner | Pending |
 | E-05 | Private report artifact storage | Approve private export storage, retention, cleanup and PDF/Word verification. | MCP, reports and Platform | Pending |
 | E-06 | Apple zero-cost eligibility | Pursue the USD 99 membership or a fee waiver, or record Apple as unavailable. | Identity | Pending |
-| E-07 | WhatsApp opt-in, template and zero cost | Confirm off-app opt-in, template approval, test recipients, pricing and a hard cap, or record WhatsApp as unavailable. | Emergency Mode | Pending |
 | E-08 | Clerk CIMD and PKCE compatibility | Confirm Clerk plan support and name the reference client and probe date. | MCP, reports and Identity | Pending |
 | E-09 | Official ChatGPT and Claude eligibility | Record the program application status and keep each provider independently gated. | Integrations | Pending |
 | E-10 | Official callback registrations | Name the signing-secret custodian and register callbacks after the reviewed API origin exists. | Identity, Emergency Mode and Platform | Pending |

@@ -29,7 +29,6 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
   const add = page.getByRole('button', { name: 'Add contact' });
   const name = page.getByRole('textbox', { name: 'Contact name' });
   const email = page.getByRole('textbox', { name: 'Email address' });
-  const whatsapp = page.getByRole('textbox', { name: 'WhatsApp number' });
   const submit = page.getByRole('button', { name: 'Save contact', exact: true });
   const driverA = { 'x-rafiq-fixture-driver': 'emergency-a' };
   const driverB = { 'x-rafiq-fixture-driver': 'emergency-b' };
@@ -109,13 +108,12 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
   await name.fill('Casey Example');
   await submit.press('Enter');
   await expect(email).toBeFocused();
-  await expect(page.getByText('Enter an email address or a WhatsApp number.')).toBeVisible();
+  await expect(page.getByText('Enter a valid email address.')).toBeVisible();
   await email.fill('casey@example.net');
-  await whatsapp.fill('+12025550101');
   await submit.press('Enter');
   await expect(main.getByRole('alert')).toContainText('Your draft is ready to retry');
   await expect(name).toHaveValue('Casey Example');
-  await expect(whatsapp).toHaveValue('+12025550101');
+  await expect(email).toHaveValue('casey@example.net');
   await submit.press('Enter');
   try {
     await expect.poll(() => contactCommitted).toBe(true);
@@ -127,7 +125,7 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
   }
   await expect(page.getByRole('button', { name: 'Edit Casey Example' })).toBeFocused();
   await expect(name).toHaveCount(0);
-  await expect(order.getByText('Channel not qualified')).toHaveCount(2);
+  await expect(order.getByText('Channel not qualified')).toHaveCount(1);
   await expect.poll(() => contactSaves).toBe(2);
 
   await add.press('Enter');
@@ -152,15 +150,15 @@ test('EME-01 manages private emergency settings with keyboard and lost responses
 
   await page.getByRole('button', { name: 'Edit Casey Example' }).press('Enter');
   await expect(name).toBeFocused();
-  await whatsapp.fill('+12025550102');
+  await email.fill('casey-updated@example.net');
   await page.getByRole('button', { name: 'Save changes' }).press('Enter');
-  await expect(order.getByText(/\+12025550102/)).toBeVisible();
+  await expect(order.getByText(/casey-updated@example\.net/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Edit Casey Example' })).toBeFocused();
 
   const before = await request.get(durableReviewApi + emergency + '/settings', { headers: driverA });
   const [morgan, casey] = (await before.json()).contacts;
   const bWrite = await request.put(durableReviewApi + emergency + '/contacts/' + casey.contactId, {
-    headers: driverB, data: { name: 'Unauthorized replacement', email: 'other@example.net', whatsappNumber: null },
+    headers: driverB, data: { name: 'Unauthorized replacement', email: 'other@example.net' },
   });
   expect(bWrite.status()).toBe(404);
   expect((await request.delete(durableReviewApi + emergency + '/contacts/' + casey.contactId, { headers: driverB })).status()).toBe(404);
@@ -236,28 +234,26 @@ test('EME-01 exposes saved destinations and all eligibility reasons to assistive
   await signInFixture(page, 'eme01-eligibility');
   await page.route(accountApi, (route) => route.request().method() === 'OPTIONS' ? respondToPreflight(route)
     : route.fulfill({ headers: corsHeaders, json: { accountId: syntheticAccount, verified: true, status: 'active' } }));
-  const availableChannels = [
-    { channel: 'email', status: 'notQualified' }, { channel: 'whatsapp', status: 'eligible' },
-  ];
+  const availableChannels = [{ channel: 'email', status: 'notQualified' }];
   const first = { contactId: randomUUID(), name: 'First Example', destinationVersion: randomUUID(),
-    email: 'first@example.net', whatsappNumber: '+12025550101' };
+    email: 'first@example.net' };
   const second = { contactId: randomUUID(), name: 'Second Example', destinationVersion: randomUUID(),
-    email: 'second@example.net', whatsappNumber: '+12025550102' };
+    email: 'second@example.net' };
   let eligible = false;
   await page.route(api + '/emergency/settings', (route) => route.request().method() === 'OPTIONS' ? respondToPreflight(route)
     : route.fulfill({ headers: corsHeaders, json: {
       messageTemplate: 'RAFIQ observed sustained signs of drowsiness for [driver name] at [time]. Please call [driver name] to check on them.',
       availableChannels, sharePreciseLocation: false,
       contacts: [
-        { ...first, channels: [availableChannels[0], { channel: 'whatsapp', status: eligible ? 'eligible' : 'optInRequired' }] },
-        { ...second, channels: [{ channel: 'email', status: 'unavailable' }, { channel: 'whatsapp', status: 'optedOut' }] },
+        { ...first, channels: [{ channel: 'email', status: eligible ? 'eligible' : 'notQualified' }] },
+        { ...second, channels: [{ channel: 'email', status: 'unavailable' }] },
       ],
     } }));
   await page.goto(origin + '/account/emergency-contacts');
   const order = page.getByRole('list', { name: 'Contact order' });
   await expect(order).toBeVisible();
   const tree = await order.ariaSnapshot();
-  for (const status of ['Channel not qualified', 'Recipient opt-in required', 'Unavailable', 'Opted out']) {
+  for (const status of ['Channel not qualified', 'Unavailable']) {
     expect(tree).toContain('Saved ' + status);
   }
   eligible = true;
@@ -1032,21 +1028,17 @@ test('EME-03 shows ordered fallback and signed channel evidence through incident
   await expect(main.getByText('Supervisor authorized for this session.')).toBeVisible();
   await main.getByRole('button', { name: 'Synthetic drowsiness' }).click();
   await expect(main.getByText('Contact 1 · Email · Pending')).toBeVisible({ timeout: 35_000 });
-  await expect(main.getByText('Contact 1 · WhatsApp · Accepted')).toBeVisible();
   await record(0, 'failed');
   await expect(main.getByText('Contact 1 · Email · Failed')).toBeVisible();
-  expect(await calls()).toHaveLength(2);
-  await record(1, 'failed');
   await expect(main.getByText('Contact 2 · Email · Accepted')).toBeVisible();
-  await record(2, 'delivered');
+  await record(1, 'delivered');
   await expect(main.getByText('Contact 2 · Email · Delivered')).toBeVisible();
   expect(await calls()).toEqual([
     { channel: 'email', recipient: 'primary', fixedMessage: true },
-    { channel: 'whatsapp', recipient: 'primary', fixedMessage: true },
     { channel: 'email', recipient: 'fallback', fixedMessage: true },
   ]);
-  expect(challenges).toHaveLength(3);
-  expect(new Set(challenges).size).toBe(3);
+  expect(challenges).toHaveLength(2);
+  expect(new Set(challenges).size).toBe(2);
 
   await main.getByRole('button', { name: 'End session' }).click();
   await main.getByRole('dialog').getByRole('button', { name: 'End session' }).click();
@@ -1055,13 +1047,13 @@ test('EME-03 shows ordered fallback and signed channel evidence through incident
   await page.goto(origin + '/account/detail?' + new URLSearchParams({ session: sessionId, incident: incidentId }));
   const panel = main.getByRole('region', { name: 'Contact attempts' });
   await expect(panel.getByText('Contact 2 · Email · Delivered')).toBeVisible();
-  await record(2, 'failed');
+  await record(1, 'failed');
   await expect(panel.getByText('Contact 2 · Email · Failed')).toBeVisible({ timeout: 6_000 });
   const fallback = panel.getByRole('listitem').filter({ hasText: 'Contact 2 · Email · Failed' });
   await fallback.getByText('Delivery updates').click();
   await expect(fallback.getByText(/^Delivered ·/)).toBeVisible();
   await panel.screenshot({ path: test.info().outputPath('eme-03-outcomes.png') });
-  expect(await calls()).toHaveLength(3);
+  expect(await calls()).toHaveLength(2);
 });
 
 test('MON-01 blocks a denied camera and retries failed admission without losing readiness', async ({ page }) => {

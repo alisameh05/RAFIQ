@@ -283,7 +283,7 @@ def eligible_channels(connection, owner: UUID, recipient: SyntheticRecipient) ->
     for raw in active_contacts(connection, owner):
         contact = contact_response(raw, statuses)
         for channel in contact.channels:
-            destination = contact.email if channel.channel == "email" else contact.whatsappNumber
+            destination = contact.email
             if channel.status == "eligible" and destination and recipient.accepts(channel.channel, destination):
                 result.append(EligibleChannel(contact.contactId, contact.destinationVersion,
                                               channel.channel, raw["position"], destination))
@@ -332,12 +332,10 @@ def check_target(connection, owner: UUID, params, target: Target, recipient: Syn
         raise withheld()
     # Row transaction IDs change even when eligibility is withdrawn and then granted again.
     stamp = connection.execute(text("""
-        SELECT concat(q.xmin::text, ':', p.xmin::text)
+        SELECT q.xmin::text
         FROM rafiq_fixture.emergency_channel_qualification q
-        LEFT JOIN rafiq_fixture.emergency_whatsapp_permissions p
-            ON q.channel = 'whatsapp' AND p.driver_id = :owner AND p.whatsapp_number = :destination
         WHERE q.channel = :channel
-    """), {"owner": owner, "channel": target.channel, "destination": choice.destination}).scalar_one()
+    """), {"channel": target.channel}).scalar_one()
     return choice, start, stamp, plan
 
 

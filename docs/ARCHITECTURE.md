@@ -26,7 +26,7 @@ flowchart TB
         direction TB
         Clerk["Clerk identity and OAuth"]
         Chat["Optional qualified chat provider"]
-        Channels["Gated Resend and WhatsApp"] -->|Deliver alerts| Contact["Registered contacts"]
+        Channels["Gated Resend email"] -->|Deliver alerts| Contact["Registered contacts"]
     end
     People -->|Use browser| Client
     Web -->|HTTPS| Client
@@ -62,7 +62,7 @@ flowchart LR
     O["Owner or scoped Staff"] -->|Metrics, permitted support, or staff access| RAFIQ
     M["Compatible MCP client"] <-->|Authorized evidence and report draft| RAFIQ
     RAFIQ <-->|Verified identity and scoped authorization| I["Clerk and qualified social connections"]
-    RAFIQ -->|Fixed alert and permitted location| E["Qualified email and WhatsApp services"]
+    RAFIQ -->|Fixed alert and permitted location| E["Qualified Resend email service"]
     E -->|Direct message| R["Registered contact"]
     E -->|Authenticated delivery evidence| RAFIQ
     RAFIQ <-->|User message, allowlisted context, reply| C["Qualified optional chat provider"]
@@ -73,7 +73,7 @@ flowchart LR
 | --- | --- |
 | Driver | Uses a verified account. Supplies consent and preferences, starts while stationary, and accesses only eligible own records, analysis, media, and reports. |
 | Supervisor | A person on site with temporary delegation on the driver's device. May acknowledge warnings, cancel a countdown, or pause within the approved procedure. The driver retains start, resume, end, and account controls while stationary. |
-| Emergency contact | Receives an alert and, when permitted and available, a map location or link directly. Recipient access to the message requires no RAFIQ session. WhatsApp requires its own opt-in. |
+| Emergency contact | Receives an alert and, when permitted and available, a map location or link directly. Recipient access to the message requires no RAFIQ session. |
 | MCP client | Exchanges scoped operations over HTTPS. Read and report-authoring authority are independent and revocable. Job access binds the driver, client, and authoring grant. |
 | Admin Owner and Staff | Enter a separate invitation-only surface with verified identity and MFA. Staff permissions are assigned individually. Owner manages staff access and audit. The support interface exposes only approved account fields. |
 | Clerk and optional social identity providers | Clerk supplies authenticated identity and MCP OAuth. Google and Apple production connections have independent qualification gates. RAFIQ enforces application permissions and account lifecycle. |
@@ -186,9 +186,9 @@ flowchart TB
 ### Module M05 — Emergency Mode
 
 - **Purpose and responsibilities.** Run local sustained-drowsiness qualification and cancellation in eligible supervised sessions. Own ordered contacts, channel eligibility, dispatch, and delivery reconciliation. Regular warning acknowledgment is an M02 control and leaves escalation state unchanged.
-- **Submodules and components.** Local escalation (`Dwell and countdown controller`, `Live confirmation`), contact management (`Contact and destination registry`), delivery (`Attempt dispatcher`, `Resend adapter`, `PyWa adapter`, `Callback verifier`).
-- **Interfaces and data.** Uses current M01 eligibility, M02 live qualification and cancellation, and M03 session identity and lifecycle. Accepts a fresh online confirmation and eligible destination version for each attempt. Exposes sequence and per-channel status to authorized session review. Owns ordered contacts, destination versions, separately permitted coordinates, attempts, and callback event identities. Integrates with Resend and the official WhatsApp Cloud API.
-- **Security and errors.** Consume the single-use confirmation and claim the unique attempt before the provider call. Recheck recovery, cancellation, camera pause, session end, consent, destination and deadline immediately before dispatch. Ambiguous attempts remain unconfirmed at expiry and cannot be sent again. Fallback requires terminal failure across the current contact’s eligible attempts or no eligible channel. Verify signed callbacks and deduplicate events.
+- **Submodules and components.** Local escalation (`Dwell and countdown controller`, `Live confirmation`), contact management (`Contact and destination registry`), delivery (`Attempt dispatcher`, `Resend adapter`, `Callback verifier`).
+- **Interfaces and data.** Uses current M01 eligibility, M02 live qualification and cancellation, and M03 session identity and lifecycle. Accepts a fresh online confirmation and eligible destination version for each attempt. Exposes sequence and attempt status to authorized session review. Owns ordered contacts, destination versions, separately permitted coordinates, attempts, and callback event identities. Integrates with Resend.
+- **Security and errors.** Consume the single-use confirmation and claim the unique attempt before the provider call. Recheck recovery, cancellation, camera pause, session end, consent, destination and deadline immediately before dispatch. Ambiguous attempts remain unconfirmed at expiry and cannot be sent again. Fallback to the second contact requires terminal failure on the current contact’s attempt. Verify signed callbacks and deduplicate events.
 - **Proposed files.** `web/src/features/emergency/` and `server/rafiq/emergency/`. [PRD §8.5](PRD.md) · [TRD §6](TRD.md)
 
 ### Module M06 — Analytics and Evaluation
@@ -888,8 +888,7 @@ flowchart LR
     Clerk <-->|Qualified social sign-in| Social["Google and Apple"]
     Media["M04 Clips"] <-->|Private HTTPS object operations| Neon["Neon pilot candidate"]
     Emergency["M05 Emergency Mode"] -->|Attempted email| Email["Resend"]
-    Emergency -->|Attempted WhatsApp message via PyWa| WA["WhatsApp Cloud API"]
-    Email & WA -->|Signed delivery updates| Emergency
+    Email -->|Signed delivery updates| Emergency
     Chat["M08 Optional Chat"] <-->|Approved context and response| Provider["Qualified subscription provider"]
     Web["Next.js"] -->|Frontend hosting| Vercel["Vercel"]
     Platform["M10 Platform Operations"] <-->|TLS PostgreSQL| DB["Supabase"]
@@ -901,8 +900,7 @@ flowchart LR
 | Clerk, M01/M07/M09 | Verified sessions, account lifecycle, identity messages, and CIMD OAuth. Qualify production domain, server credentials, callback configuration, protected resource metadata, scopes and revocation. Authenticate configured Clerk webhooks using the raw body and signing material. Google and Apple have independent setup and evidence. | Identity failure blocks affected hosted access. Verified email/password is the baseline. Activate each social option after production checks and budget qualification. Owner recovery follows the admin procedure. |
 | Supabase PostgreSQL, M10 | SQLAlchemy and psycopg over TLS, separate roles and credentials for API, worker and migration. Stores authoritative private structured data, jobs, grants and results. | Keep committed receipts durable, retain eligible pending browser data, recover jobs through leases, and follow independent restore. Qualify row growth, load, quotas and recovery under zero-cost limits. |
 | Neon object storage, M04 | Pilot candidate for private signed S3-compatible requests through boto3. Transfers consented clip bytes through FastAPI. Bucket credentials stay server-side. | Partial transfers remain private. Retry eligible stable-ID upload and reconcile orphans. Qualify capacity, transfer, range reads, deletion and restore integration before rollout. |
-| Resend Free, M05 | Server API key, verified sending domain, fixed alert and applicable location, signed webhook evidence. Use test events before live qualification. | Record acceptance separately from delivery. Claim once per eligible channel. Preserve uncertain state and apply the shared contact fallback rule. |
-| WhatsApp Business Platform, M05 | PyWa adapter to the official Cloud API. Requires test and production credentials, signed callbacks, approved template, documented off-app opt-in and honored opt-out. | Gate WhatsApp independently on eligibility, delivery and zero cost. Qualified email can operate independently. |
+| Resend Free, M05 | Server API key, verified sending domain, fixed alert and applicable location, signed webhook evidence. Use test events before live qualification. | Record acceptance separately from delivery. Claim once per eligible contact attempt. Preserve uncertain state and apply the shared contact fallback rule. |
 | ChatGPT or Claude subscription integration, M08 | Official provider linking and inference for eligible account, encrypted connection credentials, messages and §8.8 data allowlist. | Each provider requires qualification. ChatGPT requires program participation. Claude remains a future option pending an official consumer subscription route. Surface provider unavailability or exhausted allowance without blocking public signup. |
 | Vercel, M10 and frontend | Hosted Next.js, isolated preview and production configuration, frontend identity configuration. | Measure deployment fit and actual zero-cost eligibility. A Vercel address supports the demo path. Production identity and live email have their own domain requirements. |
 | Independent recovery destination, M10 | Encrypted backups and ordered log outside the primary failure domain. Requires access controls and recovery key procedure. | Select and qualify a zero-charge destination and exercise restore, deletion and key recovery before public activation. |
@@ -1100,7 +1098,7 @@ Acceptance definitions and the exact release evidence remain in the [PRD](PRD.md
 | Always-on compute, frontend plan, and production identity | Approve the public host after availability, recovery, worker interruption, and capacity tests. Confirm Vercel plan eligibility and a controlled production identity domain at zero project cost. |
 | Private media, report artifacts, and independent recovery | Qualify pilot and public clip storage separately. Select private handling and retention for export artifacts. Choose a zero-charge independent backup and ordered log destination, approve key recovery, and pass recovery and purge drills. |
 | Browser inference and recording | Verify source and redistribution terms, package and hash the selected MediaPipe and NanoDet assets, and qualify the bundle on the reference laptop. Freeze the catalog, annotation guide, and scoring protocol before held-out testing. Qualify WebM/VP8 recording separately. |
-| Supervised use, emergency channels, and social connections | Approve the supervised procedure, timing and drowsiness evidence, sender domain, WhatsApp opt-in/template/delivery and cost, and each live channel separately. Record independent production Google and Apple identity evidence and Apple zero-cost eligibility. |
+| Supervised use, emergency channels, and social connections | Approve the supervised procedure, timing and drowsiness evidence, sender domain and live email delivery/cost evidence separately. Record independent production Google and Apple identity evidence and Apple zero-cost eligibility. |
 | MCP and optional chat | Record the deployed MCP revision and client-neutral scope, revocation and authoring checks. Qualify official subscription access, consent, privacy and zero project cost for each optional chat provider. |
 | Implementation and design handoff | Review the proposed [API wire contracts](API.md), measurement cadence and size bound, adoption publication units and freshness thresholds, and Studio aggregate export format. Confirm the proposed module layout and RAFIQ-specific chart, warning and focus treatments during implementation handoff. |
 

@@ -271,12 +271,12 @@ Use the qualified behavior labels **Drowsiness**, **Distraction**, **Phone use**
 ### D21 Emergency contacts
 
 - **Purpose and entry.** Open from Settings or readiness while stationary. The driver should know who will be tried, in which order, and what they may receive.
-- **Display.** Show up to two saved contacts in driver-selected order. Each row shows the contact’s email and/or WhatsApp number and the state of each channel. Distinguish saved, eligible, opted out, and unavailable. Give each contact **Edit**, **Remove**, and labeled move controls where applicable. Keep the location-sharing control separate and show the fixed message preview with the location variants.
+- **Display.** Show up to two saved contacts in driver-selected order. Each row shows the contact’s email address and the state of the email channel. Distinguish saved, eligible, unqualified, and unavailable. Give each contact **Edit**, **Remove**, and labeled move controls where applicable. Keep the location-sharing control separate and show the fixed message preview with the location variants.
 
 > RAFIQ observed sustained signs of drowsiness for [driver name] at [time]. Please call [driver name] to check on them.
 
 - **Location preview.** Append the map location or link when a usable location is available and separately permitted. Otherwise append “Location unavailable.”
-- **Actions and variants.** Provide add, edit, remove, reorder, and save feedback. Keep editable values on field or save errors. A WhatsApp number change requires an eligibility recheck. A saved but unqualified or opted-out channel is ineligible for dispatch. Confirm edits or removals before showing them as saved and prevent stale sends to the old destination. Show the reason when no contact has an eligible channel.
+- **Actions and variants.** Provide add, edit, remove, reorder, and save feedback. Keep editable values on field or save errors. A saved but unqualified or unavailable channel is ineligible for dispatch. Confirm edits or removals before showing them as saved and prevent stale sends to the old destination. Show the reason when no contact has an eligible channel.
 
 ### D22 Privacy
 
@@ -354,14 +354,14 @@ Use a separate internal shell. Owners can open all dashboard views and manage St
 | Availability and performance | Key service states, uptime as successful scheduled checks divided by observed checks, API error rate as failed server requests divided by eligible requests, and p95 API latency. Label units and denominator counts. |
 | Queues and storage | Session sync and report queue depth and oldest pending age, upload or worker health where available, and storage usage and quotas. |
 | Backup and deletion | Last successful backup, lag, deletion and purge progress, and overdue purge counts where available. |
-| Emergency delivery | Distinct attempt counts for **Pending**, **Accepted**, **Delivered**, **Failed**, and **Unconfirmed**, for email and WhatsApp separately. Mark a channel awaiting qualification independently of runtime health. |
+| Emergency delivery | Distinct attempt counts for **Pending**, **Accepted**, **Delivered**, **Failed**, and **Unconfirmed** emergency email attempts. Mark the email channel awaiting qualification independently of runtime health. |
 
 - **Actions and variants.** Use **Healthy**, **Degraded**, **Unavailable** for a fresh confirmed outage, and **Unknown** for missing or stale telemetry. Show zero activity only with fresh evidence. Preserve valid sections and selected range when another source fails. Provide retry at the affected section and an entry to A05.
 
 ### A05 Release Readiness
 
 - **Purpose and entry.** Open within Service Health with metrics permission. Review the status of release conditions and supporting evidence.
-- **Display.** Show a row per gate with its name, **Passed / Failed / Pending**, last verification date, and the approved evidence link when available. Identify public launch, email, WhatsApp, and each optional chat provider separately. Use readable state text when evidence has yet to be recorded.
+- **Display.** Show a row per gate with its name, **Passed / Failed / Pending**, last verification date, and the approved evidence link when available. Identify public launch, email, and each optional chat provider separately. Use readable state text when evidence has yet to be recorded.
 - **Actions and variants.** Open approved evidence and return to Service Health with its range preserved. Show loading, missing evidence, and read failure. Gate decisions and activation follow the release process outside this view.
 
 ### A06 Adoption
@@ -395,7 +395,7 @@ Use a separate internal shell. Owners can open all dashboard views and manage St
 
 ### X01 Emergency recipient
 
-- **Channel and entry.** A registered contact receives the message in email or WhatsApp when an eligible alert is sent. Show the exact preview from D21, the driver name and observation time, and the request to call the driver.
+- **Channel and entry.** A registered contact receives the message by email when an eligible alert is sent. Show the exact preview from D21, the driver name and observation time, and the request to call the driver.
 - **Variants and action.** Include a usable map link or location only with driver permission. Otherwise include “Location unavailable.” The recipient can read the message and open the available location directly from the message. Reply and reading are separate from confirmed provider delivery. RAFIQ’s in-app evidence appears in D08.
 
 ### X02 External MCP agent

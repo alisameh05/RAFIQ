@@ -4,7 +4,7 @@ import re
 from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
@@ -20,8 +20,7 @@ EMAIL = re.compile(rf"{EMAIL_ATOM}(?:\.{EMAIL_ATOM})*@{DOMAIN_LABEL}(?:\.{DOMAIN
 class ContactInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=100)
-    email: str | None = Field(max_length=254)
-    whatsappNumber: str | None = Field(pattern=r"^\+[1-9][0-9]{1,14}$")
+    email: str = Field(min_length=3, max_length=254)
 
     @field_validator("name")
     @classmethod
@@ -32,19 +31,11 @@ class ContactInput(BaseModel):
 
     @field_validator("email")
     @classmethod
-    def valid_email(cls, value: str | None) -> str | None:
-        if value is not None:
-            mailbox, _, domain = value.partition("@")
-            if len(mailbox) > 64 or not EMAIL.fullmatch(value):
-                raise ValueError("Invalid email address")
-            return mailbox + "@" + domain.lower()
-        return value
-
-    @model_validator(mode="after")
-    def requires_destination(self):
-        if self.email is None and self.whatsappNumber is None:
-            raise ValueError("Add an email address or a WhatsApp number")
-        return self
+    def valid_email(cls, value: str) -> str:
+        mailbox, _, domain = value.partition("@")
+        if len(mailbox) > 64 or not EMAIL.fullmatch(value):
+            raise ValueError("Invalid email address")
+        return mailbox + "@" + domain.lower()
 
 
 class OrderContacts(BaseModel):
@@ -57,8 +48,8 @@ class LocationConsent(BaseModel):
     sharePreciseLocation: StrictBool
 
 
-Channel = Literal["email", "whatsapp"]
-ChannelStatus = Literal["eligible", "notQualified", "optInRequired", "optedOut", "unavailable"]
+Channel = Literal["email"]
+ChannelStatus = Literal["eligible", "notQualified", "unavailable"]
 
 
 class ChannelEligibility(BaseModel):
@@ -69,8 +60,7 @@ class ChannelEligibility(BaseModel):
 class Contact(BaseModel):
     contactId: UUID
     name: str
-    email: str | None
-    whatsappNumber: str | None
+    email: str
     destinationVersion: UUID
     channels: list[ChannelEligibility]
 
@@ -97,33 +87,22 @@ def qualification(connection: Connection):
     statuses = dict(connection.execute(text("""
         SELECT channel, status FROM rafiq_fixture.emergency_channel_qualification
     """)).all())
-    return {channel: statuses.get(channel, "unavailable") for channel in ("email", "whatsapp")}
+    return {"email": statuses.get("email", "unavailable")}
 
 
 def active_contacts(connection: Connection, owner: UUID):
     return connection.execute(text("""
-        SELECT c.*, p.opted_in FROM rafiq_fixture.emergency_contacts c
-        LEFT JOIN rafiq_fixture.emergency_whatsapp_permissions p
-            ON p.driver_id = c.driver_id AND p.whatsapp_number = c.whatsapp_number
-        WHERE c.driver_id = :owner AND c.position IS NOT NULL
-        ORDER BY c.position
+        SELECT * FROM rafiq_fixture.emergency_contacts
+        WHERE driver_id = :owner AND position IS NOT NULL
+        ORDER BY position
     """), {"owner": owner}).mappings().all()
 
 
 def contact_response(row, statuses) -> Contact:
-    channels = []
-    if row["email"] is not None:
-        channels.append(ChannelEligibility(channel="email", status=statuses["email"]))
-    if row["whatsapp_number"] is not None:
-        status = statuses["whatsapp"]
-        if status != "unavailable" and row["opted_in"] is False:
-            status = "optedOut"
-        elif status == "eligible" and row["opted_in"] is not True:
-            status = "optInRequired"
-        channels.append(ChannelEligibility(channel="whatsapp", status=status))
     return Contact(
-        contactId=row["id"], name=row["name"], email=row["email"], whatsappNumber=row["whatsapp_number"],
-        destinationVersion=row["destination_version"], channels=channels,
+        contactId=row["id"], name=row["name"], email=row["email"],
+        destinationVersion=row["destination_version"],
+        channels=[ChannelEligibility(channel="email", status=statuses["email"])],
     )
 
 
@@ -151,20 +130,17 @@ def save_contact(connection: Connection, owner: UUID, contact_id: UUID, draft: C
             raise ContactCapacity
         inserted = connection.execute(text("""
             INSERT INTO rafiq_fixture.emergency_contacts
-                (id, driver_id, position, name, email, whatsapp_number, destination_version)
-            VALUES (:id, :owner, :position, :name, :email, :whatsappNumber, :version)
+                (id, driver_id, position, name, email, destination_version)
+            VALUES (:id, :owner, :position, :name, :email, :version)
             ON CONFLICT (id) DO NOTHING
             RETURNING id
         """), {**values, "position": len(contacts) + 1}).scalar_one_or_none()
         if inserted is None:
             raise ContactUnavailable
-    elif (draft.name, draft.email, draft.whatsappNumber) != (
-        current["name"], current["email"], current["whatsapp_number"],
-    ):
+    elif (draft.name, draft.email) != (current["name"], current["email"]):
         connection.execute(text("""
             UPDATE rafiq_fixture.emergency_contacts
-            SET name = :name, email = :email, whatsapp_number = :whatsappNumber,
-                destination_version = :version
+            SET name = :name, email = :email, destination_version = :version
             WHERE driver_id = :owner AND id = :id AND position IS NOT NULL
         """), values)
     saved = next(row for row in active_contacts(connection, owner) if row["id"] == contact_id)
@@ -176,8 +152,7 @@ def invalidate_destination(connection: Connection, owner: UUID, contact_id: UUID
     # Retain the identifier and invalidation version so delayed writes cannot register it again.
     removed = connection.execute(text("""
         UPDATE rafiq_fixture.emergency_contacts AS contact
-        SET position = NULL, name = NULL, email = NULL, whatsapp_number = NULL,
-            destination_version = :version
+        SET position = NULL, name = NULL, email = NULL, destination_version = :version
         FROM rafiq_fixture.emergency_contacts AS previous
         WHERE contact.id = :id AND contact.driver_id = :owner AND previous.id = contact.id
             AND ((CAST(:previous_version AS uuid) IS NULL AND previous.position IS NOT NULL)

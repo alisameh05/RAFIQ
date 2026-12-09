@@ -8,19 +8,17 @@ const action = 'entry-action entry-secondary';
 const labels = {
   eligible: 'Eligible',
   notQualified: 'Channel not qualified',
-  optInRequired: 'Recipient opt-in required',
-  optedOut: 'Opted out',
   unavailable: 'Unavailable',
 };
-const channelLabels = { email: 'Email', whatsapp: 'WhatsApp' };
+const channelLabels = { email: 'Email' };
 const positions = ['First contact', 'Second contact'];
 type Channel = keyof typeof channelLabels;
 type Eligibility = { channel: Channel; status: keyof typeof labels };
-type ContactFields = { name: string; email: string | null; whatsappNumber: string | null };
+type ContactFields = { name: string; email: string };
 type Contact = ContactFields & { contactId: string; destinationVersion: string; channels: Eligibility[] };
 type Snapshot = { contacts: Contact[]; availableChannels: Eligibility[]; messageTemplate: string; sharePreciseLocation: boolean };
 type Draft = Record<keyof ContactFields, string> & { id: string; existing: boolean };
-type Fields = Partial<Record<keyof ContactFields | 'destinations', string>>;
+type Fields = Partial<Record<keyof ContactFields, string>>;
 type Operation = 'contact' | 'order' | 'remove' | 'location';
 type Focus = { control: 'add' | 'contacts' | 'name' } | { control: 'edit' | 'remove' | 'move'; id: string; fromTop?: number };
 type UncertainWrite = {
@@ -36,10 +34,10 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 function eligibility(value: unknown): Eligibility[] {
-  if (!Array.isArray(value) || value.length > 2) throw new Error('Invalid channel eligibility');
+  if (!Array.isArray(value) || value.length > 1) throw new Error('Invalid channel eligibility');
   return value.map((entry: unknown) => {
     const { channel, status } = record(entry);
-    if ((channel !== 'email' && channel !== 'whatsapp') || typeof status !== 'string' || !Object.hasOwn(labels, status)) {
+    if (channel !== 'email' || typeof status !== 'string' || !Object.hasOwn(labels, status)) {
       throw new Error('Invalid channel eligibility');
     }
     return { channel, status: status as keyof typeof labels };
@@ -47,12 +45,12 @@ function eligibility(value: unknown): Eligibility[] {
 }
 
 function contact(value: unknown): Contact {
-  const { contactId, name, email, whatsappNumber, destinationVersion, channels } = record(value);
+  const { contactId, name, email, destinationVersion, channels } = record(value);
   if (typeof contactId !== 'string' || typeof name !== 'string' || typeof destinationVersion !== 'string'
-      || (email !== null && typeof email !== 'string') || (whatsappNumber !== null && typeof whatsappNumber !== 'string')) {
+      || typeof email !== 'string') {
     throw new Error('Invalid contact');
   }
-  return { contactId, name, email, whatsappNumber, destinationVersion, channels: eligibility(channels) };
+  return { contactId, name, email, destinationVersion, channels: eligibility(channels) };
 }
 
 function settings(value: Record<string, unknown>): Snapshot {
@@ -72,18 +70,15 @@ function draftFields(draft: Draft): ContactFields {
   const domain = email.lastIndexOf('@') + 1;
   return {
     name: draft.name.trim(),
-    email: email ? email.slice(0, domain) + email.slice(domain).toLowerCase() : null,
-    whatsappNumber: draft.whatsappNumber.trim() || null,
+    email: email && domain > 0 ? email.slice(0, domain) + email.slice(domain).toLowerCase() : email,
   };
 }
 
 function editErrors(error: unknown): Fields {
   if (!(error instanceof GateProblem) || error.status !== 422) return {};
-  if (error.fields.length === 0) return { destinations: 'Enter at least one valid destination.' };
   const fields: Fields = {};
   if (error.fields.includes('/name')) fields.name = 'Enter a name of 1 to 100 characters.';
-  if (error.fields.includes('/email')) fields.email = 'Enter a valid email address.';
-  if (error.fields.includes('/whatsappNumber')) fields.whatsappNumber = 'Enter an international number starting with +.';
+  if (error.fields.includes('/email') || error.fields.length === 0) fields.email = 'Enter a valid email address.';
   return fields;
 }
 
@@ -219,7 +214,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
     setDraftError('');
     setDraft({
       id: existing?.contactId ?? crypto.randomUUID(), existing: Boolean(existing),
-      name: existing?.name ?? '', email: existing?.email ?? '', whatsappNumber: existing?.whatsappNumber ?? '',
+      name: existing?.name ?? '', email: existing?.email ?? '',
     });
   }
 
@@ -234,15 +229,11 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
     const errors: Fields = {};
     const email = form.elements.namedItem('email') as HTMLInputElement;
     if (!value.name || Array.from(value.name).length > 100) errors.name = 'Enter a name of 1 to 100 characters.';
-    if (email.validity.typeMismatch) errors.email = 'Enter a valid email address.';
-    if (value.whatsappNumber && !/^\+[1-9][0-9]{1,14}$/.test(value.whatsappNumber)) {
-      errors.whatsappNumber = 'Enter an international number starting with +.';
-    }
-    if (!value.email && !value.whatsappNumber) errors.destinations = 'Enter an email address or a WhatsApp number.';
+    if (!value.email || email.validity.typeMismatch) errors.email = 'Enter a valid email address.';
     setFields(errors);
     setDraftError('');
     if (Object.keys(errors).length) {
-      const first = errors.name ? 'name' : errors.email || errors.destinations ? 'email' : 'whatsappNumber';
+      const first = errors.name ? 'name' : 'email';
       (form.elements.namedItem(first) as HTMLInputElement).focus();
       return;
     }
@@ -253,7 +244,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
         : [...contacts, result];
       return { ...saved, contacts: next };
     }, (next) => next.contacts.some((current) => current.contactId === edit.id
-      && current.name === value.name && current.email === value.email && current.whatsappNumber === value.whatsappNumber),
+      && current.name === value.name && current.email === value.email),
     () => {
       closeEditor(edit, true);
       setAnnouncement(value.name + ' saved.');
@@ -338,23 +329,11 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
         aria-invalid={Boolean(fields.name)} aria-describedby={fields.name ? 'emergency-name-error' : undefined}
         onChange={(event) => update('name', event.target.value)} />
       {fields.name && <p id="emergency-name-error">{fields.name}</p>}
-      <fieldset aria-describedby="emergency-destination-hint">
-        <legend>Destinations</legend>
-        <p id="emergency-destination-hint">Enter at least one valid email address or WhatsApp number.</p>
-        <label htmlFor="emergency-email">Email address</label>
-        <input id="emergency-email" name="email" type="email" value={edit.email} readOnly={busy === 'contact'}
-          aria-invalid={Boolean(fields.email || fields.destinations)}
-          aria-describedby={fields.email ? 'emergency-email-error' : fields.destinations ? 'emergency-destination-error' : undefined}
-          onChange={(event) => update('email', event.target.value)} />
-        {fields.email && <p id="emergency-email-error">{fields.email}</p>}
-        <label htmlFor="emergency-whatsapp">WhatsApp number</label>
-        <input id="emergency-whatsapp" name="whatsappNumber" type="tel" value={edit.whatsappNumber} readOnly={busy === 'contact'}
-          aria-invalid={Boolean(fields.whatsappNumber || fields.destinations)}
-          aria-describedby={fields.whatsappNumber ? 'emergency-whatsapp-error' : fields.destinations ? 'emergency-destination-error' : undefined}
-          onChange={(event) => update('whatsappNumber', event.target.value)} />
-        {fields.whatsappNumber && <p id="emergency-whatsapp-error">{fields.whatsappNumber}</p>}
-        {fields.destinations && <p id="emergency-destination-error">{fields.destinations}</p>}
-      </fieldset>
+      <label htmlFor="emergency-email">Email address</label>
+      <input id="emergency-email" name="email" type="email" value={edit.email} required readOnly={busy === 'contact'}
+        aria-invalid={Boolean(fields.email)} aria-describedby={fields.email ? 'emergency-email-error' : undefined}
+        onChange={(event) => update('email', event.target.value)} />
+      {fields.email && <p id="emergency-email-error">{fields.email}</p>}
       <div className="profile-actions">
         <button className={action} type="button" aria-disabled={Boolean(busy)} onClick={() => !busy && closeEditor(edit)}>Cancel</button>
         <button className="entry-action" type="submit" aria-disabled={Boolean(busy)}>{edit.existing ? 'Save changes' : 'Save contact'}</button>
@@ -384,7 +363,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
               <h3><span aria-hidden="true">{index + 1}. </span><span className="sr-only">{positions[index]} · </span>{entry.name}</h3>
               <ul className="emergency-destinations">
                 {entry.channels.map(({ channel, status }) => <li key={channel}>
-                  <div>{channelLabels[channel]} · {channel === 'email' ? entry.email : entry.whatsappNumber}</div>
+                  <div>{channelLabels[channel]} · {entry.email}</div>
                   <div className="profile-status">Saved <span aria-hidden="true">·</span> {labels[status]}</div>
                 </li>)}
               </ul>
