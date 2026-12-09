@@ -605,7 +605,7 @@ def create_app(origin: str, database: Path) -> FastAPI:
         with transaction() as db:
             report_driver(db, request)
             try:
-                return JSONResponse(read_benchmark(local_fixture=True, release_id=releaseId))
+                return JSONResponse(read_benchmark(release_id=releaseId))
             except BenchmarkReadError:
                 return JSONResponse({"code": "benchmark_read_failed"}, status_code=503)
 

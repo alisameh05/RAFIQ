@@ -242,7 +242,7 @@ def trend_sources(rows, scope, now):
     return scoped
 
 
-def freeze_plan(rows, request, now):
+def freeze_plan(rows, request, now, *, local_fixture: bool | None = None, registry_path=None):
     kind = request["kind"]
     if kind == "session":
         selected = [row for row in rows if row["id"] == str(request["sessionId"])]
@@ -261,7 +261,7 @@ def freeze_plan(rows, request, now):
         if request["scope"]["behaviors"] not in ([], ["drowsiness"]):
             raise ReadProblem("notReady")
         plan["trend"] = trend_fixture(ids)
-        plan["benchmark"] = report_benchmark(local_fixture=True)
+        plan["benchmark"] = report_benchmark(local_fixture=local_fixture, registry_path=registry_path)
         if plan["benchmark"] is None:
             raise ReadProblem("notReady")
     else:

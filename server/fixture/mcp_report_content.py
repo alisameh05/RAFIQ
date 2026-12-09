@@ -24,18 +24,18 @@ def benchmark_reference(value):
     return None
 
 
-def approved_report_benchmark(value):
+def approved_report_benchmark(value, *, local_fixture: bool | None = None, registry_path=None):
     reference = benchmark_reference(value)
     if reference is None:
         return None
-    published = report_benchmark(local_fixture=True, release_id=reference)
+    published = report_benchmark(local_fixture=local_fixture, release_id=reference, registry_path=registry_path)
     if published and ("releaseId" not in value or published == value):
         return published
     return None
 
 
-def complete_benchmark(value):
-    return approved_report_benchmark(value) is not None
+def complete_benchmark(value, *, local_fixture: bool | None = None, registry_path=None):
+    return approved_report_benchmark(value, local_fixture=local_fixture, registry_path=registry_path) is not None
 
 
 def display_time(value):
