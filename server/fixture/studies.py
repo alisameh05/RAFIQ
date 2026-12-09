@@ -1,6 +1,7 @@
 """Synthetic study catalog, immutable requests and owner-scoped run reads."""
 
 from hashlib import sha256
+import os
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -29,6 +30,9 @@ UNIT = "incidents/hour"
 LIMITATIONS = ["Synthetic controlled evidence. This comparison is exploratory and does not establish a safety effect."]
 CONDITIONS = {"baseline": "Baseline", "comparison": "Comparison"}
 ARMS = {"standard": "Standard prompts", "quiet": "Quiet prompts"}
+# Downloads open only after the owners approve this exact format on issue #132.
+FORMAT_ID = "rafiq-studio-aggregate-json-v1"
+APPROVAL_ENVIRONMENT = "RAFIQ_STUDY_EXPORT_APPROVED_FORMAT"
 FIELDS = "id, accepted, input_revision, state, reason, result, attempts, retry_count, created_at, updated_at"
 
 Handle = Annotated[str, StringConstraints(min_length=1, max_length=128)]
@@ -177,14 +181,20 @@ def require_current_source(job):
         raise unavailable()
 
 
+def export_approved():
+    return os.environ.get(APPROVAL_ENVIRONMENT) == FORMAT_ID
+
+
 def response(job):
     require_current_source(job)
+    # The stored snapshot is immutable. Shared download availability is applied when it is read.
+    result = job.result if job.result is None else {**job.result, "exportAvailable": export_approved()}
     retryable = job.state == "failed" and job.retry_count == 0 and job.reason in ("runtime_error", "lease_expired")
     return {
         "job": {"jobId": str(job.id), "state": job.state, "reasonCode": job.reason,
                 "updatedAt": job.updated_at.isoformat()},
         "createdAt": job.created_at.isoformat(), "acceptedInputs": job.accepted, "retryable": retryable,
-        "statusPath": f"/api/v1/analysis/studio/runs/{job.id}", "result": job.result,
+        "statusPath": f"/api/v1/analysis/studio/runs/{job.id}", "result": result,
     }
 
 

@@ -3,7 +3,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from os import getenv, urandom
+from os import environ, getenv, urandom
 from threading import Lock
 from uuid import UUID, uuid4
 
@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import text
 
 from fixture.analytics import ValidatedAnalytics
+from fixture.studies import APPROVAL_ENVIRONMENT, FORMAT_ID
 from resend_fixture import ResendInbox, resend_receipt
 from test_accounts import accounts, published_conditions
 from test_clips import (
@@ -293,7 +294,8 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             self.send_response(status)
             self.send_header("Content-Type", (headers or {}).get("Content-Type", "application/json"))
             self.send_header("Content-Length", str(len(content)))
-            for name in ("Cache-Control", "Content-Range", "Accept-Ranges", "Retry-After"):
+            for name in ("Cache-Control", "Content-Disposition", "Content-Range", "Accept-Ranges", "Retry-After",
+                         "X-Content-Type-Options"):
                 if headers and name in headers:
                     self.send_header(name, headers[name])
             self.end_headers()
@@ -346,6 +348,14 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
         def do_PUT(self):
             if self.path in ("/fixture/emergency-clock/expired", "/fixture/emergency-clock/current"):
                 synthetic_recipient.expire_sequences(self.path.endswith("/expired"))
+                self.send_content(204, b"")
+                return
+            if self.path in ("/fixture/enable-synthetic-study-export", "/fixture/disable-synthetic-study-export"):
+                # Exercises the gated release in this synthetic process. It records no owner approval.
+                if self.path.split("/")[-1].startswith("enable"):
+                    environ[APPROVAL_ENVIRONMENT] = FORMAT_ID
+                else:
+                    environ.pop(APPROVAL_ENVIRONMENT, None)
                 self.send_content(204, b"")
                 return
             if self.path == "/fixture/enable-synthetic-email":

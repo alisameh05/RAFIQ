@@ -4,13 +4,14 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from fixture.sessions import SessionProblem
+from fixture.study_export import MEDIA_TYPE, release_study_aggregate
 from fixture.studies import (
-    StudyCreate, catalog, list_studies, read_study, require_current_source, response, retry_study,
+    StudyCreate, catalog, export_approved, list_studies, read_study, require_current_source, response, retry_study,
     start_study, study_reference,
 )
 
@@ -39,8 +40,18 @@ def register(app, access):
     @router.get("/runs/{job_id}/export", operation_id="downloadStudyAggregate")
     def download_aggregate(job_id: str, request: Request, authorization: Annotated[str | None, Header()] = None):
         with access(request, authorization) as (connection, owner):
-            require_current_source(read_study(connection, owner, study_reference(job_id)))
-            raise SessionProblem(409, "study_export_unavailable", "Aggregate downloads aren’t available yet")
+            # Ownership, current source, approval, readiness and disclosure are all rechecked for this release.
+            job = read_study(connection, owner, study_reference(job_id))
+            require_current_source(job)
+            if not export_approved():
+                raise SessionProblem(409, "study_export_unavailable", "Aggregate downloads aren’t available yet")
+            if job.state != "ready" or job.result is None:
+                raise SessionProblem(409, "study_export_not_ready", "The study result isn’t ready to download")
+            name, content = release_study_aggregate(job)
+        return Response(content, media_type=MEDIA_TYPE, headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        })
 
     @router.post("/runs", operation_id="startStudy")
     async def accept_run(request: Request, idempotency_key: Annotated[UUID, Header()],
