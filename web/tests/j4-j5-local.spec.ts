@@ -108,7 +108,7 @@ async function encodeWebmClip(page: Page) {
     encoder.configure({ codec: 'vp8', width: 32, height: 32, framerate: 8 });
     const canvas = new OffscreenCanvas(32, 32);
     const context = canvas.getContext('2d')!;
-    for (let index = 0; index < 48; index++) {
+    for (let index = 0; index < 96; index++) {
       context.fillStyle = index % 2 ? '#d5cba0' : '#5325a1';
       context.fillRect(0, 0, 32, 32);
       const frame = new VideoFrame(canvas, { timestamp: index * 125_000, duration: 125_000 });
@@ -120,7 +120,7 @@ async function encodeWebmClip(page: Page) {
     return output;
   });
   return Buffer.concat([
-    ...webmHeader(32, 32, 6_000),
+    ...webmHeader(32, 32, 12_000),
     ...frames.map((frame, index) => webmFrame(index * 125, Uint8Array.from(frame))),
   ]);
 }
@@ -236,7 +236,11 @@ test('J4 local journey verifies first use, syncing handoff, session detail, clip
 
   // 2. Owner (j4-a) Dashboard during newer session sync -> finalizes -> keyboard handoff.
   conn.setDriver('j4-a');
-  await signInFixture(page, 'j4-a');
+  const aIdentity = fixtureIdentity('j4-a');
+  await page.context().addCookies([
+    { url: origin!, name: '__session', value: aIdentity.token },
+    { url: origin!, name: '__client_uat', value: String(aIdentity.now) },
+  ]);
   await page.goto(origin + '/healthz');
   await seedEvidence(page, j4.clipSession.sessionId, j4.clipSession.evidence, j4.storage);
   await seedEvidence(page, j4.thirty.sessionId, j4.thirty.evidence, j4.storage);
