@@ -639,13 +639,16 @@ def test_revoke_sharing_vs_disconnect_outage_resilience_and_mcp_independence(cha
         assert chat_after_mcp_revoke["consent"] == "granted"
 
 
-def test_unqualified_providers_leave_signup_onboarding_and_mcp_unaffected(accounts, published_conditions, tmp_path):
+def test_unqualified_providers_leave_signup_onboarding_and_mcp_unaffected(
+    accounts, published_conditions, chat_adapter, tmp_path
+):
     """When both chatgpt and claude are notQualified/unavailable, signup, onboarding, and MCP work cleanly."""
     from base64 import urlsafe_b64encode
     from hashlib import sha256
     from fastapi.testclient import TestClient
     from fixture.mcp_local import create_app as create_mcp_app
 
+    chat_adapter.qualified_providers.clear()
     client, session, _ = accounts
     _, driver = session()
     initial = client.get(ACCOUNT, headers=driver)
