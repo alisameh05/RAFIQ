@@ -564,7 +564,11 @@ def expire_chat_connection(
 
 def clear_owner_chat_records(connection: Connection, owner: UUID) -> None:
     """Delete persisted optional-chat connections and pending link states for an owner."""
-    connection.execute(text("""
-        DELETE FROM rafiq_fixture.chat_link_states WHERE driver_id = :owner;
-        DELETE FROM rafiq_fixture.chat_connections WHERE driver_id = :owner;
-    """), {"owner": owner})
+    connection.execute(
+        text("DELETE FROM rafiq_fixture.chat_link_states WHERE driver_id = :owner"),
+        {"owner": owner},
+    )
+    connection.execute(
+        text("DELETE FROM rafiq_fixture.chat_connections WHERE driver_id = :owner"),
+        {"owner": owner},
+    )
