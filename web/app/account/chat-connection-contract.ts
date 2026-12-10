@@ -91,8 +91,96 @@ export function parseLinkStart(value: unknown): LinkStart {
   return { authorizationUrl: url.toString(), expiresAt: body.expiresAt };
 }
 
+export type ChatReply = {
+  conversationId: string;
+  reply: string;
+  scope: string[];
+  generatedAt: string;
+};
+
+export type ChatLifecycleEvent = {
+  type: 'revoked' | 'disconnected' | 'closed';
+  provider: ChatProvider;
+};
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CHAT_LIFECYCLE_CHANNEL = 'rafiq-chat-lifecycle';
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_PATTERN.test(value);
+}
+
+export function parseChatReply(value: unknown, expectedConversationId?: string): ChatReply {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid chat reply');
+  }
+  const body = value as Record<string, unknown>;
+  const { conversationId, reply, scope, generatedAt } = body;
+  if (
+    Object.keys(body).length !== 4
+    || !isUuid(conversationId)
+    || (expectedConversationId && conversationId.toLowerCase() !== expectedConversationId.toLowerCase())
+    || typeof reply !== 'string'
+    || reply.length < 1
+    || reply.length > 24000
+    || !Array.isArray(scope)
+    || !scope.every((id) => isUuid(id))
+    || typeof generatedAt !== 'string'
+    || !generatedAt
+    || Number.isNaN(Date.parse(generatedAt))
+  ) {
+    throw new Error('Invalid chat reply');
+  }
+  return {
+    conversationId,
+    reply,
+    scope: scope.map((id) => id.toLowerCase()),
+    generatedAt,
+  };
+}
+
 export function chatConnectionPath(provider: ChatProvider): string {
   return '/account/chat-connection?' + new URLSearchParams({ provider });
+}
+
+export function chatPath(provider: ChatProvider): string {
+  return '/account/chat?' + new URLSearchParams({ provider });
+}
+
+export function notifyChatLifecycle(event: ChatLifecycleEvent): void {
+  if (typeof BroadcastChannel === 'undefined') return;
+  try {
+    const channel = new BroadcastChannel(CHAT_LIFECYCLE_CHANNEL);
+    channel.postMessage(event);
+    channel.close();
+  } catch {
+    // Ephemeral broadcast may be restricted; server authority remains enforced.
+  }
+}
+
+export function listenForChatLifecycle(onEvent: (event: ChatLifecycleEvent) => void): () => void {
+  if (typeof BroadcastChannel === 'undefined') return () => {};
+  try {
+    const channel = new BroadcastChannel(CHAT_LIFECYCLE_CHANNEL);
+    const handle = (message: MessageEvent<unknown>) => {
+      const data = message.data as Partial<ChatLifecycleEvent> | null;
+      if (
+        data
+        && typeof data === 'object'
+        && (data.type === 'revoked' || data.type === 'disconnected' || data.type === 'closed')
+        && isChatProvider(data.provider)
+      ) {
+        onEvent({ type: data.type, provider: data.provider });
+      }
+    };
+    channel.addEventListener('message', handle);
+    return () => {
+      channel.removeEventListener('message', handle);
+      channel.close();
+    };
+  } catch {
+    return () => {};
+  }
 }
 
 export const CHAT_RETURN_PROVIDER_KEY = 'rafiq-chat-return-provider';

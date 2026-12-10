@@ -1,5 +1,5 @@
 export type PrivateDestination = 'dashboard' | 'readiness' | 'session' | 'summary' | 'detail' | 'profile' | 'monitoring'
-  | 'emergency-contacts' | 'sessions' | 'privacy' | 'connections' | 'chat-connection' | 'clips' | 'replay'
+  | 'emergency-contacts' | 'sessions' | 'privacy' | 'connections' | 'chat-connection' | 'chat' | 'clips' | 'replay'
   | 'overview' | 'analysis' | 'what-if' | 'studio' | 'benchmark';
 export type EntryContext = 'account' | PrivateDestination | undefined;
 
@@ -17,6 +17,7 @@ export const privateTitles: Record<PrivateDestination, string> = {
   privacy: 'Privacy',
   connections: 'Connections',
   'chat-connection': 'Chat connection and consent',
+  chat: 'Temporary chat',
   clips: 'Clips',
   replay: 'Clip replay',
   analysis: 'Analysis',
@@ -40,6 +41,7 @@ export function privateDestination(value: unknown): PrivateDestination | undefin
     case 'privacy':
     case 'connections':
     case 'chat-connection':
+    case 'chat':
     case 'clips':
     case 'replay':
     case 'analysis':

@@ -24,6 +24,7 @@ import { clearLocalClips } from './clip-private-store';
 import { PrivacySettings } from './privacy-settings';
 import { ConnectionsSettings } from './connections-settings';
 import { ChatConnectionSettings } from './chat-connection-settings';
+import { TemporaryChat } from './temporary-chat';
 import { isChatProvider, rememberReturnProvider } from './chat-connection-contract';
 import { EmergencyContactsSettings } from './emergency-contacts-settings';
 import { MonitoringSettings, ReadinessPreferences, parsePreferences, type Preferences } from './monitoring-preferences';
@@ -72,7 +73,7 @@ function isAnalysisEntry(view: View) {
 
 function isSettingsEntry(view: View) {
   return view === 'profile' || view === 'monitoring' || view === 'privacy' || view === 'connections'
-    || view === 'chat-connection' || view === 'sessions'
+    || view === 'chat-connection' || view === 'chat' || view === 'sessions'
     || view === 'clips' || view === 'replay' || view === 'emergency-contacts' || view === 'overview' || isAnalysisEntry(view);
 }
 
@@ -184,6 +185,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const signingOut = useRef(false);
   const signOutRedirect = useRef('/');
   const suspendedPage = useRef(false);
+  const closeChatAction = useRef<(() => void) | null>(null);
 
   // Abort before a changed identity or URL can paint its replacement gate.
   useLayoutEffect(() => () => {
@@ -270,7 +272,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown, options?: GateRequestOptions, responseMode: 'json' | 'clip' | 'studyAggregate' = 'json') {
     if (hasPendingSignOut(sessionId)) throw new GateProblem('authentication_required');
     if (!apiOrigin) throw new Error();
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(responseMode !== 'json' || body instanceof Blob ? 65_000 : 10_000)]);
+    const chatInference = method === 'POST' && path.startsWith('/connections/chat/') && path.endsWith('/messages');
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(responseMode !== 'json' || body instanceof Blob || chatInference ? 65_000 : 10_000)]);
     deadline.throwIfAborted();
     const session = clerk.session;
     if (session?.id !== sessionId) throw new GateProblem('authentication_required');
@@ -285,6 +288,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       throw new GateProblem('authentication_required');
     }
     const binary = body instanceof Blob;
+    options?.onDispatched?.();
     const response = await fetch(apiOrigin + '/api/v1' + path, {
       method, signal: deadline, cache: 'no-store', redirect: 'error',
       headers: {
@@ -1012,10 +1016,38 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     </div>;
   }
 
-  if ((destination === 'connections' || destination === 'chat-connection')
+  if ((destination === 'connections' || destination === 'chat-connection' || destination === 'chat')
     && (view === destination || view === 'checking' || view === 'unavailable')) {
-    const layoutCurrent = destination === 'chat-connection' ? 'chat-connection' : 'connections';
-    const beforeHeading = destination === 'chat-connection' ? (
+    const layoutCurrent = destination === 'chat' ? 'chat' : destination === 'chat-connection' ? 'chat-connection' : 'connections';
+    const beforeHeading = destination === 'chat' ? (
+      <div className="chat-topbar">
+        <p className="connections-back">
+          <Link
+            href={privatePath('connections')}
+            prefetch={false}
+            onClick={() => { if (isChatProvider(chatProvider)) rememberReturnProvider(chatProvider); }}
+          >
+            Back to Connections
+          </Link>
+        </p>
+        {isChatProvider(chatProvider) && (
+          <button
+            type="button"
+            className="entry-action entry-secondary"
+            onClick={() => {
+              if (closeChatAction.current) {
+                closeChatAction.current();
+              } else {
+                rememberReturnProvider(chatProvider);
+                router.push(privatePath('connections'));
+              }
+            }}
+          >
+            Close chat
+          </button>
+        )}
+      </div>
+    ) : destination === 'chat-connection' ? (
       <p className="connections-back">
         <Link
           href={privatePath('connections')}
@@ -1036,6 +1068,11 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           <ChatConnectionSettings key={settingsAccountId + ':' + (chatProvider ?? '')}
             provider={chatProvider} active={sessionReadsActive}
             generation={privateReadGeneration} request={requestSessionView} />
+        ) : view === 'chat' && settingsAccountId ? (
+          <TemporaryChat key={settingsAccountId + ':' + (chatProvider ?? '')}
+            provider={chatProvider} active={sessionReadsActive}
+            generation={privateReadGeneration} request={requestSessionView}
+            closeActionRef={closeChatAction} />
         ) : view === 'checking' ? (
           <p role="status">Checking account status…</p>
         ) : (

@@ -3,6 +3,7 @@ import { privatePath } from '../account-entry/return';
 export type GateRequestOptions = {
   idempotencyKey?: string;
   onRetryAfter?: (value: string | null) => void;
+  onDispatched?: () => void;
 };
 
 export type GateRequest = (

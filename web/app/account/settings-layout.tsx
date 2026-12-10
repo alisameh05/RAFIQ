@@ -4,7 +4,7 @@ import { privatePath, privateTitles } from '../account-entry/return';
 import './settings.css';
 
 type WorkspaceSection = 'sessions' | 'clips' | 'analysis' | 'overview';
-type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | 'connections' | 'chat-connection' | WorkspaceSection;
+type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | 'connections' | 'chat-connection' | 'chat' | WorkspaceSection;
 type AnalysisDestination = 'analysis' | 'what-if' | 'studio' | 'benchmark';
 
 export function AnalysisNavigation({ current }: { current: AnalysisDestination }) {
@@ -41,7 +41,7 @@ function SettingsLinks({ current }: { current: Exclude<Section, WorkspaceSection
     <Link href={privatePath('privacy')} prefetch={false}
       aria-current={current === 'privacy' ? 'page' : undefined}>Privacy</Link>
     <Link href={privatePath('connections')} prefetch={false}
-      aria-current={current === 'connections' || current === 'chat-connection' ? 'page' : undefined}>Connections</Link>
+      aria-current={current === 'connections' || current === 'chat-connection' || current === 'chat' ? 'page' : undefined}>Connections</Link>
   </nav>;
 }
 
@@ -53,7 +53,7 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
   beforeHeading?: ReactNode;
 }) {
   const workspace = current === 'sessions' || current === 'clips' || current === 'analysis' || current === 'overview';
-  const selectorLabel = privateTitles[current === 'chat-connection' ? 'connections' : current];
+  const selectorLabel = privateTitles[current === 'chat-connection' || current === 'chat' ? 'connections' : current];
   return <>
     <a className="driver-skip" href="#driver-content">Skip to content</a>
     <DriverNavigation current={workspace ? current : 'settings'} />
