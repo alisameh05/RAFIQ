@@ -1,5 +1,6 @@
 """M08 optional chat connection persistence, encrypted credentials, and single-use link state."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import hmac
@@ -61,6 +62,13 @@ class LinkStart(BaseModel):
     expiresAt: str
 
 
+@dataclass(frozen=True)
+class DisconnectResult:
+    provider: ChatProvider
+    should_disconnect: bool
+    credentials: dict[str, str] | None = None
+
+
 class ChatLinkCompletion(BaseModel):
     model_config = ConfigDict(extra="forbid")
     state: str = Field(min_length=1, max_length=128)
@@ -71,6 +79,19 @@ class ChatLinkCompletion(BaseModel):
     def valid_token(cls, value: str) -> str:
         if not value or value != value.strip() or CONTROL_CHARS.search(value):
             raise ValueError("Invalid token")
+        return value
+
+
+class ChatConsentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["grant", "revoke"]
+    disclosureVersion: str = Field(min_length=1, max_length=64)
+
+    @field_validator("disclosureVersion")
+    @classmethod
+    def valid_disclosure_version(cls, value: str) -> str:
+        if not value or value != value.strip() or CONTROL_CHARS.search(value):
+            raise ValueError("Invalid disclosure version")
         return value
 
 
@@ -140,6 +161,15 @@ def _effective_provider_status(
     )
 
 
+def _has_approved_disclosure(status: ProviderRuntimeStatus) -> bool:
+    return bool(
+        status.disclosure_version
+        and status.disclosure_version.strip()
+        and status.disclosure
+        and status.disclosure.strip()
+    )
+
+
 def _project_connection(provider: ChatProvider, row, status: ProviderRuntimeStatus) -> ChatConnection:
     if not status.qualified:
         return ChatConnection(
@@ -150,7 +180,7 @@ def _project_connection(provider: ChatProvider, row, status: ProviderRuntimeStat
             disclosureVersion=None,
             disclosure=None,
         )
-    has_disclosure = bool(status.disclosure_version and status.disclosure)
+    has_disclosure = _has_approved_disclosure(status)
     if not status.available:
         conn_state: Literal["connected", "disconnected", "expired", "unavailable"] = "unavailable"
     elif row is None:
@@ -158,7 +188,7 @@ def _project_connection(provider: ChatProvider, row, status: ProviderRuntimeStat
     else:
         conn_state = row["connection_status"]
 
-    if row is None or conn_state == "disconnected":
+    if row is None or conn_state == "disconnected" or row["connection_status"] == "disconnected":
         consent: Literal["required", "granted", "revoked"] = "required"
     elif row["consent_decision"] == "revoked":
         consent = "revoked"
@@ -386,3 +416,118 @@ def complete_chat_link(
     }).mappings().one()
 
     return _project_connection(provider, saved, status)
+
+
+def put_chat_consent(
+    connection: Connection,
+    owner: UUID,
+    raw_provider: str,
+    consent: ChatConsentInput,
+    adapter: ChatProviderAdapter,
+    *,
+    local_fixture: bool,
+) -> ChatConnection:
+    provider = parse_provider(raw_provider)
+    status = _effective_provider_status(connection, provider, adapter, local_fixture=local_fixture)
+    existing = connection.execute(text("""
+        SELECT id, connection_status, consent_decision, accepted_disclosure_version
+        FROM rafiq_fixture.chat_connections
+        WHERE driver_id = :owner AND provider = :provider
+        FOR UPDATE
+    """), {"owner": owner, "provider": provider}).mappings().one_or_none()
+
+    if consent.decision == "grant":
+        if not status.qualified:
+            raise ChatProblem(409, "provider_not_qualified", "This chat provider isn't available in RAFIQ yet")
+        if not status.available:
+            raise ChatProblem(503, "provider_unavailable", "Provider is temporarily unavailable")
+        if not _has_approved_disclosure(status):
+            raise ChatProblem(409, "disclosure_unavailable", "Current provider disclosure is unavailable")
+        if existing is None or existing["connection_status"] == "disconnected":
+            raise ChatProblem(409, "connection_required", "Connect this chat provider before allowing sharing")
+        if existing["connection_status"] == "expired":
+            raise ChatProblem(409, "connection_expired", "Reconnect this chat provider before allowing sharing")
+        if consent.disclosureVersion != status.disclosure_version:
+            raise ChatProblem(
+                409,
+                "disclosure_version_changed",
+                "The provider disclosure changed. Review the current terms before allowing sharing.",
+            )
+        updated = connection.execute(text("""
+            UPDATE rafiq_fixture.chat_connections
+            SET consent_decision = 'granted',
+                accepted_disclosure_version = :version,
+                consented_at = clock_timestamp(),
+                revoked_at = NULL,
+                updated_at = clock_timestamp()
+            WHERE id = :id
+            RETURNING provider, connection_status, consent_decision, accepted_disclosure_version
+        """), {"id": existing["id"], "version": status.disclosure_version}).mappings().one()
+        return _project_connection(provider, updated, status)
+
+    if existing is None or existing["connection_status"] == "disconnected":
+        raise ChatProblem(409, "connection_required", "This chat provider is not connected")
+    updated = connection.execute(text("""
+        UPDATE rafiq_fixture.chat_connections
+        SET consent_decision = 'revoked',
+            accepted_disclosure_version = NULL,
+            consented_at = NULL,
+            revoked_at = clock_timestamp(),
+            updated_at = clock_timestamp()
+        WHERE id = :id
+        RETURNING provider, connection_status, consent_decision, accepted_disclosure_version
+    """), {"id": existing["id"]}).mappings().one()
+    return _project_connection(provider, updated, status)
+
+
+def disconnect_chat_local(
+    connection: Connection,
+    owner: UUID,
+    raw_provider: str,
+    adapter: ChatProviderAdapter,
+    *,
+    local_fixture: bool,
+    credential_key: bytes,
+) -> DisconnectResult:
+    provider = parse_provider(raw_provider)
+    status = _effective_provider_status(connection, provider, adapter, local_fixture=local_fixture)
+    existing = connection.execute(text("""
+        SELECT id, connection_status, encrypted_credentials, credential_generation
+        FROM rafiq_fixture.chat_connections
+        WHERE driver_id = :owner AND provider = :provider
+        FOR UPDATE
+    """), {"owner": owner, "provider": provider}).mappings().one_or_none()
+
+    connection.execute(text("""
+        UPDATE rafiq_fixture.chat_link_states
+        SET consumed_at = clock_timestamp()
+        WHERE driver_id = :owner AND provider = :provider AND consumed_at IS NULL
+    """), {"owner": owner, "provider": provider})
+
+    if existing is None:
+        return DisconnectResult(provider=provider, should_disconnect=False)
+
+    credentials: dict[str, str] | None = None
+    if existing["encrypted_credentials"] is not None:
+        try:
+            credentials = decrypt_credentials(
+                credential_key, owner, provider, existing["credential_generation"], bytes(existing["encrypted_credentials"])
+            )
+        except Exception:
+            credentials = None
+
+    should_disconnect = status.qualified and existing["connection_status"] != "disconnected" and credentials is not None
+    connection.execute(text("""
+        UPDATE rafiq_fixture.chat_connections
+        SET connection_status = 'disconnected',
+            external_account_digest = NULL,
+            encrypted_credentials = NULL,
+            consent_decision = 'revoked',
+            accepted_disclosure_version = NULL,
+            consented_at = NULL,
+            revoked_at = COALESCE(revoked_at, clock_timestamp()),
+            disconnected_at = clock_timestamp(),
+            updated_at = clock_timestamp()
+        WHERE id = :id
+    """), {"id": existing["id"]})
+    return DisconnectResult(provider=provider, should_disconnect=should_disconnect, credentials=credentials)

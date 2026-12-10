@@ -332,3 +332,293 @@ def test_reconnecting_replaced_external_account_requires_fresh_consent(chat_driv
     assert replaced_resp.status_code == 200
     assert replaced_resp.json()["connection"] == "connected"
     assert replaced_resp.json()["consent"] == "required"
+
+
+def _connect_provider(client, headers, provider="chatgpt", code="local_test_primary_ok"):
+    state = _extract_state(client.post(f"{CHAT}/{provider}/link", headers=headers).json()["authorizationUrl"])
+    resp = client.post(
+        f"{CHAT}/{provider}/link/completion",
+        headers=headers,
+        json={"state": state, "code": code},
+    )
+    assert resp.status_code == 200
+    return resp.json()
+
+
+def test_versioned_consent_grant_validation_and_disclosure_version_change(chat_drivers):
+    client, session, engine, migrate, adapter, (subject_a, driver_a), (_, driver_b) = chat_drivers
+
+    # Auth, onboarding, and unknown-provider gates apply to consent and disconnect.
+    assert client.put(f"{CHAT}/chatgpt/consent", json={
+        "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+    }).status_code == 401
+    assert client.delete(f"{CHAT}/chatgpt").status_code == 401
+    _, unverified = session(verified=False)
+    assert client.put(f"{CHAT}/chatgpt/consent", headers=unverified, json={
+        "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+    }).status_code == 403
+    assert client.delete(f"{CHAT}/chatgpt", headers=unverified).status_code == 403
+    _, onboarding = session()
+    assert client.put(f"{CHAT}/chatgpt/consent", headers=onboarding, json={
+        "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+    }).status_code == 403
+    assert client.delete(f"{CHAT}/chatgpt", headers=onboarding).status_code == 403
+    assert client.put(f"{CHAT}/other/consent", headers=driver_a, json={
+        "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+    }).status_code == 404
+    assert client.delete(f"{CHAT}/other", headers=driver_a).status_code == 404
+
+    # Cannot grant consent before linking or on an unqualified provider.
+    assert client.put(f"{CHAT}/claude/consent", headers=driver_a, json={
+        "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+    }).status_code == 409
+    assert client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+        "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+    }).status_code == 409
+
+    # Connect ChatGPT: consent starts required, and blank/extra fields are rejected with 422.
+    linked = _connect_provider(client, driver_a)
+    assert linked["connection"] == "connected"
+    assert linked["consent"] == "required"
+
+    blank_version = client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+        "decision": "grant", "disclosureVersion": "   ",
+    })
+    assert blank_version.status_code == 422
+    assert blank_version.json()["errors"] == [{"pointer": "/disclosureVersion", "code": "invalid"}]
+
+    # Missing server disclosure or disclosure version prevents granting consent.
+    prev_disclosure = adapter.disclosure
+    adapter.disclosure = "   "
+    try:
+        missing_disclosure = client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+            "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+        })
+        assert missing_disclosure.status_code == 409
+        assert missing_disclosure.json()["code"] == "disclosure_unavailable"
+        assert client.get(CHAT, headers=driver_a).json()["providers"][0]["consent"] == "required"
+    finally:
+        adapter.disclosure = prev_disclosure
+
+    # Stale disclosureVersion is rejected cleanly without persisting grant.
+    stale = client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+        "decision": "grant", "disclosureVersion": "chat-disclosure-0",
+    })
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "disclosure_version_changed"
+    assert client.get(CHAT, headers=driver_a).json()["providers"][0]["consent"] == "required"
+
+    # Exact match persists grant and returns consent: "granted".
+    granted = client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+        "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+    })
+    assert granted.status_code == 200
+    assert granted.headers["cache-control"] == "private, no-store"
+    assert granted.headers["x-request-id"]
+    assert granted.json() == {
+        "provider": "chatgpt",
+        "qualification": "qualified",
+        "connection": "connected",
+        "consent": "granted",
+        "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+        "disclosure": DEFAULT_TEST_DISCLOSURE,
+    }
+
+    # Two-driver isolation: Driver B remains disconnected/required and cannot mutate Driver A.
+    driver_b_row = client.get(CHAT, headers=driver_b).json()["providers"][0]
+    assert driver_b_row["connection"] == "disconnected"
+    assert driver_b_row["consent"] == "required"
+    assert client.put(f"{CHAT}/chatgpt/consent", headers=driver_b, json={
+        "decision": "revoke", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+    }).status_code == 409
+    assert client.delete(f"{CHAT}/chatgpt", headers=driver_b).status_code == 204
+    assert client.get(CHAT, headers=driver_a).json()["providers"][0]["consent"] == "granted"
+
+    # Disclosure-version change invalidates prior grant and requires fresh consent.
+    adapter.disclosure_version = "chat-disclosure-2"
+    adapter.disclosure = "Updated provider data-handling terms for version 2."
+    refreshed = client.get(CHAT, headers=driver_a).json()["providers"][0]
+    assert refreshed["connection"] == "connected"
+    assert refreshed["consent"] == "required"
+    assert refreshed["disclosureVersion"] == "chat-disclosure-2"
+
+    stale_regrant = client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+        "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+    })
+    assert stale_regrant.status_code == 409
+    assert stale_regrant.json()["code"] == "disclosure_version_changed"
+
+    regranted = client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+        "decision": "grant", "disclosureVersion": "chat-disclosure-2",
+    })
+    assert regranted.status_code == 200
+    assert regranted.json()["consent"] == "granted"
+    assert regranted.json()["disclosureVersion"] == "chat-disclosure-2"
+
+    # Expired connection cannot grant consent.
+    with migrate.begin() as conn:
+        conn.execute(text("""
+            UPDATE rafiq_fixture.chat_connections
+            SET connection_status = 'expired'
+            WHERE driver_id = (SELECT id FROM rafiq_fixture.driver_accounts WHERE clerk_subject = :s)
+              AND provider = 'chatgpt'
+        """), {"s": subject_a})
+    expired_grant = client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+        "decision": "grant", "disclosureVersion": "chat-disclosure-2",
+    })
+    assert expired_grant.status_code == 409
+    assert expired_grant.json()["code"] == "connection_expired"
+
+
+def test_revoke_sharing_vs_disconnect_outage_resilience_and_mcp_independence(chat_drivers, tmp_path):
+    from base64 import urlsafe_b64encode
+    from hashlib import sha256
+    from fastapi.testclient import TestClient
+    from fixture.mcp_local import create_app as create_mcp_app
+
+    client, _, engine, _, adapter, (subject_a, driver_a), _ = chat_drivers
+
+    _connect_provider(client, driver_a)
+    assert client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+        "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+    }).json()["consent"] == "granted"
+
+    # Seed active MCP read + author grants and verify chat mutations leave them untouched.
+    mcp_origin = "http://127.0.0.1:8765"
+    mcp_app = create_mcp_app(mcp_origin, tmp_path / "mcp.sqlite3")
+    with TestClient(mcp_app, base_url=mcp_origin) as mcp_client:
+        sign_in_resp = mcp_client.post(
+            "/sign-in",
+            data={"driver": "driver-a", "continue": "/account/connections"},
+            headers={"Origin": mcp_origin},
+            follow_redirects=False,
+        )
+        assert sign_in_resp.status_code == 303
+        verifier = "a-valid-pkce-verifier-for-the-synthetic-client-123"
+        challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
+        auth_resp = mcp_client.get(
+            "/oauth/authorize",
+            params={
+                "client_id": "https://reference-client.example/metadata.json",
+                "redirect_uri": "http://127.0.0.1:8766/callback",
+                "response_type": "code",
+                "state": "mcp-independence-state",
+                "code_challenge_method": "S256",
+                "code_challenge": challenge,
+                "resource": mcp_origin + "/mcp",
+                "scope": "driving:read reports:author",
+            },
+            follow_redirects=False,
+        )
+        assert auth_resp.status_code == 303
+        ticket_path = auth_resp.headers["location"]
+        decide_resp = mcp_client.post(
+            ticket_path,
+            data={"decision": "allow", "scope": ["driving:read", "reports:author"], "attempt": "0"},
+            headers={"Origin": mcp_origin},
+            follow_redirects=False,
+        )
+        assert decide_resp.status_code == 303
+
+        initial_mcp = mcp_client.get("/api/v1/connections/mcp")
+        assert initial_mcp.status_code == 200
+        initial_grants = initial_mcp.json()["grants"]
+        assert {grant["scope"] for grant in initial_grants} == {"driving:read", "reports:author"}
+
+        # Revoke sharing keeps the connection linked and encrypted credentials intact.
+        revoked = client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+            "decision": "revoke", "disclosureVersion": "stale-or-any-version",
+        })
+        assert revoked.status_code == 200
+        assert revoked.json()["connection"] == "connected"
+        assert revoked.json()["consent"] == "revoked"
+        assert adapter.disconnect_calls == []
+
+        with engine.begin() as conn:
+            conn.execute(text("SELECT set_config('rafiq.driver_subject', :s, true)"), {"s": subject_a})
+            row_after_revoke = conn.execute(text("""
+                SELECT connection_status, consent_decision, accepted_disclosure_version,
+                       encrypted_credentials, revoked_at, disconnected_at
+                FROM rafiq_fixture.chat_connections WHERE provider = 'chatgpt'
+            """)).mappings().one()
+            assert row_after_revoke["connection_status"] == "connected"
+            assert row_after_revoke["consent_decision"] == "revoked"
+            assert row_after_revoke["accepted_disclosure_version"] is None
+            assert row_after_revoke["encrypted_credentials"] is not None
+            assert row_after_revoke["revoked_at"] is not None
+            assert row_after_revoke["disconnected_at"] is None
+
+        # Re-grant consent, then disconnect cleanly: adapter disconnect runs and encrypted credentials are wiped.
+        assert client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+            "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+        }).status_code == 200
+
+        disconnected = client.delete(f"{CHAT}/chatgpt", headers=driver_a)
+        assert disconnected.status_code == 204
+        assert len(adapter.disconnect_calls) == 1
+        assert adapter.disconnect_calls[0][0] == "chatgpt"
+        assert adapter.disconnect_calls[0][1] == {"token": "local-test-chatgpt-primary", "kind": "local_test"}
+
+        with engine.begin() as conn:
+            conn.execute(text("SELECT set_config('rafiq.driver_subject', :s, true)"), {"s": subject_a})
+            row_after_disconnect = conn.execute(text("""
+                SELECT connection_status, consent_decision, external_account_digest,
+                       encrypted_credentials, accepted_disclosure_version, disconnected_at
+                FROM rafiq_fixture.chat_connections WHERE provider = 'chatgpt'
+            """)).mappings().one()
+            assert row_after_disconnect["connection_status"] == "disconnected"
+            assert row_after_disconnect["consent_decision"] == "revoked"
+            assert row_after_disconnect["external_account_digest"] is None
+            assert row_after_disconnect["encrypted_credentials"] is None
+            assert row_after_disconnect["accepted_disclosure_version"] is None
+            assert row_after_disconnect["disconnected_at"] is not None
+
+        # Reconnecting after disconnect requires fresh consent (old grant is gone).
+        reconnected = _connect_provider(client, driver_a)
+        assert reconnected["connection"] == "connected"
+        assert reconnected["consent"] == "required"
+
+        # Disconnect during an upstream provider outage still deletes local credentials and revokes sharing.
+        assert client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+            "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+        }).status_code == 200
+        # Also create an unused link state to verify disconnect consumes pending states.
+        assert client.post(f"{CHAT}/chatgpt/link", headers=driver_a).status_code == 200
+
+        adapter.outage_providers.add("chatgpt")
+        try:
+            # Local revoke also works during provider outage.
+            outage_revoke = client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+                "decision": "revoke", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+            })
+            assert outage_revoke.status_code == 200
+            assert outage_revoke.json()["connection"] == "unavailable"
+            assert outage_revoke.json()["consent"] == "revoked"
+
+            # Disconnect during outage completes local credential deletion cleanly.
+            outage_disconnect = client.delete(f"{CHAT}/chatgpt", headers=driver_a)
+            assert outage_disconnect.status_code == 204
+            # Idempotent repeat delete also returns 204.
+            assert client.delete(f"{CHAT}/chatgpt", headers=driver_a).status_code == 204
+        finally:
+            adapter.outage_providers.discard("chatgpt")
+
+        listed = client.get(CHAT, headers=driver_a).json()["providers"][0]
+        assert listed["connection"] == "disconnected"
+        assert listed["consent"] == "required"
+        with engine.begin() as conn:
+            conn.execute(text("SELECT set_config('rafiq.driver_subject', :s, true)"), {"s": subject_a})
+            final_row = conn.execute(text("""
+                SELECT connection_status, encrypted_credentials
+                FROM rafiq_fixture.chat_connections WHERE provider = 'chatgpt'
+            """)).mappings().one()
+            assert final_row["connection_status"] == "disconnected"
+            assert final_row["encrypted_credentials"] is None
+            unconsumed = conn.execute(text("""
+                SELECT count(*) FROM rafiq_fixture.chat_link_states
+                WHERE provider = 'chatgpt' AND consumed_at IS NULL
+            """)).scalar_one()
+            assert unconsumed == 0
+
+        # Active MCP read/authoring grants remain completely unchanged.
+        assert mcp_client.get("/api/v1/connections/mcp").json()["grants"] == initial_grants

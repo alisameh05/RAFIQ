@@ -37,10 +37,13 @@ from fixture.clips import (
     MAX_CLIP_BYTES, ClipProblem, ClipRegister, delete_clip, get_clip, register_clip, register_incident,
     upload_clip,
 )
-from fixture.chat_adapters import ChatProviderAdapter, LocalTestChatAdapter, resolve_chat_adapter
+from fixture.chat_adapters import (
+    ChatProviderAdapter, ChatProviderError, LocalTestChatAdapter, resolve_chat_adapter,
+)
 from fixture.chat_connections import (
-    ChatConnection, ChatConnections, ChatLinkCompletion, ChatProblem, LinkStart,
-    complete_chat_link, derive_credential_key, list_chat_connections, start_chat_link,
+    ChatConnection, ChatConnections, ChatConsentInput, ChatLinkCompletion, ChatProblem, LinkStart,
+    complete_chat_link, derive_credential_key, disconnect_chat_local, list_chat_connections,
+    put_chat_consent, start_chat_link,
 )
 from fixture.database import (
     ACCOUNT_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, CHAT_CONNECTIONS_SCHEMA_REVISIONS,
@@ -412,7 +415,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             allowed_fields = set(WrappedKey.model_fields) | set(KeyUnwrap.model_fields)
             title = "Check the device key fields"
         elif request.url.path.startswith("/api/v1/connections/chat"):
-            allowed_fields = set(ChatLinkCompletion.model_fields)
+            allowed_fields = set(ChatLinkCompletion.model_fields) | set(ChatConsentInput.model_fields)
             title = "Check the chat connection request"
         elif profile:
             allowed_fields = {"displayName"}
@@ -1046,6 +1049,37 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                     raise
                 outcome = error
         raise outcome
+
+    @app.put("/api/v1/connections/chat/{provider}/consent", operation_id="putChatConsent",
+             response_model=ChatConnection)
+    def put_chat_consent_route(provider: str, consent: ChatConsentInput, request: Request,
+                               authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings, exclusive=True,
+                            supported_revisions=CHAT_CONNECTIONS_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return put_chat_consent(
+                connection, row["id"], provider, consent, resolved_chat_adapter,
+                local_fixture=settings.local_fixture,
+            )
+
+    @app.delete("/api/v1/connections/chat/{provider}", operation_id="disconnectChat", status_code=204)
+    def delete_chat_connection(provider: str, request: Request,
+                               authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings, exclusive=True,
+                            supported_revisions=CHAT_CONNECTIONS_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            result = disconnect_chat_local(
+                connection, row["id"], provider, resolved_chat_adapter,
+                local_fixture=settings.local_fixture, credential_key=chat_credential_key,
+            )
+        if result.should_disconnect:
+            try:
+                resolved_chat_adapter.disconnect(provider=result.provider, credentials=result.credentials)
+            except ChatProviderError:
+                pass
+        return Response(status_code=204)
 
     @app.get("/api/v1/qualification/reaching", operation_id="getReachingDisposition")
     def get_reaching_disposition(request: Request, authorization: Annotated[str | None, Header()] = None):

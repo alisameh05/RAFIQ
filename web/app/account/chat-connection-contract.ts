@@ -1,3 +1,5 @@
+import { GateProblem } from './session-contract';
+
 export type ChatProvider = 'chatgpt' | 'claude';
 export type ChatQualification = 'qualified' | 'notQualified';
 export type ChatConnectionStatus = 'connected' | 'disconnected' | 'expired' | 'unavailable';
@@ -94,6 +96,15 @@ export function chatConnectionPath(provider: ChatProvider): string {
 }
 
 export const CHAT_RETURN_PROVIDER_KEY = 'rafiq-chat-return-provider';
+
+export function hasApprovedDisclosure(item: ChatConnection): boolean {
+  return Boolean(item.disclosureVersion?.trim() && item.disclosure?.trim());
+}
+
+export function needsChatReconciliation(error: unknown): boolean {
+  if (!(error instanceof GateProblem) || error.status === undefined) return true;
+  return [404, 408, 409, 425, 429].includes(error.status) || error.status >= 500;
+}
 
 export function rememberReturnProvider(provider: ChatProvider): void {
   try {

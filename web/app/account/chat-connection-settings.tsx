@@ -1,11 +1,14 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { privatePath } from '../account-entry/return';
 import {
   chatProviderName,
+  hasApprovedDisclosure,
   isChatProvider,
+  needsChatReconciliation,
   parseChatConnection,
   parseChatConnections,
   parseLinkStart,
@@ -19,6 +22,8 @@ type LoadState =
   | { status: 'loading' }
   | { status: 'ready'; item: ChatConnection }
   | { status: 'failed' };
+
+type ConsentPhase = 'idle' | 'saving' | 'failed';
 
 function mapLinkFailureMessage(code: string, name: string): string {
   switch (code) {
@@ -49,6 +54,7 @@ export function ChatConnectionSettings({ provider, active, generation, request }
   generation: number;
   request: GateRequest;
 }) {
+  const router = useRouter();
   const validProvider: ChatProvider | null = isChatProvider(provider) ? provider : null;
   const name = validProvider ? chatProviderName(validProvider) : 'chat provider';
 
@@ -57,13 +63,21 @@ export function ChatConnectionSettings({ provider, active, generation, request }
   const [pending, setPending] = useState<'idle' | 'opening' | 'checking'>('idle');
   const [linkError, setLinkError] = useState('');
   const [justLinked, setJustLinked] = useState(false);
+  const [consentPhase, setConsentPhase] = useState<ConsentPhase>('idle');
+  const [consentError, setConsentError] = useState('');
+  const [justConsented, setJustConsented] = useState(false);
 
   const callbackHandled = useRef(false);
   const linkingRef = useRef(false);
+  const consentSavingRef = useRef(false);
+  const uncertainConsentVersion = useRef<string | null>(null);
   const startLinkController = useRef<AbortController | null>(null);
+  const consentController = useRef<AbortController | null>(null);
   const consentHeadingRef = useRef<HTMLHeadingElement>(null);
+  const confirmedHeadingRef = useRef<HTMLHeadingElement>(null);
   const linkErrorRef = useRef<HTMLParagraphElement>(null);
   const shouldFocusConsent = useRef(false);
+  const shouldFocusConfirmed = useRef(false);
 
   const loadProviderStatus = async (target: ChatProvider, signal: AbortSignal): Promise<ChatConnection | null> => {
     const providers = parseChatConnections(await request('/connections/chat', signal));
@@ -77,6 +91,7 @@ export function ChatConnectionSettings({ provider, active, generation, request }
 
   useEffect(() => () => {
     startLinkController.current?.abort();
+    consentController.current?.abort();
   }, []);
 
   useEffect(() => {
@@ -159,6 +174,10 @@ export function ChatConnectionSettings({ provider, active, generation, request }
       shouldFocusConsent.current = false;
       consentHeadingRef.current?.focus();
     }
+    if (shouldFocusConfirmed.current && load.status === 'ready' && load.item.connection === 'connected' && load.item.consent === 'granted') {
+      shouldFocusConfirmed.current = false;
+      confirmedHeadingRef.current?.focus();
+    }
   }, [load]);
 
   useEffect(() => {
@@ -206,6 +225,139 @@ export function ChatConnectionSettings({ provider, active, generation, request }
         // Keep current stage and inline error visible when status refresh also fails.
       }
     }
+  }
+
+  async function saveConsent(currentItem: ChatConnection) {
+    if (
+      !validProvider
+      || consentSavingRef.current
+      || consentPhase === 'saving'
+      || pending !== 'idle'
+      || !hasApprovedDisclosure(currentItem)
+    ) {
+      return;
+    }
+    const submittedVersion = currentItem.disclosureVersion!;
+    consentSavingRef.current = true;
+    setConsentPhase('saving');
+    setConsentError('');
+
+    const controller = new AbortController();
+    consentController.current = controller;
+    const { signal } = controller;
+    const failedMessage = 'Couldn’t confirm your sharing choice.';
+    const changedMessage = `The ${name} disclosure changed. Review the updated terms before allowing sharing.`;
+
+    const applyRefreshedState = (refreshed: ChatConnection): boolean => {
+      if (
+        refreshed.qualification === 'qualified'
+        && refreshed.connection === 'connected'
+        && refreshed.consent === 'granted'
+        && refreshed.disclosureVersion === submittedVersion
+      ) {
+        uncertainConsentVersion.current = null;
+        setJustConsented(true);
+        setConsentPhase('idle');
+        setConsentError('');
+        shouldFocusConfirmed.current = true;
+        setLoad({ status: 'ready', item: refreshed });
+        return true;
+      }
+      if (
+        refreshed.qualification === 'qualified'
+        && refreshed.connection === 'connected'
+        && refreshed.disclosureVersion !== submittedVersion
+      ) {
+        uncertainConsentVersion.current = null;
+        setConsentPhase('idle');
+        setConsentError(changedMessage);
+        setLoad({ status: 'ready', item: refreshed });
+        return true;
+      }
+      if (refreshed.qualification !== 'qualified' || refreshed.connection !== 'connected') {
+        uncertainConsentVersion.current = null;
+        setConsentPhase('idle');
+        setConsentError('');
+        setLoad({ status: 'ready', item: refreshed });
+        return true;
+      }
+      return false;
+    };
+
+    try {
+      // Refresh authoritative state before retrying an uncertain consent write.
+      if (uncertainConsentVersion.current === submittedVersion) {
+        try {
+          const refreshed = await loadProviderStatus(validProvider, signal);
+          if (signal.aborted) return;
+          if (!refreshed) {
+            setConsentPhase('failed');
+            setConsentError(failedMessage);
+            return;
+          }
+          if (applyRefreshedState(refreshed)) return;
+          uncertainConsentVersion.current = null;
+          setLoad({ status: 'ready', item: refreshed });
+        } catch (refreshError) {
+          if (signal.aborted) return;
+          if (refreshError instanceof GateProblem && refreshError.status === 401) return;
+          setConsentPhase('failed');
+          setConsentError(failedMessage);
+          return;
+        }
+      }
+
+      const updated = parseChatConnection(
+        await request(`/connections/chat/${validProvider}/consent`, signal, 'PUT', {
+          decision: 'grant',
+          disclosureVersion: submittedVersion,
+        }),
+      );
+      if (signal.aborted) return;
+      uncertainConsentVersion.current = null;
+      if (updated.connection === 'connected' && updated.consent === 'granted') {
+        setJustConsented(true);
+        shouldFocusConfirmed.current = true;
+      }
+      setConsentPhase('idle');
+      setConsentError('');
+      setLoad({ status: 'ready', item: updated });
+    } catch (error) {
+      if (signal.aborted) return;
+      const isVersionChange = error instanceof GateProblem && error.code === 'disclosure_version_changed';
+      if (isVersionChange || needsChatReconciliation(error)) {
+        try {
+          const refreshed = await loadProviderStatus(validProvider, signal);
+          if (signal.aborted) return;
+          if (refreshed) {
+            if (applyRefreshedState(refreshed)) return;
+            uncertainConsentVersion.current = null;
+            setLoad({ status: 'ready', item: refreshed });
+            setConsentPhase('failed');
+            setConsentError(isVersionChange ? changedMessage : failedMessage);
+            return;
+          }
+        } catch {
+          if (signal.aborted) return;
+        }
+        uncertainConsentVersion.current = isVersionChange ? null : submittedVersion;
+      } else {
+        uncertainConsentVersion.current = null;
+      }
+      setConsentPhase('failed');
+      setConsentError(failedMessage);
+    } finally {
+      if (consentController.current === controller) {
+        consentController.current = null;
+      }
+      consentSavingRef.current = false;
+    }
+  }
+
+  function declineConsent() {
+    if (!validProvider || consentSavingRef.current || consentPhase === 'saving') return;
+    rememberReturnProvider(validProvider);
+    router.push(privatePath('connections'));
   }
 
   if (!active) return <p role="status">Checking account status…</p>;
@@ -324,7 +476,11 @@ export function ChatConnectionSettings({ provider, active, generation, request }
         >
           <span className="chat-step-title">2. Review sharing</span>
           <span className="chat-step-status">
-            {sharingOn && <span className="chat-confirm-cue" aria-hidden="true">✓ </span>}
+            {sharingOn && (
+              <span className={justConsented ? 'chat-confirm-cue chat-confirm-animate' : 'chat-confirm-cue'} aria-hidden="true">
+                ✓{' '}
+              </span>
+            )}
             {step2State}
           </span>
         </li>
@@ -389,57 +545,104 @@ export function ChatConnectionSettings({ provider, active, generation, request }
         </section>
       )}
 
-      {connected && !sharingOn && (
-        <section className="chat-stage" aria-labelledby="chat-consent-heading">
-          <h2 id="chat-consent-heading" ref={consentHeadingRef} tabIndex={-1}>
-            Share driving data with {name}?
-          </h2>
-          <p>
-            When you send a chat message, RAFIQ sends your message and relevant data from your own eligible
-            driving sessions to {name} so it can answer your question.
-          </p>
-          <div className="chat-disclosure-details">
-            <h3>What RAFIQ sends</h3>
+      {connected && !sharingOn && (() => {
+        const disclosureReady = hasApprovedDisclosure(item);
+        const allowDisabled = !disclosureReady || consentPhase === 'saving';
+        const declineDisabled = consentPhase === 'saving';
+        return (
+          <section className="chat-stage" aria-labelledby="chat-consent-heading">
+            <h2 id="chat-consent-heading" ref={consentHeadingRef} tabIndex={-1}>
+              Share driving data with {name}?
+            </h2>
             <p>
-              Your chat messages. Relevant session details such as session IDs, timestamps, duration and
-              observation coverage. Behavior and incident counts. Validated summary metrics with their units
-              and methods. Event details such as event ID, behavior type, when it started within the session,
-              duration and severity.
+              When you send a chat message, RAFIQ sends your message and relevant data from your own eligible
+              driving sessions to {name} so it can answer your question.
             </p>
-            <h3>Data RAFIQ excludes</h3>
-            <p>
-              Raw camera media, clips and clip links, contact details, precise location, raw measurement series,
-              finished reports, and data from other accounts.
-            </p>
-            <h3>How {name} handles data</h3>
-            <p>{item.disclosure ?? 'Current provider data-handling terms are required before sharing can be enabled.'}</p>
-            <h3>How to stop sharing</h3>
-            <p>
-              Settings → Connections → {name} → Revoke sharing stops future sharing and clears an active RAFIQ
-              conversation. The account can stay linked. Disconnect removes the saved connection and also clears
-              the conversation. RAFIQ discards its temporary conversation on close or sign-out.
-            </p>
-          </div>
-          <p role="status" className="profile-status">
-            Connected with driving-data sharing off.
-          </p>
-          <div className="profile-actions">
-            <Link
-              className="entry-action"
-              href={privatePath('connections')}
-              prefetch={false}
-              onClick={() => { if (validProvider) rememberReturnProvider(validProvider); }}
-            >
-              Return to Connections
-            </Link>
-          </div>
-        </section>
-      )}
+            <div className="chat-disclosure-details">
+              <h3>What RAFIQ sends</h3>
+              <p>
+                Your chat messages. Relevant session details such as session IDs, timestamps, duration and
+                observation coverage. Behavior and incident counts. Validated summary metrics with their units
+                and methods. Event details such as event ID, behavior type, when it started within the session,
+                duration and severity.
+              </p>
+              <h3>Data RAFIQ excludes</h3>
+              <p>
+                Raw camera media, clips and clip links, contact details, precise location, raw measurement series,
+                finished reports, and data from other accounts. These limits apply to all driving data RAFIQ adds
+                to a message.
+              </p>
+              <h3>How {name} handles data</h3>
+              {disclosureReady ? (
+                <>
+                  <p>{item.disclosure}</p>
+                  <details className="connections-disclosure">
+                    <summary>More about {name}’s data handling</summary>
+                    <p>
+                      Disclosure version: <code>{item.disclosureVersion}</code>. Your decision applies only to{' '}
+                      {name} and this disclosure version. RAFIQ sends only relevant, currently authorized fields
+                      for each message. If {name}’s data-handling disclosure changes later, RAFIQ will ask you
+                      to review and confirm the new version before sharing resumes.
+                    </p>
+                  </details>
+                </>
+              ) : (
+                <p role="alert">
+                  Current provider data-handling terms are unavailable. Sharing cannot be enabled until current
+                  approved disclosure terms are loaded.
+                </p>
+              )}
+              <h3>How to stop sharing</h3>
+              <p>
+                Settings → Connections → {name} → Revoke sharing stops future sharing and clears an active RAFIQ
+                conversation. The account can stay linked. Disconnect removes the saved connection and also clears
+                the conversation. RAFIQ discards its temporary conversation on close or sign-out.
+              </p>
+            </div>
+            {consentError && (
+              <p role="alert" className="entry-error">
+                {consentError}
+              </p>
+            )}
+            <div className="profile-actions chat-consent-actions">
+              <button
+                type="button"
+                className="entry-action entry-secondary chat-consent-choice"
+                aria-disabled={allowDisabled}
+                onClick={() => { if (!allowDisabled) void saveConsent(item); }}
+              >
+                {consentPhase === 'failed' && disclosureReady ? 'Retry' : 'Allow sharing'}
+              </button>
+              <button
+                type="button"
+                className="entry-action entry-secondary chat-consent-choice"
+                aria-disabled={declineDisabled}
+                onClick={declineConsent}
+              >
+                Decline
+              </button>
+              <span className="profile-status" role="status">
+                {consentPhase === 'saving' ? 'Saving your choice…' : ''}
+              </span>
+            </div>
+          </section>
+        );
+      })()}
 
       {sharingOn && (
         <section className="chat-stage" aria-labelledby="chat-consent-heading">
-          <h2 id="chat-consent-heading">Driving-data sharing is on</h2>
-          <p>Sharing on for {name}{item.disclosureVersion ? ` (${item.disclosureVersion})` : ''}.</p>
+          <h2 id="chat-consent-heading" ref={confirmedHeadingRef} tabIndex={-1}>
+            Driving-data sharing is on
+          </h2>
+          <p role="status">
+            <span
+              className={justConsented ? 'chat-confirm-cue chat-confirm-animate' : 'chat-confirm-cue'}
+              aria-hidden="true"
+            >
+              ✓{' '}
+            </span>
+            Sharing on for {name}{item.disclosureVersion ? ` (${item.disclosureVersion})` : ''}.
+          </p>
           <div className="profile-actions">
             <Link
               className="entry-action"
@@ -447,7 +650,7 @@ export function ChatConnectionSettings({ provider, active, generation, request }
               prefetch={false}
               onClick={() => { if (validProvider) rememberReturnProvider(validProvider); }}
             >
-              Return to Connections
+              Back to Connections
             </Link>
           </div>
         </section>

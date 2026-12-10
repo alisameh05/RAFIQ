@@ -100,7 +100,7 @@ const emergencyStatus: Record<FixtureEmergency['state'], string> = {
 };
 
 export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = false, supervised = false,
-  syntheticDispatch = false, request, headingRef, onEnded }: {
+  syntheticDispatch = false, request, headingRef, onEndingChange, onEnded }: {
   sessionId: string;
   accountId: string;
   boundDeviceId?: string;
@@ -109,6 +109,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   syntheticDispatch?: boolean;
   request: GateRequest;
   headingRef: RefObject<HTMLHeadingElement | null>;
+  onEndingChange?: (ending: boolean) => void;
   onEnded: (sessionId: string) => void;
 }) {
   const [record, setRecord] = useState<SessionRecord | null>(null);
@@ -171,6 +172,9 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const endIntent = useRef<{ endedAt: string; elapsedMs: number; payload?: FinalizationPayload } | null>(null);
   const endRequest = useRef<AbortController | null>(null);
   const endConfirmed = useRef(false);
+  const clearEndingOnUnmount = useEffectEvent(() => {
+    if (!endConfirmed.current) onEndingChange?.(false);
+  });
   const localWriteFailed = useRef(false);
   const pendingWrites = useRef<Set<Promise<boolean>>>(new Set());
   const clipBuffer = useRef<IncidentClipCapture | null>(null);
@@ -336,6 +340,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     clipCapture.current = null;
     stopCamera.current?.();
     endRequest.current?.abort();
+    clearEndingOnUnmount();
     void audio.current?.close().catch(() => undefined);
   }, []);
 
@@ -843,6 +848,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     if (!fixture || simulatedMotion.current || endingBlocked || inFlight.current || endingRef.current) return;
     inFlight.current = true;
     endingRef.current = true;
+    onEndingChange?.(true);
     dialog.current?.close();
     setEnding(true);
     setError('');
@@ -896,6 +902,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
           ? 'End is blocked because required records could not be committed. The camera is off.'
           : 'The session could not be ended. The camera is off. Try again.');
         endingRef.current = false;
+        onEndingChange?.(false);
         setEnding(false);
         endButton.current?.focus();
       }

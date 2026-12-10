@@ -7,21 +7,30 @@ import {
   chatConnectionPath,
   chatProviderName,
   isChatProvider,
+  needsChatReconciliation,
+  parseChatConnection,
   parseChatConnections,
   rememberReturnProvider,
   type ChatConnection,
+  type ChatProvider,
 } from './chat-connection-contract';
 import {
   parseMcpConnection,
   type McpConnection,
   type McpGrant,
 } from './mcp-connection-contract';
-import type { GateRequest } from './session-contract';
+import { GateProblem, type GateRequest } from './session-contract';
 
 type SectionLoad<T> =
   | { status: 'loading' }
   | { status: 'ready'; data: T }
   | { status: 'failed' };
+
+type ChatActionKind = 'revoke' | 'disconnect';
+type PendingChatAction = { item: ChatConnection; kind: ChatActionKind };
+type ChatFocusTarget =
+  | { kind: 'provider'; provider: ChatProvider }
+  | { kind: 'action'; provider: ChatProvider; action: ChatActionKind };
 
 const QUALIFICATION_TEXT = {
   qualified: { label: 'Qualified', state: 'ready', cue: '✓ ' },
@@ -69,7 +78,17 @@ function groupMcpClients(grants: McpGrant[]) {
   }));
 }
 
-function ProviderStatusCard({ item }: { item: ChatConnection }) {
+function ProviderStatusCard({
+  item,
+  busy,
+  outcomeMessage,
+  onOpenAction,
+}: {
+  item: ChatConnection;
+  busy: boolean;
+  outcomeMessage?: string;
+  onOpenAction: (item: ChatConnection, kind: ChatActionKind) => void;
+}) {
   const name = chatProviderName(item.provider);
   const qual = QUALIFICATION_TEXT[item.qualification];
   const conn = CONNECTION_TEXT[item.connection];
@@ -85,6 +104,12 @@ function ProviderStatusCard({ item }: { item: ChatConnection }) {
         : item.consent !== 'granted'
           ? { label: 'Review sharing', ariaLabel: `Review sharing for ${name}`, href: chatConnectionPath(item.provider), primary: false }
           : { label: 'Open chat', ariaLabel: `Open chat with ${name}`, href: '/account/chat?' + new URLSearchParams({ provider: item.provider }), primary: true };
+
+  const canRevoke = item.consent === 'granted';
+  const canDisconnect =
+    item.connection === 'connected'
+    || item.connection === 'expired'
+    || (item.connection === 'unavailable' && (item.consent === 'granted' || item.consent === 'revoked'));
 
   return (
     <li className="connections-card" data-chat-provider={item.provider}>
@@ -107,17 +132,46 @@ function ProviderStatusCard({ item }: { item: ChatConnection }) {
       {qualified && item.connection === 'unavailable' && (
         <p className="connections-note">{name} is temporarily unavailable.</p>
       )}
-      {action && (
+      {outcomeMessage && (
+        <p className="profile-status" role="status">{outcomeMessage}</p>
+      )}
+      {(action || canRevoke || canDisconnect) && (
         <div className="connections-actions">
-          <Link
-            className={action.primary ? 'entry-action' : 'entry-action entry-secondary'}
-            href={action.href}
-            prefetch={false}
-            aria-label={action.ariaLabel}
-            onClick={() => rememberReturnProvider(item.provider)}
-          >
-            {action.label}
-          </Link>
+          {action && (
+            <Link
+              className={action.primary ? 'entry-action' : 'entry-action entry-secondary'}
+              href={action.href}
+              prefetch={false}
+              aria-label={action.ariaLabel}
+              onClick={() => rememberReturnProvider(item.provider)}
+            >
+              {action.label}
+            </Link>
+          )}
+          {canRevoke && (
+            <button
+              type="button"
+              className="entry-action entry-secondary"
+              aria-label={`Revoke sharing with ${name}`}
+              data-chat-action-focus={`revoke-${item.provider}`}
+              aria-disabled={busy}
+              onClick={() => !busy && onOpenAction(item, 'revoke')}
+            >
+              Revoke sharing
+            </button>
+          )}
+          {canDisconnect && (
+            <button
+              type="button"
+              className="entry-action entry-secondary deletion-action"
+              aria-label={`Disconnect ${name}`}
+              data-chat-action-focus={`disconnect-${item.provider}`}
+              aria-disabled={busy}
+              onClick={() => !busy && onOpenAction(item, 'disconnect')}
+            >
+              Disconnect
+            </button>
+          )}
         </div>
       )}
     </li>
@@ -134,7 +188,16 @@ export function ConnectionsSettings({ active, generation, request }: {
   const [chat, setChat] = useState<SectionLoad<ChatConnection[]>>({ status: 'loading' });
   const [chatAttempt, setChatAttempt] = useState(0);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [pendingAction, setPendingAction] = useState<PendingChatAction | null>(null);
+  const [dialogBusy, setDialogBusy] = useState(false);
+  const [dialogError, setDialogError] = useState('');
+  const [rowOutcome, setRowOutcome] = useState<{ provider: ChatProvider; message: string } | null>(null);
+
   const rootRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const mutationController = useRef<AbortController | null>(null);
+  const nextFocusRef = useRef<ChatFocusTarget | null>(null);
 
   const loadMcp = useEffectEvent(async (signal: AbortSignal) => {
     setMcp({ status: 'loading' });
@@ -158,6 +221,18 @@ export function ConnectionsSettings({ active, generation, request }: {
       if (!signal.aborted) setChat({ status: 'failed' });
     }
   });
+
+  useEffect(() => () => {
+    mutationController.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted) setChatAttempt((value) => value + 1);
+    }
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
 
   useEffect(() => {
     if (!active) return;
@@ -186,11 +261,150 @@ export function ConnectionsSettings({ active, generation, request }: {
       returning = sessionStorage.getItem(CHAT_RETURN_PROVIDER_KEY);
       if (returning) sessionStorage.removeItem(CHAT_RETURN_PROVIDER_KEY);
     } catch {
+      returning = null;
+    }
+    if (isChatProvider(returning)) {
+      rootRef.current?.querySelector<HTMLElement>(`[data-chat-provider-focus="${returning}"]`)?.focus();
       return;
     }
-    if (!isChatProvider(returning)) return;
-    rootRef.current?.querySelector<HTMLElement>(`[data-chat-provider-focus="${returning}"]`)?.focus();
-  }, [active, chat]);
+    const target = nextFocusRef.current;
+    if (!target || pendingAction) return;
+    nextFocusRef.current = null;
+    if (target.kind === 'action') {
+      const opener = rootRef.current?.querySelector<HTMLElement>(
+        `[data-chat-action-focus="${target.action}-${target.provider}"]`,
+      );
+      if (opener) {
+        opener.focus();
+        return;
+      }
+    }
+    rootRef.current?.querySelector<HTMLElement>(`[data-chat-provider-focus="${target.provider}"]`)?.focus();
+  }, [active, chat, pendingAction]);
+
+  useLayoutEffect(() => {
+    if (active && pendingAction && !dialogRef.current?.open) {
+      dialogRef.current?.showModal();
+      cancelButtonRef.current?.focus();
+    }
+  }, [active, pendingAction]);
+
+  function openActionDialog(item: ChatConnection, kind: ChatActionKind) {
+    if (mutationController.current || dialogBusy) return;
+    setDialogError('');
+    setRowOutcome(null);
+    setPendingAction({ item, kind });
+  }
+
+  function closeActionDialog(restoreOpener: boolean) {
+    if (mutationController.current || dialogBusy) return;
+    const current = pendingAction;
+    if (dialogRef.current?.open) dialogRef.current.close();
+    setPendingAction(null);
+    setDialogError('');
+    if (restoreOpener && current) {
+      nextFocusRef.current = { kind: 'action', provider: current.item.provider, action: current.kind };
+    }
+  }
+
+  function updateProviderRow(updated: ChatConnection) {
+    setChat((prev) => {
+      if (prev.status !== 'ready') return prev;
+      return {
+        status: 'ready',
+        data: prev.data.map((entry) => (entry.provider === updated.provider ? updated : entry)),
+      };
+    });
+  }
+
+  async function confirmChatAction() {
+    if (!pendingAction || mutationController.current || dialogBusy) return;
+    const { item, kind } = pendingAction;
+    const provider = item.provider;
+    const name = chatProviderName(provider);
+    const controller = new AbortController();
+    mutationController.current = controller;
+    const { signal } = controller;
+    setDialogBusy(true);
+    setDialogError('');
+
+    const finishSuccess = (updated: ChatConnection, message: string) => {
+      updateProviderRow(updated);
+      if (dialogRef.current?.open) dialogRef.current.close();
+      setPendingAction(null);
+      setDialogError('');
+      setRowOutcome({ provider, message });
+      nextFocusRef.current = { kind: 'provider', provider };
+    };
+
+    try {
+      if (kind === 'revoke') {
+        const updated = parseChatConnection(
+          await request(`/connections/chat/${provider}/consent`, signal, 'PUT', {
+            decision: 'revoke',
+            disclosureVersion: item.disclosureVersion?.trim() || 'current',
+          }),
+        );
+        if (signal.aborted) return;
+        finishSuccess(updated, `Sharing revoked for ${name}.`);
+        return;
+      }
+
+      const disconnectedFallback: ChatConnection = {
+        ...item,
+        connection: item.connection === 'unavailable' ? 'unavailable' : 'disconnected',
+        consent: 'required',
+      };
+      await request(`/connections/chat/${provider}`, signal, 'DELETE');
+      if (signal.aborted) return;
+      try {
+        const providers = parseChatConnections(await request('/connections/chat', signal));
+        if (signal.aborted) return;
+        const refreshed = providers.find((entry) => entry.provider === provider);
+        finishSuccess(refreshed ?? disconnectedFallback, `${name} disconnected.`);
+      } catch (refreshError) {
+        if (signal.aborted) return;
+        if (refreshError instanceof GateProblem && refreshError.status === 401) return;
+        finishSuccess(disconnectedFallback, `${name} disconnected.`);
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (needsChatReconciliation(error)) {
+        try {
+          const providers = parseChatConnections(await request('/connections/chat', signal));
+          if (signal.aborted) return;
+          const refreshed = providers.find((entry) => entry.provider === provider);
+          if (refreshed) {
+            if (kind === 'revoke' && refreshed.consent !== 'granted') {
+              finishSuccess(refreshed, `Sharing revoked for ${name}.`);
+              return;
+            }
+            if (
+              kind === 'disconnect'
+              && (refreshed.connection === 'disconnected'
+                || (refreshed.connection === 'unavailable' && refreshed.consent === 'required'))
+            ) {
+              finishSuccess(refreshed, `${name} disconnected.`);
+              return;
+            }
+            updateProviderRow(refreshed);
+          }
+        } catch {
+          if (signal.aborted) return;
+        }
+      }
+      setDialogError(
+        kind === 'revoke'
+          ? `Couldn’t revoke sharing with ${name}. Try again.`
+          : `Couldn’t disconnect ${name}. Try again.`,
+      );
+    } finally {
+      if (mutationController.current === controller) {
+        mutationController.current = null;
+      }
+      setDialogBusy(false);
+    }
+  }
 
   async function copyEndpoint(endpoint: string) {
     try {
@@ -314,11 +528,73 @@ export function ConnectionsSettings({ active, generation, request }: {
             <p>No chat providers are available.</p>
           ) : (
             <ul className="connections-list">
-              {chat.data.map((item) => <ProviderStatusCard key={item.provider} item={item} />)}
+              {chat.data.map((item) => (
+                <ProviderStatusCard
+                  key={item.provider}
+                  item={item}
+                  busy={dialogBusy}
+                  outcomeMessage={rowOutcome?.provider === item.provider ? rowOutcome.message : undefined}
+                  onOpenAction={openActionDialog}
+                />
+              ))}
             </ul>
           )
         )}
       </section>
+
+      <dialog
+        ref={dialogRef}
+        className="profile-dialog"
+        role="alertdialog"
+        aria-labelledby="chat-action-dialog-title"
+        aria-describedby="chat-action-dialog-description"
+        onCancel={(event) => {
+          event.preventDefault();
+          closeActionDialog(true);
+        }}
+      >
+        {pendingAction && (() => {
+          const targetName = chatProviderName(pendingAction.item.provider);
+          const isRevoke = pendingAction.kind === 'revoke';
+          return (
+            <>
+              <h2 id="chat-action-dialog-title">
+                {isRevoke ? `Revoke sharing with ${targetName}?` : `Disconnect ${targetName}?`}
+              </h2>
+              <p id="chat-action-dialog-description">
+                {isRevoke
+                  ? 'RAFIQ stops sharing driving data and clears the open temporary chat. The account can stay connected.'
+                  : 'RAFIQ removes the saved connection, turns off sharing, and clears the open temporary chat.'}
+              </p>
+              {dialogError && <p role="alert" className="entry-error">{dialogError}</p>}
+              {dialogBusy && (
+                <p role="status" className="profile-status">
+                  {isRevoke ? 'Revoking…' : 'Disconnecting…'}
+                </p>
+              )}
+              <div className="profile-actions">
+                <button
+                  ref={cancelButtonRef}
+                  type="button"
+                  className="entry-action entry-secondary"
+                  aria-disabled={dialogBusy}
+                  onClick={() => closeActionDialog(true)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="entry-action deletion-action"
+                  aria-disabled={dialogBusy}
+                  onClick={() => void confirmChatAction()}
+                >
+                  {isRevoke ? 'Revoke sharing' : 'Disconnect'}
+                </button>
+              </div>
+            </>
+          );
+        })()}
+      </dialog>
     </div>
   );
 }

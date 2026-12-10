@@ -579,6 +579,7 @@
 .privacy-settings details { padding-block: .5rem; }
 .privacy-settings summary { cursor: pointer; }
 .deletion-action { color: #a91c2b; }
+.entry .entry-secondary.deletion-action { color: #ffc0b0; border-color: #ffc0b0; }
 
 
 .driver-layout-analysis { grid-template-columns: minmax(0, 1fr); }
@@ -800,6 +801,13 @@
   .chat-confirm-animate {
     animation: none;
   }
+}
+
+.entry .chat-consent-choice[aria-disabled="true"],
+.entry .connections-actions button[aria-disabled="true"],
+.profile-dialog button[aria-disabled="true"] {
+  opacity: 0.68;
+  cursor: default;
 }
 
 @media (max-width: 36rem) {
