@@ -248,19 +248,23 @@ def _metric_method(code: str, method_version: str) -> str:
 
 def _validated_session_analytics(connection: Connection, owner: UUID, session_id: UUID) -> dict | None:
     revision = schema_revision(connection, "api")
+    candidate: dict | None = None
     if revision in ANALYTICS_SCHEMA_REVISIONS:
         analysis = read_analysis(connection, owner, session_id)
         if analysis.get("state") == "ready" and analysis.get("result"):
-            return analysis["result"]
-        if analysis.get("previousResult"):
-            return analysis["previousResult"]
-    fallback = analytics_status(connection, owner, session_id)
-    if fallback.get("state") == "ready" and fallback.get("result"):
-        result = copy.deepcopy(fallback["result"])
-        if result["provenance"]["analysisVersion"] == RESULT_VERSION:
-            add_full_session_units(result["metrics"])
-        return result
-    return None
+            candidate = analysis["result"]
+        elif analysis.get("previousResult"):
+            candidate = analysis["previousResult"]
+    if candidate is None:
+        fallback = analytics_status(connection, owner, session_id)
+        if fallback.get("state") == "ready" and fallback.get("result"):
+            candidate = fallback["result"]
+    if candidate is None:
+        return None
+    result = copy.deepcopy(candidate)
+    if result.get("provenance", {}).get("analysisVersion") == RESULT_VERSION and isinstance(result.get("metrics"), list):
+        add_full_session_units(result["metrics"])
+    return result
 
 
 def _allowlisted_events(connection: Connection, owner: UUID, session_id: UUID, device_id: UUID) -> list[AllowlistedEvent]:

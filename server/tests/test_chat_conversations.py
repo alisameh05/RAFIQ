@@ -8,6 +8,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import pytest
 from sqlalchemy import text
 
+from fixture.analytics import ValidatedAnalytics
 from fixture.analytics_jobs import FIXTURE_VERSIONS, RESULT_VERSION
 from fixture.chat_adapters import DEFAULT_TEST_DISCLOSURE_VERSION, LocalTestChatAdapter
 from test_accounts import ACCOUNT, accounts, published_conditions  # noqa: F401
@@ -169,6 +170,8 @@ def _seed_completed_session(
                 "distribution": {"kind": "individual", "sampleSize": 1, "samples": [{"behavior": "drowsiness", "durationMs": 30000}]},
             },
         }
+        validated = ValidatedAnalytics.model_validate(validated_result)
+        dumped = validated.model_dump(mode="json")
         with migrate.begin() as conn:
             conn.execute(text("""
                 INSERT INTO rafiq_fixture.analytics_results (session_id, driver_id, versions, provenance, result)
@@ -176,10 +179,11 @@ def _seed_completed_session(
             """), {
                 "sid": session_id,
                 "owner": owner_id,
-                "versions": json.dumps(versions),
-                "prov": json.dumps(validated_result["provenance"]),
-                "result": json.dumps(validated_result),
+                "versions": json.dumps(dumped["versions"]),
+                "prov": json.dumps(dumped["provenance"]),
+                "result": json.dumps(dumped),
             })
+        assert client.get(f"{path}/analytics", headers=headers).json()["state"] == "ready"
 
     return session_id, [det_id, inc_id]
 
