@@ -96,6 +96,7 @@ def test_hosted_from_environment_ignores_local_chat_qualified_flag(monkeypatch, 
     public = key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     ).decode()
+    engine = engine_for("api")
     monkeypatch.setenv("RAFIQ_MODE", "production")
     monkeypatch.setenv("RAFIQ_WEB_ORIGIN", WEB)
     monkeypatch.setenv("CLERK_ISSUER", "https://identity.example")
@@ -107,7 +108,6 @@ def test_hosted_from_environment_ignores_local_chat_qualified_flag(monkeypatch, 
         monkeypatch.delenv(var, raising=False)
 
     captured: dict[str, object] = {}
-    engine = engine_for("api")
     real_create = accounts_module.create_account_app
 
     def spy_create(settings, app_engine, **kwargs):
