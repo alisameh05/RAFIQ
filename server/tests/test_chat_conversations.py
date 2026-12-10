@@ -10,11 +10,10 @@ from sqlalchemy import text
 
 from fixture.analytics_jobs import FIXTURE_VERSIONS, RESULT_VERSION
 from fixture.chat_adapters import DEFAULT_TEST_DISCLOSURE_VERSION, LocalTestChatAdapter
-from fixture.sessions import SESSIONS
 from test_accounts import ACCOUNT, accounts, published_conditions  # noqa: F401
 from test_chat_connections import CHAT, _connect_provider, chat_drivers  # noqa: F401
 from test_clips import CLIPS, clip_registration, enable_recording, padded_webm
-from test_sessions import VERSIONS, start_body
+from test_sessions import SESSIONS, VERSIONS, start_body
 from test_sync import DEVICE_KEYS, registration, sync_item, token
 
 
@@ -34,10 +33,17 @@ def _seed_completed_session(
     path = f"{SESSIONS}/{session_id}"
     finished = datetime.now(timezone.utc)
     started = finished - timedelta(seconds=120)
+    consent_info = enable_recording(client, headers) if with_clip else None
     assert client.put(
         path,
         headers=headers,
-        json=start_body(device=device_id, versions=versions, startedAt=started.isoformat()),
+        json=start_body(
+            device=device_id,
+            versions=versions,
+            startedAt=started.isoformat(),
+            decision="granted" if consent_info else "declined",
+            consent=consent_info["revision"] if consent_info else "consent-0",
+        ),
     ).status_code == 201
 
     raw_key = os.urandom(32)
@@ -99,17 +105,26 @@ def _seed_completed_session(
     )
     assert ended.status_code == 200
 
-    if with_clip:
-        enable_recording(client, headers)
-        reg = client.put(
-            f"{CLIPS}/{uuid4()}",
+    if with_clip and consent_info is not None:
+        inc_reg = client.put(
+            f"/api/v1/sessions/{session_id}/incidents/{inc_id}",
             headers=headers,
-            json=clip_registration(session_id, inc_id),
+            params={"behaviors": "drowsiness"},
         )
-        assert reg.status_code in (200, 201)
-        clip_id = reg.json()["clipId"]
-        upload = client.put(f"{CLIPS}/{clip_id}/content", headers={**headers, "Content-Type": "video/webm"}, content=padded_webm())
-        assert upload.status_code in (200, 204)
+        assert inc_reg.status_code == 200
+        clip_id = str(uuid4())
+        reg = client.put(
+            f"{CLIPS}/{clip_id}",
+            headers=headers,
+            json=clip_registration(inc_id, consent_info["revision"]),
+        )
+        assert reg.status_code == 201
+        upload = client.put(
+            f"{CLIPS}/{clip_id}/content",
+            headers={**headers, "Content-Type": "video/webm"},
+            content=padded_webm(),
+        )
+        assert upload.status_code == 200
 
     if with_analytics:
         validated_result = {
