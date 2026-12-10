@@ -705,15 +705,18 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                 ]
                 inc_id = None
                 if with_incident:
-                    det_id = str(uuid4())
+                    det_d = str(uuid4())
+                    det_p = str(uuid4())
                     inc_id = str(uuid4())
                     specs.extend([
-                        {"presetId": det_id, "kind": "detection", "behavior": "drowsiness",
+                        {"presetId": det_d, "kind": "detection", "behavior": "drowsiness",
                          "startMs": 20000, "endMs": 50000, "confidence": 0.92, "measurementRefs": []},
-                        {"presetId": inc_id, "kind": "incident", "startMs": 20000, "endMs": 50000,
-                         "detectionIds": [det_id]},
-                        {"kind": "warning", "incidentId": inc_id, "detectionIds": [det_id],
-                         "level": 1, "atMs": 22000},
+                        {"presetId": det_p, "kind": "detection", "behavior": "phoneUse",
+                         "startMs": 40000, "endMs": 60000, "confidence": 0.85, "measurementRefs": []},
+                        {"presetId": inc_id, "kind": "incident", "startMs": 20000, "endMs": 60000,
+                         "detectionIds": [det_d, det_p]},
+                        {"kind": "warning", "incidentId": inc_id, "detectionIds": [det_d, det_p],
+                         "level": 1, "atMs": 41000},
                     ])
                 envelopes = []
                 for spec in specs:
@@ -778,6 +781,35 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                     status = client.get(f"{SESSIONS}/{sid}/analytics", headers=hdrs).json()
                     if status["state"] == "ready":
                         break
+                    job = status.get("job") or {}
+                    if job.get("state") == "failed":
+                        import traceback
+                        from fixture.analytics_jobs import BEHAVIOR_ANALYSIS_VERSION, FORMAT_VERSION, METHOD_VERSION, canonical
+                        from fixture.analytics_worker import prepare, run_r, validate_response, R_TIMEOUT_SECONDS
+                        detail = ""
+                        try:
+                            with engine.begin() as conn:
+                                row = conn.execute(text("""
+                                    SELECT id, lease_generation, lease_until, input_revision, snapshot, scope
+                                    FROM rafiq_fixture.session_analysis_jobs WHERE id = :id
+                                """), {"id": job["jobId"]}).mappings().one()
+                            prepared = prepare(row["snapshot"], row["input_revision"], row["scope"])
+                            req = {
+                                "schemaVersion": FORMAT_VERSION, "kind": "sessionDetail", "methodVersion": METHOD_VERSION,
+                                "lease": {"jobId": str(row["id"]), "leaseGeneration": row["lease_generation"],
+                                          "leaseExpiresAt": (row["lease_until"] or datetime.now(timezone.utc)).isoformat(),
+                                          "inputRevision": row["input_revision"]},
+                                "inputs": {"session": prepared[0], "filter": row["scope"]},
+                            }
+                            raw_r = run_r(canonical(req).encode(), R_TIMEOUT_SECONDS)
+                            validate_response(
+                                raw_r, req, prepared,
+                                require_behavior_analysis="behaviorAnalysisVersion" in row["snapshot"]
+                                and row["snapshot"]["behaviorAnalysisVersion"] == BEHAVIOR_ANALYSIS_VERSION,
+                            )
+                        except Exception:
+                            detail = traceback.format_exc()
+                        raise AssertionError(f"R job failed on {sid}: {status}\n{detail}")
                     assert monotonic() < deadline, f"Timed out waiting for R job on {sid}: {status}"
                     sleep(0.25)
 
