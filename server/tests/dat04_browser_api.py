@@ -1,12 +1,18 @@
 """Serve authenticated durable fixtures to the isolated Playwright run."""
 
+from base64 import urlsafe_b64encode
+from collections import deque
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from hashlib import sha256
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from os import environ, getenv, urandom
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic, sleep
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
@@ -14,10 +20,19 @@ from uuid import UUID, uuid4
 import pytest
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from fixture.analytics import ValidatedAnalytics
 from fixture.benchmark_publication import read_benchmark
+from fixture.chat_adapters import (
+    DEFAULT_TEST_DISCLOSURE,
+    DEFAULT_TEST_DISCLOSURE_VERSION,
+    LocalTestChatAdapter,
+    ProviderLinkExpired,
+)
+from fixture.lifecycle_operator import begin_recovery, reopen_reads, replay_batch
+from fixture.mcp_local import create_app as create_mcp_app
 from fixture.studies import APPROVAL_ENVIRONMENT, FORMAT_ID
 from resend_fixture import ResendInbox, resend_receipt
 from test_accounts import accounts, published_conditions
@@ -121,8 +136,137 @@ def resend_inbox(synthetic_recipient):
         yield inbox
 
 
-def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient):
+class MemoryLogCapture(logging.Handler):
+    def __init__(self, maxlen: int = 2000):
+        super().__init__(level=logging.DEBUG)
+        self._records: deque[str] = deque(maxlen=maxlen)
+        self._lock = Lock()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            rendered = self.format(record)
+        except Exception:
+            rendered = str(record.getMessage())
+        with self._lock:
+            self._records.append(rendered)
+
+    def lines(self) -> list[str]:
+        with self._lock:
+            return list(self._records)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._records.clear()
+
+
+@dataclass
+class SendController:
+    hold: bool = False
+    expire: bool = False
+    held: bool = False
+    entered: Event = field(default_factory=Event)
+    release: Event = field(default_factory=Event)
+
+    def __post_init__(self) -> None:
+        self.release.set()
+
+
+def _setup_j7_mcp(j7_stack: ExitStack) -> tuple[str, TestClient, TestClient]:
+    mcp_dir = j7_stack.enter_context(TemporaryDirectory())
+    mcp_origin = "http://127.0.0.1:8765"
+    mcp_app = create_mcp_app(mcp_origin, Path(mcp_dir) / "j7_mcp.sqlite3")
+    mcp_client_a = j7_stack.enter_context(TestClient(mcp_app, base_url=mcp_origin))
+    mcp_client_b = j7_stack.enter_context(TestClient(mcp_app, base_url=mcp_origin))
+    assert mcp_client_a.post(
+        "/sign-in",
+        data={"driver": "driver-a", "continue": "/account/connections"},
+        headers={"Origin": mcp_origin},
+        follow_redirects=False,
+    ).status_code == 303
+    verifier = "j7-valid-pkce-verifier-for-reference-client-01"
+    challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
+    auth_resp = mcp_client_a.get(
+        "/oauth/authorize",
+        params={
+            "client_id": "https://reference-client.example/metadata.json",
+            "redirect_uri": "http://127.0.0.1:8766/callback",
+            "response_type": "code",
+            "state": "j7-mcp-state",
+            "code_challenge_method": "S256",
+            "code_challenge": challenge,
+            "resource": mcp_origin + "/mcp",
+            "scope": "driving:read reports:author",
+        },
+        follow_redirects=False,
+    )
+    assert auth_resp.status_code == 303
+    assert mcp_client_a.post(
+        auth_resp.headers["location"],
+        data={"decision": "allow", "scope": ["driving:read", "reports:author"], "attempt": "0"},
+        headers={"Origin": mcp_origin},
+        follow_redirects=False,
+    ).status_code == 303
+    assert mcp_client_b.post(
+        "/sign-in",
+        data={"driver": "driver-b", "continue": "/account/connections"},
+        headers={"Origin": mcp_origin},
+        follow_redirects=False,
+    ).status_code == 303
+    return mcp_origin, mcp_client_a, mcp_client_b
+
+
+def _j7_restore_drill(client, engine, owner_a: str, owner_b: str, headers_a: dict[str, str], disclosure_version: str):
+    with engine.begin() as conn:
+        snapshot = {}
+        for table, where in (
+            ("chat_connections", "driver_id IN (:a, :b)"),
+            ("chat_link_states", "driver_id IN (:a, :b) AND consumed_at IS NULL"),
+        ):
+            snapshot[table] = conn.execute(text(f"""
+                SELECT row_to_json(record) FROM rafiq_fixture.{table} record WHERE {where}
+            """), {"a": owner_a, "b": owner_b}).scalars().all()
+
+    assert client.put(
+        "/api/v1/connections/chat/chatgpt/consent",
+        headers=headers_a,
+        json={"decision": "revoke", "disclosureVersion": disclosure_version},
+    ).status_code == 200
+
+    begin_recovery(engine)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("SELECT set_config('rafiq.lifecycle_replay', 'on', true)"))
+            for table in ("chat_link_states", "chat_connections"):
+                conn.execute(
+                    text(f"DELETE FROM rafiq_fixture.{table} WHERE driver_id IN (:a, :b)"),
+                    {"a": owner_a, "b": owner_b},
+                )
+            for table in ("chat_connections", "chat_link_states"):
+                for row in snapshot[table]:
+                    conn.execute(text(f"""
+                        INSERT INTO rafiq_fixture.{table}
+                        SELECT * FROM json_populate_record(NULL::rafiq_fixture.{table}, CAST(:row AS json))
+                        ON CONFLICT DO NOTHING
+                    """), {"row": json.dumps(row)})
+    finally:
+        while replay_batch(engine, limit=100):
+            pass
+        reopen_reads(engine)
+    return client.get("/api/v1/connections/chat", headers=headers_a).json()
+
+
+@pytest.fixture
+def chat_adapter():
+    return LocalTestChatAdapter(qualified_providers=set())
+
+
+def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient, chat_adapter):
     client, identity, engine = accounts
+    log_capture = MemoryLogCapture()
+    root_logger = logging.getLogger()
+    previous_log_level = root_logger.level
+    root_logger.setLevel(logging.DEBUG)
+    root_logger.addHandler(log_capture)
 
     def credentials():
         return identity(claims={"exp": int(datetime.now(timezone.utc).timestamp()) + 300})
@@ -247,6 +391,11 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
     j4_b, _ = admitted_driver(client, credentials)
     j4_lock = Lock()
     j4_state: dict[str, object] = {}
+    j7_lock = Lock()
+    j7_state: dict[str, object] = {}
+    j7_stack = ExitStack()
+    j7_send_lock = Lock()
+    j7_send_ctrl = SendController()
     benchmark_mode = "approved"
     withheld_dir = TemporaryDirectory()
     withheld_registry = Path(withheld_dir.name) / "benchmark_releases.json"
@@ -493,6 +642,218 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
         "j4-a": j4_a, "j4-b": j4_b,
     }
 
+    def j7_credentials(subject: str | None = None):
+        return identity(subject=subject, claims={"exp": int(datetime.now(timezone.utc).timestamp()) + 1800})
+
+    def setup_j7():
+        with j7_lock:
+            if j7_state:
+                return j7_state["fixture"]
+
+            j7_subject_a, j7_a_headers = j7_credentials()
+            j7_a_auth, j7_owner_a = admitted_driver(client, lambda: (j7_subject_a, j7_a_headers))
+            _, j7_a_reauth = j7_credentials(subject=j7_subject_a)
+            j7_subject_b, j7_b_headers = j7_credentials()
+            j7_b_auth, j7_owner_b = admitted_driver(client, lambda: (j7_subject_b, j7_b_headers))
+            j7_signup_subject, j7_signup_headers = j7_credentials()
+
+            credentials_by_driver["j7-a"] = j7_a_auth
+            credentials_by_driver["j7-a-reauth"] = j7_a_reauth
+            credentials_by_driver["j7-b"] = j7_b_auth
+            credentials_by_driver["j7-signup"] = j7_signup_headers
+
+            assert client.patch("/api/v1/account", headers=j7_a_auth, json={
+                "displayName": "Synthetic J7 Driver",
+            }).status_code == 200
+            assert client.put(f"/api/v1/emergency/contacts/{uuid4()}", headers=j7_a_auth, json={
+                "name": "Private J7 Contact", "email": "j7-private-contact@example.net",
+            }).status_code == 201
+
+            j7_consent = enable_recording(client, j7_a_auth, behaviors=["drowsiness", "phoneUse"])
+            j7_device_a = uuid4()
+            j7_raw_key_a = b"7" * 32
+            j7_key_a = registration(j7_device_a, raw_key=j7_raw_key_a)
+            assert client.put(DEVICE_KEYS, headers=j7_a_auth, json=j7_key_a).status_code == 200
+
+            j7_device_b = uuid4()
+            j7_raw_key_b = b"8" * 32
+            j7_key_b = registration(j7_device_b, raw_key=j7_raw_key_b)
+            assert client.put(DEVICE_KEYS, headers=j7_b_auth, json=j7_key_b).status_code == 200
+
+            base_now = datetime.now(timezone.utc)
+
+            def create_j7_session(headers, owner_id, device_id, raw_key, key_obj, started_at, elapsed_ms, *,
+                                  with_incident: bool = False, with_clip: bool = False, consent_rev: str | None = None):
+                sid = str(uuid4())
+                body = start_body(device=device_id, startedAt=started_at.isoformat())
+                if with_clip and consent_rev is not None:
+                    body["readiness"]["recordingDecision"] = "granted"
+                    body["consentRevision"] = consent_rev
+                assert client.put(f"{SESSIONS}/{sid}", headers=headers, json=body).status_code == 201
+                specs: list[dict[str, object]] = [
+                    {"kind": "observationInterval", "startMs": 0, "endMs": elapsed_ms - 10000,
+                     "status": "usable", "reason": None, "observableBehaviors": ["drowsiness", "phoneUse"]},
+                    {"kind": "observationInterval", "startMs": elapsed_ms - 10000, "endMs": elapsed_ms,
+                     "status": "deliberatePause", "reason": "Deliberate pause", "observableBehaviors": []},
+                    {"kind": "measurement", "atMs": 15000,
+                     "samples": [{"atMs": 15000, "ear": 0.14, "rawSecretSample": "EXCLUDED_RAW_SERIES_J7"}]},
+                ]
+                inc_id = None
+                if with_incident:
+                    det_d = str(uuid4())
+                    det_p = str(uuid4())
+                    inc_id = str(uuid4())
+                    specs.extend([
+                        {"presetId": det_d, "kind": "detection", "behavior": "drowsiness",
+                         "startMs": 20000, "endMs": 50000, "confidence": 0.92, "measurementRefs": []},
+                        {"presetId": det_p, "kind": "detection", "behavior": "phoneUse",
+                         "startMs": 40000, "endMs": 60000, "confidence": 0.85, "measurementRefs": []},
+                        {"presetId": inc_id, "kind": "incident", "startMs": 20000, "endMs": 60000,
+                         "detectionIds": [det_d, det_p]},
+                        {"kind": "warning", "incidentId": inc_id, "detectionIds": [det_d, det_p],
+                         "level": 1, "atMs": 41000},
+                    ])
+                envelopes = []
+                for spec in specs:
+                    item_id = str(spec.pop("presetId", None) or uuid4())
+                    item = {
+                        "itemId": item_id, "sessionId": sid, "schemaVersion": "local-item-1",
+                        "versions": VERSIONS, "captureTime": started_at.isoformat(), **spec,
+                    }
+                    aad = json.dumps({
+                        "ownerId": owner_id, "sessionId": sid, "deviceId": str(device_id),
+                        "keyId": key_obj["keyId"], "itemId": item_id,
+                    }, separators=(",", ":")).encode()
+                    iv = urandom(12)
+                    ciphertext = AESGCM(raw_key).encrypt(iv, json.dumps(item).encode(), aad)
+                    payload = token(json.dumps({"iv": token(iv), "ciphertext": token(ciphertext)}).encode())
+                    envelopes.append({
+                        **sync_item(item_id, payload=payload, end_ms=item.get("endMs", item.get("atMs"))),
+                        "kind": item["kind"],
+                    })
+                synced = client.put(f"{SESSIONS}/{sid}/sync", headers=headers, json={
+                    "keyId": key_obj["keyId"], "ending": False, "items": envelopes,
+                })
+                assert synced.status_code == 200, synced.json()
+                assert all(row["status"] == "committed" for row in synced.json()["receipts"])
+                ended_at = started_at + timedelta(milliseconds=elapsed_ms)
+                finalized = client.put(f"{SESSIONS}/{sid}/finalization", headers=headers, json={
+                    "kind": "normal", "endedAt": ended_at.isoformat(), "elapsedMs": elapsed_ms,
+                    "requiredItemIds": [row["itemId"] for row in envelopes],
+                })
+                assert finalized.status_code == 200, finalized.json()
+                started_job = client.post(f"{SESSIONS}/{sid}/analytics",
+                                          headers={**headers, "Idempotency-Key": str(uuid4())},
+                                          json={"schemaVersion": 1})
+                assert started_job.status_code == 202, started_job.json()
+                if with_clip and inc_id is not None and consent_rev is not None:
+                    assert client.put(f"{SESSIONS}/{sid}/incidents/{inc_id}", headers=headers,
+                                      params={"behaviors": "drowsiness", "startMs": 20000}).status_code == 200
+                    clip_id = str(uuid4())
+                    reg = client.put(f"{CLIPS}/{clip_id}", headers=headers, json=clip_registration(
+                        inc_id, consent_rev, capturedAt=(started_at + timedelta(seconds=20)).isoformat(),
+                    ))
+                    assert reg.status_code == 201, reg.json()
+                    assert client.put(f"{CLIPS}/{clip_id}/content", headers={**headers, "Content-Type": "video/webm"},
+                                      content=padded_webm()).status_code == 200
+                return sid
+
+            s1 = create_j7_session(j7_a_auth, j7_owner_a, j7_device_a, j7_raw_key_a, j7_key_a,
+                                   base_now - timedelta(hours=3), 120000,
+                                   with_incident=True, with_clip=True, consent_rev=j7_consent["revision"])
+            s2 = create_j7_session(j7_a_auth, j7_owner_a, j7_device_a, j7_raw_key_a, j7_key_a,
+                                   base_now - timedelta(days=2), 180000, with_incident=False)
+            s_del = create_j7_session(j7_a_auth, j7_owner_a, j7_device_a, j7_raw_key_a, j7_key_a,
+                                      base_now - timedelta(days=3), 60000, with_incident=False)
+            s_exp = create_j7_session(j7_a_auth, j7_owner_a, j7_device_a, j7_raw_key_a, j7_key_a,
+                                      base_now - timedelta(days=4), 60000, with_incident=False)
+            s_b = create_j7_session(j7_b_auth, j7_owner_b, j7_device_b, j7_raw_key_b, j7_key_b,
+                                    base_now - timedelta(hours=2), 120000, with_incident=True)
+
+            deadline = monotonic() + 45
+            for hdrs, sid in ((j7_a_auth, s1), (j7_a_auth, s2), (j7_a_auth, s_del), (j7_a_auth, s_exp), (j7_b_auth, s_b)):
+                while True:
+                    status = client.get(f"{SESSIONS}/{sid}/analytics", headers=hdrs).json()
+                    if status["state"] == "ready":
+                        break
+                    job = status.get("job") or {}
+                    if job.get("state") == "failed":
+                        import traceback
+                        from fixture.analytics_jobs import BEHAVIOR_ANALYSIS_VERSION, FORMAT_VERSION, METHOD_VERSION, canonical
+                        from fixture.analytics_worker import prepare, run_r, validate_response, R_TIMEOUT_SECONDS
+                        detail = ""
+                        try:
+                            with engine.begin() as conn:
+                                row = conn.execute(text("""
+                                    SELECT id, lease_generation, lease_until, input_revision, snapshot, scope
+                                    FROM rafiq_fixture.session_analysis_jobs WHERE id = :id
+                                """), {"id": job["jobId"]}).mappings().one()
+                            prepared = prepare(row["snapshot"], row["input_revision"], row["scope"])
+                            req = {
+                                "schemaVersion": FORMAT_VERSION, "kind": "sessionDetail", "methodVersion": METHOD_VERSION,
+                                "lease": {"jobId": str(row["id"]), "leaseGeneration": row["lease_generation"],
+                                          "leaseExpiresAt": (row["lease_until"] or datetime.now(timezone.utc)).isoformat(),
+                                          "inputRevision": row["input_revision"]},
+                                "inputs": {"session": prepared[0], "filter": row["scope"]},
+                            }
+                            raw_r = run_r(canonical(req).encode(), R_TIMEOUT_SECONDS)
+                            validate_response(
+                                raw_r, req, prepared,
+                                require_behavior_analysis="behaviorAnalysisVersion" in row["snapshot"]
+                                and row["snapshot"]["behaviorAnalysisVersion"] == BEHAVIOR_ANALYSIS_VERSION,
+                            )
+                        except Exception:
+                            detail = traceback.format_exc()
+                        raise AssertionError(f"R job failed on {sid}: {status}\n{detail}")
+                    assert monotonic() < deadline, f"Timed out waiting for R job on {sid}: {status}"
+                    sleep(0.25)
+
+            mcp_origin, mcp_client_a, mcp_client_b = _setup_j7_mcp(j7_stack)
+
+            j7_fixture = {
+                "j7A": {
+                    "ownerId": j7_owner_a,
+                    "subject": j7_subject_a,
+                    "session1": s1,
+                    "session2": s2,
+                    "sessionDelete": s_del,
+                    "sessionExpire": s_exp,
+                },
+                "j7B": {
+                    "ownerId": j7_owner_b,
+                    "subject": j7_subject_b,
+                    "sessionB": s_b,
+                },
+                "j7Signup": {
+                    "subject": j7_signup_subject,
+                },
+            }
+            j7_state["fixture"] = j7_fixture
+            j7_state["mcpOrigin"] = mcp_origin
+            j7_state["mcpClientA"] = mcp_client_a
+            j7_state["mcpClientB"] = mcp_client_b
+            log_capture.clear()
+            return j7_fixture
+
+    def _on_j7_send(payload: dict[str, object]) -> str | None:
+        provider = str(payload.get("provider"))
+        with j7_send_lock:
+            expire = j7_send_ctrl.expire
+            hold = j7_send_ctrl.hold
+            if expire:
+                j7_send_ctrl.expire = False
+            if hold:
+                j7_send_ctrl.hold = False
+                j7_send_ctrl.held = True
+                j7_send_ctrl.entered.set()
+        if expire:
+            raise ProviderLinkExpired(provider)
+        if hold:
+            j7_send_ctrl.release.wait(timeout=15)
+            with j7_send_lock:
+                j7_send_ctrl.held = False
+        return None
+
     class FixtureHandler(BaseHTTPRequestHandler):
         def send_content(self, status, content, headers=None):
             self.send_response(status)
@@ -527,6 +888,20 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                 return
             if self.path == "/fixture/j4":
                 self.send_content(200, json.dumps(setup_j4()).encode())
+                return
+            if self.path == "/fixture/j7":
+                self.send_content(200, json.dumps(setup_j7()).encode())
+                return
+            if self.path == "/fixture/j7/send-held":
+                with j7_send_lock:
+                    held = j7_send_ctrl.held
+                self.send_content(200, json.dumps({"held": held}).encode())
+                return
+            if self.path.startswith("/api/v1/connections/mcp") and j7_state:
+                driver = self.headers.get("X-RAFIQ-Fixture-Driver")
+                mcp_client = j7_state["mcpClientA"] if driver in ("j7-a", "j7-a-reauth") else j7_state["mcpClientB"]
+                resp = mcp_client.get(self.path)
+                self.send_content(resp.status_code, resp.content, resp.headers)
                 return
             if self.path.startswith("/api/v1/analysis/benchmark") and benchmark_mode != "approved":
                 driver = self.headers.get("X-RAFIQ-Fixture-Driver")
@@ -564,6 +939,75 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                     return
                 data = json.loads(self.rfile.read(size))
                 self.send_content(synthetic_recipient.receipt(client, data["index"], data["state"]), b"")
+                return
+            if self.path == "/fixture/j7/mcp-revoke":
+                setup_j7()
+                mcp_client_a = j7_state["mcpClientA"]
+                mcp_origin = j7_state["mcpOrigin"]
+                grants = mcp_client_a.get("/api/v1/connections/mcp").json()["grants"]
+                if not grants:
+                    self.send_content(404, b"{}")
+                    return
+                target_id = grants[0]["grantId"]
+                deleted = mcp_client_a.delete(f"/api/v1/connections/mcp/grants/{target_id}", headers={"Origin": mcp_origin})
+                assert deleted.status_code == 204
+                remaining = mcp_client_a.get("/api/v1/connections/mcp").json()["grants"]
+                self.send_content(200, json.dumps({"revokedGrantId": target_id, "remainingGrants": remaining}).encode())
+                return
+            if self.path == "/fixture/j7/audit":
+                setup_j7()
+                size = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(size)) if size > 0 else {}
+                forbidden = [str(item) for item in (body.get("forbidden") or []) if item]
+                logs_joined = "\n".join(log_capture.lines())
+                sensitive_hits = [item for item in forbidden if item in logs_joined]
+                with published_conditions.begin() as conn:
+                    columns = conn.execute(text("""
+                        SELECT column_name
+                        FROM information_schema.columns
+                        WHERE table_schema = 'rafiq_fixture' AND table_name = 'chat_connections'
+                        ORDER BY ordinal_position
+                    """)).scalars().all()
+                    rows = [
+                        dict(row)
+                        for row in conn.execute(text("""
+                            SELECT provider, connection_status, consent_decision,
+                                   accepted_disclosure_version, encrypted_credentials IS NOT NULL AS has_credentials
+                            FROM rafiq_fixture.chat_connections
+                            WHERE driver_id IN (:a, :b)
+                            ORDER BY driver_id, provider
+                        """), {
+                            "a": j7_state["fixture"]["j7A"]["ownerId"],
+                            "b": j7_state["fixture"]["j7B"]["ownerId"],
+                        }).mappings().all()
+                    ]
+                payload_summary = [
+                    {
+                        "provider": entry.get("provider"),
+                        "historyLength": len(entry.get("history") or []),
+                        "drivingContext": entry.get("drivingContext"),
+                    }
+                    for entry in chat_adapter.sent_payloads
+                ]
+                self.send_content(200, json.dumps({
+                    "outboundPayloads": payload_summary,
+                    "disconnectCalls": [prov for prov, _ in chat_adapter.disconnect_calls],
+                    "sensitiveLogHits": sensitive_hits,
+                    "chatConnectionColumns": list(columns),
+                    "chatConnectionRows": rows,
+                }).encode())
+                return
+            if self.path == "/fixture/j7/restore-drill":
+                setup_j7()
+                reinstated = _j7_restore_drill(
+                    client,
+                    published_conditions,
+                    j7_state["fixture"]["j7A"]["ownerId"],
+                    j7_state["fixture"]["j7B"]["ownerId"],
+                    credentials_by_driver["j7-a"],
+                    chat_adapter.disclosure_version,
+                )
+                self.send_content(200, json.dumps(reinstated).encode())
                 return
             self.relay()
 
@@ -641,9 +1085,66 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                     """))
                 self.send_content(204, b"")
                 return
+            if self.path == "/fixture/j7/adapter":
+                size = int(self.headers.get("Content-Length", "0"))
+                cfg = json.loads(self.rfile.read(size)) if size > 0 else {}
+                if "qualifiedProviders" in cfg:
+                    chat_adapter.qualified_providers = set(cfg["qualifiedProviders"])
+                if "outageProviders" in cfg:
+                    chat_adapter.outage_providers = set(cfg["outageProviders"])
+                if "allowanceExhausted" in cfg:
+                    chat_adapter.allowance_exhausted_providers = dict(cfg["allowanceExhausted"])
+                if "timeoutProviders" in cfg:
+                    chat_adapter.timeout_providers = set(cfg["timeoutProviders"])
+                if "dependencyErrorProviders" in cfg:
+                    chat_adapter.dependency_error_providers = set(cfg["dependencyErrorProviders"])
+                if "disclosureVersion" in cfg:
+                    chat_adapter.disclosure_version = str(cfg["disclosureVersion"])
+                if "disclosure" in cfg:
+                    chat_adapter.disclosure = str(cfg["disclosure"])
+                if cfg.get("resetDisclosure"):
+                    chat_adapter.disclosure_version = DEFAULT_TEST_DISCLOSURE_VERSION
+                    chat_adapter.disclosure = DEFAULT_TEST_DISCLOSURE
+                if cfg.get("resetSentPayloads"):
+                    chat_adapter.sent_payloads.clear()
+                    log_capture.clear()
+                with j7_send_lock:
+                    if "holdNextSend" in cfg:
+                        hold = bool(cfg["holdNextSend"])
+                        j7_send_ctrl.hold = hold
+                        j7_send_ctrl.held = False
+                        j7_send_ctrl.entered.clear()
+                        if hold:
+                            j7_send_ctrl.release.clear()
+                        else:
+                            j7_send_ctrl.release.set()
+                    if "expireNextSend" in cfg:
+                        j7_send_ctrl.expire = bool(cfg["expireNextSend"])
+                    use_hook = j7_send_ctrl.hold or j7_send_ctrl.expire
+                chat_adapter.on_send = _on_j7_send if use_hook else None
+                self.send_content(204, b"")
+                return
+            if self.path == "/fixture/j7/release-send":
+                with j7_send_lock:
+                    j7_send_ctrl.release.set()
+                self.send_content(204, b"")
+                return
+            if self.path == "/fixture/j7/expire-session":
+                setup_j7()
+                j7a = j7_state["fixture"]["j7A"]
+                with published_conditions.begin() as conn:
+                    conn.execute(text("""
+                        INSERT INTO rafiq_fixture.lifecycle_events (kind, reference, actor, owner_id, reason, effective_at)
+                        VALUES ('session_expiry', :ref, :actor, :owner, 'expired', clock_timestamp() - interval '1 minute')
+                    """), {"ref": j7a["sessionExpire"], "actor": j7a["subject"], "owner": j7a["ownerId"]})
+                self.send_content(204, b"")
+                return
             if self.path.startswith("/api/v1/emergency/") or (
                 self.headers.get("X-RAFIQ-Fixture-Driver") in ("supervision-a", "dispatch-a", "outcomes-a")
                 and self.path.startswith((SESSIONS + "/", DEVICE_KEYS))
+            ) or (
+                self.headers.get("X-RAFIQ-Fixture-Driver") in ("j7-a", "j7-a-reauth", "j7-b", "j7-signup")
+                and self.path.startswith(("/api/v1/connections/chat/", "/api/v1/account/"))
             ):
                 self.relay()
                 return
@@ -666,5 +1167,10 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             self.send_content(published.status_code, published.content, published.headers)
 
     port = int(getenv("RAFIQ_BROWSER_FIXTURE_PORT", "3188"))
-    with ThreadingHTTPServer((getenv("RAFIQ_BROWSER_FIXTURE_BIND", "0.0.0.0"), port), FixtureHandler) as bridge:
-        bridge.serve_forever()
+    try:
+        with ThreadingHTTPServer((getenv("RAFIQ_BROWSER_FIXTURE_BIND", "0.0.0.0"), port), FixtureHandler) as bridge:
+            bridge.serve_forever()
+    finally:
+        root_logger.removeHandler(log_capture)
+        root_logger.setLevel(previous_log_level)
+        j7_stack.close()

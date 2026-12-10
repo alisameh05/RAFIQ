@@ -622,3 +622,82 @@ def test_revoke_sharing_vs_disconnect_outage_resilience_and_mcp_independence(cha
 
         # Active MCP read/authoring grants remain completely unchanged.
         assert mcp_client.get("/api/v1/connections/mcp").json()["grants"] == initial_grants
+
+        # Conversely, revoking an MCP grant never alters an active chat connection or consent.
+        _connect_provider(client, driver_a)
+        assert client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+            "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+        }).json()["consent"] == "granted"
+        revoke_mcp = mcp_client.delete(
+            f"/api/v1/connections/mcp/grants/{initial_grants[0]['grantId']}",
+            headers={"Origin": mcp_origin},
+        )
+        assert revoke_mcp.status_code == 204
+        assert len(mcp_client.get("/api/v1/connections/mcp").json()["grants"]) == 1
+        chat_after_mcp_revoke = client.get(CHAT, headers=driver_a).json()["providers"][0]
+        assert chat_after_mcp_revoke["connection"] == "connected"
+        assert chat_after_mcp_revoke["consent"] == "granted"
+
+
+def test_unqualified_providers_leave_signup_onboarding_and_mcp_unaffected(
+    accounts, published_conditions, chat_adapter, tmp_path
+):
+    """When both chatgpt and claude are notQualified/unavailable, signup, onboarding, and MCP work cleanly."""
+    from base64 import urlsafe_b64encode
+    from hashlib import sha256
+    from fastapi.testclient import TestClient
+    from fixture.mcp_local import create_app as create_mcp_app
+
+    chat_adapter.qualified_providers.clear()
+    client, session, _ = accounts
+    _, driver = session()
+    initial = client.get(ACCOUNT, headers=driver)
+    assert initial.status_code == 200
+    assert initial.json()["status"] == "onboardingRequired"
+    assert client.put(ACCOUNT + "/controlled-use", headers=driver, json={
+        "version": "controlled-use-1", "accepted": True,
+    }).status_code == 200
+    assert client.get(ACCOUNT, headers=driver).json()["status"] == "active"
+
+    providers = client.get(CHAT, headers=driver).json()["providers"]
+    assert [(p["provider"], p["qualification"], p["connection"]) for p in providers] == [
+        ("chatgpt", "notQualified", "unavailable"),
+        ("claude", "notQualified", "unavailable"),
+    ]
+    assert client.post(f"{CHAT}/chatgpt/link", headers=driver).status_code == 409
+    assert client.post(f"{CHAT}/claude/link", headers=driver).status_code == 409
+
+    mcp_origin = "http://127.0.0.1:8765"
+    mcp_app = create_mcp_app(mcp_origin, tmp_path / "mcp_unqualified.sqlite3")
+    with TestClient(mcp_app, base_url=mcp_origin) as mcp_client:
+        assert mcp_client.post(
+            "/sign-in",
+            data={"driver": "driver-a", "continue": "/account/connections"},
+            headers={"Origin": mcp_origin},
+            follow_redirects=False,
+        ).status_code == 303
+        verifier = "unqualified-chat-mcp-verifier-00000000000001"
+        challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
+        auth_resp = mcp_client.get(
+            "/oauth/authorize",
+            params={
+                "client_id": "https://reference-client.example/metadata.json",
+                "redirect_uri": "http://127.0.0.1:8766/callback",
+                "response_type": "code",
+                "state": "unqualified-mcp-state",
+                "code_challenge_method": "S256",
+                "code_challenge": challenge,
+                "resource": mcp_origin + "/mcp",
+                "scope": "driving:read reports:author",
+            },
+            follow_redirects=False,
+        )
+        assert auth_resp.status_code == 303
+        assert mcp_client.post(
+            auth_resp.headers["location"],
+            data={"decision": "allow", "scope": ["driving:read", "reports:author"], "attempt": "0"},
+            headers={"Origin": mcp_origin},
+            follow_redirects=False,
+        ).status_code == 303
+        grants = mcp_client.get("/api/v1/connections/mcp").json()["grants"]
+        assert {g["scope"] for g in grants} == {"driving:read", "reports:author"}

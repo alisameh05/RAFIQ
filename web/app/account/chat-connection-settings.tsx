@@ -131,6 +131,7 @@ export function ChatConnectionSettings({ provider, active, generation, request }
             setLinkError('');
             setJustLinked(true);
             shouldFocusConsent.current = completed.connection === 'connected' && completed.consent !== 'granted';
+            shouldFocusConfirmed.current = completed.connection === 'connected' && completed.consent === 'granted';
             setLoad({ status: 'ready', item: completed });
             return;
           } catch (err) {
