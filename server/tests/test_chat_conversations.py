@@ -116,7 +116,11 @@ def _seed_completed_session(
         reg = client.put(
             f"{CLIPS}/{clip_id}",
             headers=headers,
-            json=clip_registration(inc_id, consent_info["revision"]),
+            json=clip_registration(
+                inc_id,
+                consent_info["revision"],
+                capturedAt=(started + timedelta(seconds=20)).isoformat(timespec="milliseconds"),
+            ),
         )
         assert reg.status_code == 201
         upload = client.put(
