@@ -99,7 +99,7 @@ export type ChatReply = {
 };
 
 export type ChatLifecycleEvent = {
-  type: 'revoked' | 'disconnected' | 'closed';
+  type: 'revoked' | 'disconnected' | 'closed' | 'reconnected';
   provider: ChatProvider;
 };
 
@@ -167,7 +167,7 @@ export function listenForChatLifecycle(onEvent: (event: ChatLifecycleEvent) => v
       if (
         data
         && typeof data === 'object'
-        && (data.type === 'revoked' || data.type === 'disconnected' || data.type === 'closed')
+        && (data.type === 'revoked' || data.type === 'disconnected' || data.type === 'closed' || data.type === 'reconnected')
         && isChatProvider(data.provider)
       ) {
         onEvent({ type: data.type, provider: data.provider });

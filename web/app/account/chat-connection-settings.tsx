@@ -9,6 +9,7 @@ import {
   hasApprovedDisclosure,
   isChatProvider,
   needsChatReconciliation,
+  notifyChatLifecycle,
   parseChatConnection,
   parseChatConnections,
   parseLinkStart,
@@ -125,6 +126,7 @@ export function ChatConnectionSettings({ provider, active, generation, request }
             );
             if (signal.aborted) return;
             clearCallbackQuery();
+            notifyChatLifecycle({ type: 'reconnected', provider: completed.provider });
             setPending('idle');
             setLinkError('');
             setJustLinked(true);

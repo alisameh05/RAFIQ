@@ -158,6 +158,11 @@ class VolatileChatStore:
         self._conversations: OrderedDict[ConversationScope, list[dict[str, str]]] = OrderedDict()
         self._closed: OrderedDict[tuple[UUID, ChatProvider, UUID], bool] = OrderedDict()
         self._provider_epochs: dict[tuple[UUID, ChatProvider], int] = {}
+        self._owners_by_subject: dict[str, UUID] = {}
+
+    def register_owner(self, *, subject: str, owner_id: UUID) -> None:
+        with self._lock:
+            self._owners_by_subject[subject] = owner_id
 
     def begin_turn(self, scope: ConversationScope) -> tuple[list[dict[str, str]], int]:
         with self._lock:
@@ -216,16 +221,28 @@ class VolatileChatStore:
             for scope in matching:
                 del self._conversations[scope]
 
+    def _clear_owner_locked(self, owner_id: UUID) -> None:
+        active_providers = {item.provider for item in self._conversations if item.owner_id == owner_id}
+        for provider in PROVIDERS:
+            provider_key = (owner_id, provider)
+            if provider_key in self._provider_epochs or provider in active_providers:
+                self._provider_epochs[provider_key] = self._provider_epochs.get(provider_key, 0) + 1
+        for scope in [item for item in self._conversations if item.owner_id == owner_id]:
+            del self._conversations[scope]
+        for close_key in [item for item in self._closed if item[0] == owner_id]:
+            del self._closed[close_key]
+        for subj in [key for key, value in self._owners_by_subject.items() if value == owner_id]:
+            del self._owners_by_subject[subj]
+
     def clear_owner(self, *, owner_id: UUID) -> None:
         with self._lock:
-            for provider in PROVIDERS:
-                provider_key = (owner_id, provider)
-                if provider_key in self._provider_epochs:
-                    self._provider_epochs[provider_key] += 1
-            for scope in [item for item in self._conversations if item.owner_id == owner_id]:
-                del self._conversations[scope]
-            for close_key in [item for item in self._closed if item[0] == owner_id]:
-                del self._closed[close_key]
+            self._clear_owner_locked(owner_id)
+
+    def clear_subject(self, *, subject: str) -> None:
+        with self._lock:
+            owner_id = self._owners_by_subject.pop(subject, None)
+            if owner_id is not None:
+                self._clear_owner_locked(owner_id)
 
 
 @dataclass(frozen=True)
@@ -580,9 +597,9 @@ def dispatch_to_provider(
             "Chat allowance reached for this provider",
             headers=headers,
         ) from None
-    except ProviderTimeout:
+    except (ProviderTimeout, TimeoutError):
         raise ChatProblem(504, "dependency_timeout", "Provider request timed out") from None
-    except (ProviderDependencyError, ChatProviderError):
+    except (ProviderDependencyError, ChatProviderError, Exception):
         raise ChatProblem(502, "dependency_error", "Provider request failed") from None
 
     trimmed = reply_text.strip()
