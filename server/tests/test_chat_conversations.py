@@ -468,11 +468,7 @@ def test_server_allowlist_multi_turn_continuity_and_owner_isolation(chat_drivers
     assert "cannot start or submit reports" in report_turn.json()["reply"]
     assert client.get(ACCOUNT + "/preferences", headers=driver_a).json()["warningVisibility"] == "enhanced"
 
-    # Driver B calling closeChat with Driver A's conversationId cannot clear Driver A's conversation.
-    assert client.delete(f"{CHAT}/chatgpt/conversations/{conv_a}", headers=driver_b).status_code == 204
-    assert client.delete(f"{CHAT}/chatgpt/conversations/not-a-uuid", headers=driver_a).status_code == 422
-
-    # Close chat discards volatile history and prevents reuse of the closed conversationId.
+    # Close chat discards volatile history and prevents reuse of the closed conversationId for that owner.
     assert client.delete(f"{CHAT}/chatgpt/conversations/{conv_a}", headers=driver_a).status_code == 204
     assert client.post(
         f"{CHAT}/chatgpt/messages",
@@ -487,6 +483,23 @@ def test_server_allowlist_multi_turn_continuity_and_owner_isolation(chat_drivers
         json={"conversationId": conv_a, "message": "Still open for B?"},
     )
     assert b_followup.status_code == 200
+    assert len(adapter.sent_payloads[-1]["history"]) == 2
+
+    # Driver B calling closeChat with Driver A's conversationId cannot clear Driver A's conversation.
+    conv_a_2 = str(uuid4())
+    assert client.post(
+        f"{CHAT}/chatgpt/messages",
+        headers=driver_a,
+        json={"conversationId": conv_a_2, "message": "Start second conversation"},
+    ).status_code == 200
+    assert client.delete(f"{CHAT}/chatgpt/conversations/{conv_a_2}", headers=driver_b).status_code == 204
+    assert client.delete(f"{CHAT}/chatgpt/conversations/not-a-uuid", headers=driver_a).status_code == 422
+    a_2_followup = client.post(
+        f"{CHAT}/chatgpt/messages",
+        headers=driver_a,
+        json={"conversationId": conv_a_2, "message": "Follow up after foreign close attempt"},
+    )
+    assert a_2_followup.status_code == 200
     assert len(adapter.sent_payloads[-1]["history"]) == 2
 
 
