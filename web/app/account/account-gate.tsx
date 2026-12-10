@@ -152,6 +152,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const [settingsAccountId, setSettingsAccountId] = useState<string>();
   const [privacyEmail, setPrivacyEmail] = useState('');
   const confirmingAccountDeletion = useRef(false);
+  const endingSession = useRef(false);
   const [sessionReadsActive, setSessionReadsActive] = useState(true);
   const [privateReadGeneration, setPrivateReadGeneration] = useState(0);
   const [conditions, setConditions] = useState<Conditions | null>(null);
@@ -371,6 +372,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     setSettingsAccountId(undefined);
     setPrivacyEmail('');
     inFlight.current = false;
+    endingSession.current = false;
     setVerified(false);
     setProfile(null);
     if (next !== 'unavailable' && next !== 'checking') {
@@ -484,6 +486,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       if (target === 'dashboard') sessionStorage.removeItem(returnKey);
       setSyntheticDispatch(monitoringFixture && context.syntheticDispatch === true);
       if (target === 'session') {
+        if (endingSession.current) return;
         const mode = context.operatingMode;
         if (mode !== undefined && mode !== 'stationary' && mode !== 'supervised') throw new Error();
         const admitted = admittedSupervision.current;
@@ -750,6 +753,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     const signal = requestScope.current?.signal;
     const accountId = currentAccount.current;
     if (!signal || signal.aborted || !accountId) return;
+    if (view === 'privacy' && confirmingAccountDeletion.current) return;
+    if (view === 'session' && endingSession.current) return;
     try {
       if (isSettingsEntry(view)) {
         await recheckSettings(view, accountId, signal);
@@ -759,6 +764,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       }
     } catch (error) {
       if (view === 'privacy' && confirmingAccountDeletion.current) return;
+      if (view === 'session' && endingSession.current) return;
       if (!signal.aborted && !showAccessProblem(error)) clearPrivateView('unavailable');
     }
   });
@@ -880,6 +886,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         boundDeviceId={contextDeviceId} fixture={monitoringFixture} supervised={supervision === 'supervised'}
         syntheticDispatch={syntheticDispatch}
         request={request as GateRequest} headingRef={heading}
+        onEndingChange={(active) => { endingSession.current = active; }}
         onEnded={(sessionId) => window.location.assign(sessionHref('summary', sessionId))} />
         : <>
           <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>

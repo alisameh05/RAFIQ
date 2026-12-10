@@ -792,6 +792,83 @@ test('EME-02 supervisor authorization does not survive a reload or transfer to a
   await expect(main.getByRole('button', { name: 'Authorize supervisor' })).toHaveCount(0);
 });
 
+test('EME-02 keeps finalization active when destination recheck overlaps supervised session end', async ({ page }) => {
+  await signInFixture(page, 'eme02-end-race');
+  await installCamera(page, 'granted');
+  await page.clock.install();
+  const { ends } = await routeApi(page);
+  let holdRecheck = false;
+  let markRecheckInFlight!: () => void;
+  const recheckInFlight = new Promise<void>((resolve) => { markRecheckInFlight = resolve; });
+  let releaseRecheck!: () => void;
+  await page.route(accountApi + '/session-context**', async (route) => {
+    const request = route.request();
+    if (request.method() === 'GET' && holdRecheck) {
+      holdRecheck = false;
+      const url = new URL(request.url());
+      await new Promise<void>((done) => { releaseRecheck = done; markRecheckInFlight(); });
+      return route.fulfill({
+        headers: corsHeaders,
+        json: {
+          destination: 'session',
+          accountId: syntheticAccount,
+          acceptedVersion: 'controlled-use-1',
+          sessionId: url.searchParams.get('sessionId'),
+          state: 'ended',
+          operatingMode: 'supervised',
+        },
+      });
+    }
+    return route.fallback();
+  });
+
+  await page.goto(origin + '/account/readiness');
+  const main = page.getByRole('main');
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await main.getByRole('radio', { name: 'Supervised simulator' }).check();
+  await main.getByRole('button', { name: 'Authorize supervisor' }).click();
+  await main.getByRole('button', { name: 'Start session' }).click();
+  await expect(main.getByRole('heading', { name: 'Monitoring session' })).toBeVisible();
+  await expect(main.getByText('Supervisor authorized for this session.')).toBeVisible();
+
+  holdRecheck = true;
+  await page.clock.runFor(10_500);
+  await recheckInFlight;
+
+  let rechecksDuringEnd = 0;
+  let markFinalizationPending!: () => void;
+  const finalizationPending = new Promise<void>((resolve) => { markFinalizationPending = resolve; });
+  let releaseFinalization!: () => void;
+  await page.route(sessionsApi + '/**', async (route) => {
+    const request = route.request();
+    if (request.method() === 'PUT' && request.url().endsWith('/finalization')) {
+      await new Promise<void>((done) => { releaseFinalization = done; markFinalizationPending(); });
+    }
+    return route.fallback();
+  });
+  await page.route(accountApi + '/session-context**', (route) => {
+    if (route.request().method() === 'GET' && new URL(route.request().url()).searchParams.get('destination') === 'session') {
+      rechecksDuringEnd += 1;
+    }
+    return route.fallback();
+  });
+
+  await main.getByRole('button', { name: 'End session' }).press('Enter');
+  await main.getByRole('dialog').getByRole('button', { name: 'End session' }).press('Enter');
+  await page.clock.runFor(2_000);
+  await finalizationPending;
+
+  releaseRecheck();
+  await page.clock.runFor(8_500);
+  await expect(main.getByRole('heading', { name: 'Supervised session interrupted' })).toHaveCount(0);
+  expect(rechecksDuringEnd).toBe(0);
+
+  releaseFinalization();
+  await page.clock.resume();
+  await expect.poll(() => ends.length, { timeout: 15_000 }).toBe(1);
+  await expect(main.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+});
+
 test('EME-02 authenticates supervised admission and recovery through PostgreSQL', async ({ page, request }) => {
   test.skip(!durableReviewApi, 'Requires the authenticated PostgreSQL browser fixture.');
   const token = await signInFixture(page, 'eme02-durable');
