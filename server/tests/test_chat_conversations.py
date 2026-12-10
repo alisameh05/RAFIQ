@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import os
 from uuid import uuid4
 
@@ -392,7 +393,7 @@ def test_server_allowlist_multi_turn_continuity_and_owner_isolation(chat_drivers
         {"role": "assistant", "content": first_body["reply"]},
     ]
 
-    # Foreign, incomplete, expired, deleted, and unknown sessionIds are denied neutrally with 404.
+    # Foreign, mixed, incomplete, expired, deleted, and unknown sessionIds are denied neutrally with 404.
     expired_session_a, _ = _seed_completed_session(client, driver_a, owner_a, migrate, with_analytics=False)
     with migrate.begin() as conn:
         conn.execute(text("""
@@ -400,11 +401,17 @@ def test_server_allowlist_multi_turn_continuity_and_owner_isolation(chat_drivers
             VALUES ('session_expiry', :ref, :actor, :owner, 'expired', clock_timestamp() - interval '1 minute')
         """), {"ref": expired_session_a, "actor": subject_a, "owner": owner_a})
 
-    for bad_id in (session_b, active_session_a, expired_session_a, str(uuid4())):
+    for bad_ids in (
+        [session_b],
+        [session_a, session_b],
+        [active_session_a],
+        [expired_session_a],
+        [str(uuid4())],
+    ):
         denied = client.post(
             f"{CHAT}/chatgpt/messages",
             headers=driver_a,
-            json={"conversationId": conv_a, "message": "Check session", "sessionIds": [bad_id]},
+            json={"conversationId": conv_a, "message": "Check session", "sessionIds": bad_ids},
         )
         assert denied.status_code == 404
         assert denied.json()["code"] == "resource_unavailable"
@@ -437,6 +444,10 @@ def test_server_allowlist_multi_turn_continuity_and_owner_isolation(chat_drivers
     assert report_turn.status_code == 200
     assert "cannot start or submit reports" in report_turn.json()["reply"]
     assert client.get(ACCOUNT + "/preferences", headers=driver_a).json()["warningVisibility"] == "enhanced"
+
+    # Driver B calling closeChat with Driver A's conversationId cannot clear Driver A's conversation.
+    assert client.delete(f"{CHAT}/chatgpt/conversations/{conv_a}", headers=driver_b).status_code == 204
+    assert client.delete(f"{CHAT}/chatgpt/conversations/not-a-uuid", headers=driver_a).status_code == 422
 
     # Close chat discards volatile history and prevents reuse of the closed conversationId.
     assert client.delete(f"{CHAT}/chatgpt/conversations/{conv_a}", headers=driver_a).status_code == 204
@@ -537,3 +548,72 @@ def test_inflight_close_revoke_and_session_deletion_suppress_replies(chat_driver
     )
     assert after_delete.status_code == 200
     assert after_delete.json()["scope"] == []
+
+
+def test_credential_and_consent_version_isolation_and_zero_app_logging(chat_drivers, caplog):
+    client, _, _, _, adapter, (_, driver_a), _ = chat_drivers
+    _setup_consented_driver(client, driver_a)
+    conv_id = str(uuid4())
+    secret_question = "Sensitive driver question about drowsiness"
+
+    with caplog.at_level(logging.DEBUG):
+        first = client.post(
+            f"{CHAT}/chatgpt/messages",
+            headers=driver_a,
+            json={"conversationId": conv_id, "message": secret_question},
+        )
+        assert first.status_code == 200
+        assert secret_question not in caplog.text
+        assert first.json()["reply"] not in caplog.text
+        assert "local-test-chatgpt-primary" not in caplog.text
+
+    # Disclosure version update forces fresh consent and clears/isolates prior turns.
+    adapter.disclosure_version = "chat-disclosure-2"
+    adapter.disclosure = "Updated disclosure terms."
+    assert client.post(
+        f"{CHAT}/chatgpt/messages", headers=driver_a, json={"conversationId": conv_id, "message": "Follow-up"}
+    ).status_code == 409
+    assert client.put(
+        f"{CHAT}/chatgpt/consent",
+        headers=driver_a,
+        json={"decision": "grant", "disclosureVersion": "chat-disclosure-2"},
+    ).status_code == 200
+    after_consent_change = client.post(
+        f"{CHAT}/chatgpt/messages",
+        headers=driver_a,
+        json={"conversationId": conv_id, "message": "After consent update"},
+    )
+    assert after_consent_change.status_code == 200
+    assert adapter.sent_payloads[-1]["history"] == []
+
+    # Reconnecting (replacing credential generation) clears/isolates prior turns.
+    _connect_provider(client, driver_a, provider="chatgpt", code="local_test_secondary_ok")
+    assert client.put(
+        f"{CHAT}/chatgpt/consent",
+        headers=driver_a,
+        json={"decision": "grant", "disclosureVersion": "chat-disclosure-2"},
+    ).status_code == 200
+    after_cred_change = client.post(
+        f"{CHAT}/chatgpt/messages",
+        headers=driver_a,
+        json={"conversationId": conv_id, "message": "After credential change"},
+    )
+    assert after_cred_change.status_code == 200
+    assert adapter.sent_payloads[-1]["history"] == []
+
+
+@pytest.mark.hosted_chat
+@pytest.mark.parametrize("accounts", ["hosted-validation", None], indirect=True)
+def test_hosted_mode_rejects_chat_messages_even_with_local_test_row(accounts, published_conditions):
+    client, session, _ = accounts
+    _, headers = session()
+    assert client.put(ACCOUNT + "/controlled-use", headers=headers, json={
+        "version": "controlled-use-1", "accepted": True,
+    }).status_code == 200
+    resp = client.post(
+        f"{CHAT}/chatgpt/messages",
+        headers=headers,
+        json={"conversationId": str(uuid4()), "message": "Hello"},
+    )
+    assert resp.status_code == 409
+    assert resp.json()["code"] == "provider_not_qualified"

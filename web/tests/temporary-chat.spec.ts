@@ -278,6 +278,8 @@ test('D26 Temporary chat supports starters, multiline composer, multi-turn follo
   const firstReply = page.getByRole('log', { name: 'Temporary conversation' }).locator('[data-chat-turn="reply"]').first();
   await expect(firstReply).toContainText('ChatGPT reply');
   await expect(firstReply).toContainText('incidents/hour');
+  await expect(firstReply).toHaveClass(/chat-reply-enter/);
+  expect(await firstReply.evaluate((el) => getComputedStyle(el).animationName)).toBe('chat-reply-fade');
 
   // Sessions used disclosure expands and links only to accessible sessions.
   const sessionsDisclosure = firstReply.locator('details.chat-sessions-used');
@@ -294,6 +296,8 @@ test('D26 Temporary chat supports starters, multiline composer, multi-turn follo
   await sendBtn.click();
   const secondReply = page.locator('[data-chat-turn="reply"]').nth(1);
   await expect(secondReply).toContainText('Empty scope check.');
+  await expect(secondReply).toHaveClass(/chat-reply-enter/);
+  await expect(firstReply).not.toHaveClass(/chat-reply-enter/);
   await secondReply.locator('details.chat-sessions-used summary').click();
   await expect(secondReply).toContainText('No eligible completed sessions were included for this reply.');
 
@@ -454,6 +458,28 @@ test('D26 handles retryable failures, ambiguous timeouts, allowance limits, expi
   // Unqualified provider cannot open chat.
   await page.goto(origin + '/account/chat?provider=claude');
   await expect(page.getByRole('heading', { name: 'Claude is not yet available in RAFIQ' })).toBeVisible();
+
+  // Sign-out clears active conversation and suppresses late replies.
+  await page.goto(origin + '/account/chat?provider=chatgpt');
+  await page.getByLabel('Your question').fill('Question before sign-out');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.locator('[data-chat-turn="reply"]').first()).toBeVisible();
+  holdNextSend(state);
+  await page.getByLabel('Your question').fill('Question during sign-out');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByLabel('Your question').fill('Unsent draft before sign-out');
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel('rafiq-private-access');
+    channel.postMessage({ type: 'signedOut', sessionId: 'sess_chat-b' });
+    channel.close();
+  });
+  await expect(page.getByRole('heading', { name: 'Sign in to continue' })).toBeVisible();
+  await expect(page.locator('[data-chat-turn]')).toHaveCount(0);
+  await expect(page.getByLabel('Your question')).toHaveCount(0);
+  state.releaseHeldSend?.();
+  await page.waitForTimeout(100);
+  await expect(page.getByRole('heading', { name: 'Sign in to continue' })).toBeVisible();
+  await expect(page.locator('[data-chat-turn]')).toHaveCount(0);
   expect(state.preferencesPutCalls).toBe(0);
   expect(state.contactsPostCalls).toBe(0);
 });

@@ -263,6 +263,7 @@ export function TemporaryChat({
   const conversationIdRef = useRef<string>(createUuid());
   const chatEpochRef = useRef(0);
   const sendControllerRef = useRef<AbortController | null>(null);
+  const activeDisclosureVersionRef = useRef<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -332,12 +333,20 @@ export function TemporaryChat({
       }
       const nextGate = gateFromConnection(item);
       if (nextGate.kind !== 'ready') {
+        activeDisclosureVersionRef.current = null;
         if (turns.length > 0 || inFlightTurnId) {
           resetVolatileConversation();
         }
         setAccess(nextGate);
         return;
       }
+      if (
+        activeDisclosureVersionRef.current !== null
+        && activeDisclosureVersionRef.current !== item.disclosureVersion
+      ) {
+        resetVolatileConversation();
+      }
+      activeDisclosureVersionRef.current = item.disclosureVersion;
       setAccess(nextGate);
       try {
         const page = parseSessionList(await request('/sessions?limit=50', signal));

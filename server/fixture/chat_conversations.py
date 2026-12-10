@@ -19,7 +19,6 @@ from sqlalchemy.engine import Connection
 
 from fixture.analytics import analytics_status
 from fixture.analytics_jobs import (
-    ANALYTICS_SCHEMA_REVISIONS,
     RESULT_VERSION,
     add_full_session_units,
     read_analysis,
@@ -44,7 +43,7 @@ from fixture.chat_connections import (
     parse_provider,
 )
 from fixture.data_lifecycle import session_eligibility
-from fixture.database import schema_revision
+from fixture.database import ANALYTICS_SCHEMA_REVISIONS, schema_revision
 from fixture.sessions import timestamp
 from fixture.sync import FIXTURE_WRAP_KEY, decode_token
 
@@ -53,7 +52,7 @@ MAX_CONVERSATIONS = 512
 MAX_CLOSED_TOMBSTONES = 2048
 MAX_MESSAGES_PER_CONVERSATION = 100
 MAX_EVENTS_PER_SESSION = 50
-DEFAULT_AUTO_SESSIONS = 4
+DEFAULT_AUTO_SESSIONS = 10
 
 METRIC_METHODS: dict[str, tuple[str, str]] = {
     "monitoredMs": ("ms", "monitoredIntervals"),
