@@ -1068,6 +1068,7 @@ def test_chat_backup_restore_non_resurrection_with_dat03_lifecycle(chat_drivers,
             snapshot = {}
             for table, where in (
                 ("driver_accounts", "id IN (:a, :b, :d)"),
+                ("device_keys", "driver_id IN (:a, :b, :d)"),
                 ("sessions", "driver_id IN (:a, :b, :d)"),
                 ("chat_connections", "driver_id IN (:a, :b, :d)"),
                 ("chat_link_states", "driver_id IN (:a, :b, :d) AND consumed_at IS NULL"),
@@ -1117,11 +1118,13 @@ def test_chat_backup_restore_non_resurrection_with_dat03_lifecycle(chat_drivers,
                              {"a": owner_a, "b": owner_b, "d": owner_del})
                 conn.execute(text("DELETE FROM rafiq_fixture.sessions WHERE driver_id IN (:a, :b, :d)"),
                              {"a": owner_a, "b": owner_b, "d": owner_del})
+                conn.execute(text("DELETE FROM rafiq_fixture.device_keys WHERE driver_id IN (:a, :b, :d)"),
+                             {"a": owner_a, "b": owner_b, "d": owner_del})
                 conn.execute(text("DELETE FROM rafiq_fixture.driver_accounts WHERE id IN (:a, :b, :d)"),
                              {"a": owner_a, "b": owner_b, "d": owner_del})
 
                 restored = json.loads(backup_path.read_text(encoding="utf-8"))
-                for table in ("driver_accounts", "sessions", "chat_connections", "chat_link_states"):
+                for table in ("driver_accounts", "device_keys", "sessions", "chat_connections", "chat_link_states"):
                     for row in restored[table]:
                         conn.execute(text(f"""
                             INSERT INTO rafiq_fixture.{table}
