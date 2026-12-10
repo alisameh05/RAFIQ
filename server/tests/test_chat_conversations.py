@@ -229,7 +229,14 @@ def test_chat_messages_validation_auth_and_provider_gates(chat_drivers):
     ).status_code == 404
     assert client.post(
         f"{CHAT}/claude/messages", headers=driver_a, json={"conversationId": conv_id, "message": "Hello"}
-    ).status_code == 409
+    ).status_code == 404
+    adapter.qualified_providers.discard("chatgpt")
+    try:
+        assert client.post(
+            f"{CHAT}/chatgpt/messages", headers=driver_a, json={"conversationId": conv_id, "message": "Hello"}
+        ).status_code == 409
+    finally:
+        adapter.qualified_providers.add("chatgpt")
 
     # Disconnected and unconsented states rejected cleanly.
     disconnected = client.post(
@@ -1033,15 +1040,17 @@ def test_chat_backup_restore_non_resurrection_with_dat03_lifecycle(chat_drivers,
     from fixture.lifecycle_operator import begin_recovery, reopen_reads, replay_batch
 
     client, session, engine, migrate, adapter, (subject_a, driver_a), (subject_b, driver_b) = chat_drivers
-    adapter.qualified_providers.add("claude")
     backup_path = tmp_path / "chat-dat03-backup.json"
     try:
         owner_a = client.get(ACCOUNT, headers=driver_a).json()["accountId"]
         owner_b = client.get(ACCOUNT, headers=driver_b).json()["accountId"]
+        subject_c, driver_c = session()
         subject_del, driver_del = session()
-        assert client.put(ACCOUNT + "/controlled-use", headers=driver_del, json={
-            "version": "controlled-use-1", "accepted": True,
-        }).status_code == 200
+        for headers in (driver_c, driver_del):
+            assert client.put(ACCOUNT + "/controlled-use", headers=headers, json={
+                "version": "controlled-use-1", "accepted": True,
+            }).status_code == 200
+        owner_c = client.get(ACCOUNT, headers=driver_c).json()["accountId"]
         owner_del = client.get(ACCOUNT, headers=driver_del).json()["accountId"]
 
         session_a_deleted, _ = _seed_completed_session(client, driver_a, owner_a, migrate, with_analytics=True)
@@ -1049,33 +1058,27 @@ def test_chat_backup_restore_non_resurrection_with_dat03_lifecycle(chat_drivers,
         session_a_kept, _ = _seed_completed_session(client, driver_a, owner_a, migrate, with_analytics=True)
         session_b, _ = _seed_completed_session(client, driver_b, owner_b, migrate, with_analytics=True)
 
-        # Driver A connects & consents both ChatGPT and Claude; Driver Del and Driver B connect & consent ChatGPT.
-        for headers in (driver_a, driver_b, driver_del):
+        # Drivers A, B, C, and Del connect & consent ChatGPT.
+        for headers in (driver_a, driver_b, driver_c, driver_del):
             _setup_consented_driver(client, headers)
-        _connect_provider(client, driver_a, provider="claude")
-        assert client.put(
-            f"{CHAT}/claude/consent",
-            headers=driver_a,
-            json={"decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION},
-        ).status_code == 200
 
         # Also create an unconsumed link state for Driver B to confirm restore invalidates stale pending link states.
-        stale_link_url = client.post(f"{CHAT}/claude/link", headers=driver_b).json()["authorizationUrl"]
+        stale_link_url = client.post(f"{CHAT}/chatgpt/link", headers=driver_b).json()["authorizationUrl"]
         stale_state = stale_link_url.split("state=")[1].split("&")[0]
 
         # Capture pre-revocation, pre-disconnect, pre-suspension, pre-deletion backup snapshot.
         with migrate.begin() as conn:
             snapshot = {}
             for table, where in (
-                ("driver_accounts", "id IN (:a, :b, :d)"),
-                ("device_keys", "driver_id IN (:a, :b, :d)"),
-                ("sessions", "driver_id IN (:a, :b, :d)"),
-                ("chat_connections", "driver_id IN (:a, :b, :d)"),
-                ("chat_link_states", "driver_id IN (:a, :b, :d) AND consumed_at IS NULL"),
+                ("driver_accounts", "id IN (:a, :b, :c, :d)"),
+                ("device_keys", "driver_id IN (:a, :b, :c, :d)"),
+                ("sessions", "driver_id IN (:a, :b, :c, :d)"),
+                ("chat_connections", "driver_id IN (:a, :b, :c, :d)"),
+                ("chat_link_states", "driver_id IN (:a, :b, :c, :d) AND consumed_at IS NULL"),
             ):
                 snapshot[table] = conn.execute(text(f"""
                     SELECT row_to_json(record) FROM rafiq_fixture.{table} record WHERE {where}
-                """), {"a": owner_a, "b": owner_b, "d": owner_del}).scalars().all()
+                """), {"a": owner_a, "b": owner_b, "c": owner_c, "d": owner_del}).scalars().all()
         backup_path.write_text(json.dumps(snapshot), encoding="utf-8")
 
         # Post-backup lifecycle events:
@@ -1085,8 +1088,8 @@ def test_chat_backup_restore_non_resurrection_with_dat03_lifecycle(chat_drivers,
             headers=driver_a,
             json={"decision": "revoke", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION},
         ).status_code == 200
-        # 2. Disconnect Claude for Driver A.
-        assert client.delete(f"{CHAT}/claude", headers=driver_a).status_code == 204
+        # 2. Disconnect ChatGPT for Driver C.
+        assert client.delete(f"{CHAT}/chatgpt", headers=driver_c).status_code == 204
         # 3. Delete one session and expire another for Driver A.
         assert client.delete(f"/api/v1/sessions/{session_a_deleted}", headers=driver_a).status_code == 204
         with migrate.begin() as conn:
@@ -1112,16 +1115,16 @@ def test_chat_backup_restore_non_resurrection_with_dat03_lifecycle(chat_drivers,
 
             with migrate.begin() as conn:
                 conn.execute(text("SELECT set_config('rafiq.lifecycle_replay', 'on', true)"))
-                conn.execute(text("DELETE FROM rafiq_fixture.chat_link_states WHERE driver_id IN (:a, :b, :d)"),
-                             {"a": owner_a, "b": owner_b, "d": owner_del})
-                conn.execute(text("DELETE FROM rafiq_fixture.chat_connections WHERE driver_id IN (:a, :b, :d)"),
-                             {"a": owner_a, "b": owner_b, "d": owner_del})
-                conn.execute(text("DELETE FROM rafiq_fixture.sessions WHERE driver_id IN (:a, :b, :d)"),
-                             {"a": owner_a, "b": owner_b, "d": owner_del})
-                conn.execute(text("DELETE FROM rafiq_fixture.device_keys WHERE driver_id IN (:a, :b, :d)"),
-                             {"a": owner_a, "b": owner_b, "d": owner_del})
-                conn.execute(text("DELETE FROM rafiq_fixture.driver_accounts WHERE id IN (:a, :b, :d)"),
-                             {"a": owner_a, "b": owner_b, "d": owner_del})
+                conn.execute(text("DELETE FROM rafiq_fixture.chat_link_states WHERE driver_id IN (:a, :b, :c, :d)"),
+                             {"a": owner_a, "b": owner_b, "c": owner_c, "d": owner_del})
+                conn.execute(text("DELETE FROM rafiq_fixture.chat_connections WHERE driver_id IN (:a, :b, :c, :d)"),
+                             {"a": owner_a, "b": owner_b, "c": owner_c, "d": owner_del})
+                conn.execute(text("DELETE FROM rafiq_fixture.sessions WHERE driver_id IN (:a, :b, :c, :d)"),
+                             {"a": owner_a, "b": owner_b, "c": owner_c, "d": owner_del})
+                conn.execute(text("DELETE FROM rafiq_fixture.device_keys WHERE driver_id IN (:a, :b, :c, :d)"),
+                             {"a": owner_a, "b": owner_b, "c": owner_c, "d": owner_del})
+                conn.execute(text("DELETE FROM rafiq_fixture.driver_accounts WHERE id IN (:a, :b, :c, :d)"),
+                             {"a": owner_a, "b": owner_b, "c": owner_c, "d": owner_del})
 
                 restored = json.loads(backup_path.read_text(encoding="utf-8"))
                 for table in ("driver_accounts", "device_keys", "sessions", "chat_connections", "chat_link_states"):
@@ -1153,37 +1156,36 @@ def test_chat_backup_restore_non_resurrection_with_dat03_lifecycle(chat_drivers,
                 {"d": owner_del},
             ).scalar_one() == 0
 
-        # - Verify Driver A's restored chat_connections reapplied ChatGPT revoke and Claude disconnect.
+        # - Verify restored chat_connections reapplied Driver A revoke and Driver C disconnect.
         with migrate.begin() as conn:
             rows = {
-                r["provider"]: r
+                r["driver_id"]: r
                 for r in conn.execute(text("""
-                    SELECT provider, connection_status, consent_decision, encrypted_credentials
-                    FROM rafiq_fixture.chat_connections WHERE driver_id = :a
-                """), {"a": owner_a}).mappings().all()
+                    SELECT driver_id, provider, connection_status, consent_decision, encrypted_credentials
+                    FROM rafiq_fixture.chat_connections WHERE driver_id IN (:a, :c)
+                """), {"a": owner_a, "c": owner_c}).mappings().all()
             }
-            assert rows["chatgpt"]["connection_status"] == "connected"
-            assert rows["chatgpt"]["consent_decision"] == "revoked"
-            assert rows["claude"]["connection_status"] == "disconnected"
-            assert rows["claude"]["consent_decision"] == "revoked"
-            assert rows["claude"]["encrypted_credentials"] is None
+            assert rows[owner_a]["connection_status"] == "connected"
+            assert rows[owner_a]["consent_decision"] == "revoked"
+            assert rows[owner_c]["connection_status"] == "disconnected"
+            assert rows[owner_c]["consent_decision"] == "revoked"
+            assert rows[owner_c]["encrypted_credentials"] is None
 
-        # - Even if Driver A is later reinstated, revoked ChatGPT, disconnected Claude, and deleted/expired sessions remain enforced!
+        # - Even if Driver A is later reinstated, revoked Driver A, disconnected Driver C, and deleted/expired sessions remain enforced!
         with migrate.begin() as conn:
             conn.execute(
                 text("UPDATE rafiq_fixture.driver_accounts SET restricted = false WHERE id = :owner"),
                 {"owner": owner_a},
             )
-        reinstated_providers = {
-            item["provider"]: item for item in client.get(CHAT, headers=driver_a).json()["providers"]
-        }
-        assert reinstated_providers["chatgpt"]["consent"] == "revoked"
-        assert reinstated_providers["claude"]["connection"] == "disconnected"
+        reinstated_a = client.get(CHAT, headers=driver_a).json()["providers"][0]
+        reinstated_c = client.get(CHAT, headers=driver_c).json()["providers"][0]
+        assert reinstated_a["consent"] == "revoked"
+        assert reinstated_c["connection"] == "disconnected"
         assert client.post(
             f"{CHAT}/chatgpt/messages", headers=driver_a, json={"conversationId": str(uuid4()), "message": "After revoke"}
         ).json()["code"] == "consent_revoked"
         assert client.post(
-            f"{CHAT}/claude/messages", headers=driver_a, json={"conversationId": str(uuid4()), "message": "After disconnect"}
+            f"{CHAT}/chatgpt/messages", headers=driver_c, json={"conversationId": str(uuid4()), "message": "After disconnect"}
         ).json()["code"] == "connection_required"
 
         # Re-consent ChatGPT for Driver A and verify deleted & expired sessions stay excluded from context and Sessions list!
@@ -1210,7 +1212,7 @@ def test_chat_backup_restore_non_resurrection_with_dat03_lifecycle(chat_drivers,
 
         # - Restored unconsumed link state for Driver B was invalidated on reopen.
         assert client.post(
-            f"{CHAT}/claude/link/completion",
+            f"{CHAT}/chatgpt/link/completion",
             headers=driver_b,
             json={"state": stale_state, "code": "local_test_primary_ok"},
         ).status_code == 409
@@ -1224,6 +1226,5 @@ def test_chat_backup_restore_non_resurrection_with_dat03_lifecycle(chat_drivers,
         assert b_reply.status_code == 200
         assert b_reply.json()["scope"] == [session_b]
     finally:
-        adapter.qualified_providers.discard("claude")
         if backup_path.exists():
             backup_path.unlink()

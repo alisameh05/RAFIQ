@@ -37,7 +37,7 @@ The current MCP read returns the endpoint and active grants. The grant schema ha
 
 ## Optional chat providers
 
-Give the provider card a name and three visible label–value rows. Use the provider response as the state authority. The contract supports up to two providers. Use ChatGPT and Claude as design fixtures and label qualified examples as illustrative until RAFIQ verifies each integration. Use the provider name in text. Add a provider logo only with an approved asset. [Qualification requirements](../../PRD.md#89-optional-chat-provider-qualification) · [D25 consent flow](../../SCREENS.md#d25-chat-connection-and-consent)
+Give the provider card a name and three visible label–value rows. Use the provider response as the state authority. The contract supports ChatGPT as the optional chat provider; use ChatGPT as the design fixture and label qualified examples as illustrative until RAFIQ verifies the integration. Use the provider name in text. Add a provider logo only with an approved asset. [Qualification requirements](../../PRD.md#89-optional-chat-provider-qualification) · [D25 consent flow](../../SCREENS.md#d25-chat-connection-and-consent)
 
 | Row | Text values |
 | --- | --- |

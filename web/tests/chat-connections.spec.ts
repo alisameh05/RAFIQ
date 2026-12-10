@@ -10,7 +10,7 @@ import {
 } from './analysis-fixture';
 
 type ProviderState = {
-  provider: 'chatgpt' | 'claude';
+  provider: 'chatgpt';
   qualification: 'qualified' | 'notQualified';
   connection: 'connected' | 'disconnected' | 'expired' | 'unavailable';
   consent: 'required' | 'granted' | 'revoked';
@@ -269,14 +269,6 @@ test('D23 and D25 manage optional chat provider status, linking, owner isolation
       a: [
         {
           provider: 'chatgpt',
-          qualification: 'qualified',
-          connection: 'disconnected',
-          consent: 'required',
-          disclosureVersion: DISCLOSURE_VERSION,
-          disclosure: DISCLOSURE_TEXT,
-        },
-        {
-          provider: 'claude',
           qualification: 'notQualified',
           connection: 'unavailable',
           consent: 'required',
@@ -292,14 +284,6 @@ test('D23 and D25 manage optional chat provider status, linking, owner isolation
           consent: 'required',
           disclosureVersion: DISCLOSURE_VERSION,
           disclosure: DISCLOSURE_TEXT,
-        },
-        {
-          provider: 'claude',
-          qualification: 'notQualified',
-          connection: 'unavailable',
-          consent: 'required',
-          disclosureVersion: null,
-          disclosure: null,
         },
       ],
     },
@@ -394,18 +378,28 @@ test('D23 and D25 manage optional chat provider status, linking, owner isolation
   broker.failChatReads = false;
   await chatSection.getByRole('button', { name: 'Retry' }).click();
   const chatgptCard = chatSection.locator('[data-chat-provider="chatgpt"]');
-  const claudeCard = chatSection.locator('[data-chat-provider="claude"]');
+  await expect(chatSection.locator('[data-chat-provider]')).toHaveCount(1);
+  await expect(chatgptCard).toContainText('Not qualified');
+  await expect(chatgptCard).toContainText('Unavailable');
+  await expect(chatgptCard).toContainText('Off · review required');
+  await expect(chatgptCard).toContainText('ChatGPT isn’t available in RAFIQ yet.');
+  await expect(chatgptCard.getByRole('link')).toHaveCount(0);
+
+  // When qualified, ChatGPT transitions cleanly to Connect ChatGPT.
+  broker.driverStates.a[0] = {
+    provider: 'chatgpt',
+    qualification: 'qualified',
+    connection: 'disconnected',
+    consent: 'required',
+    disclosureVersion: DISCLOSURE_VERSION,
+    disclosure: DISCLOSURE_TEXT,
+  };
+  await page.reload();
   await expect(chatgptCard).toContainText('Qualified');
   await expect(chatgptCard).toContainText('Not connected');
   await expect(chatgptCard).toContainText('Off · review required');
   await expect(chatgptCard.getByRole('link', { name: 'Connect ChatGPT' })).toBeVisible();
   await expect(chatgptCard.getByRole('link', { name: /Open chat/ })).toHaveCount(0);
-
-  await expect(claudeCard).toContainText('Not qualified');
-  await expect(claudeCard).toContainText('Unavailable');
-  await expect(claudeCard).toContainText('Off · review required');
-  await expect(claudeCard).toContainText('Claude isn’t available in RAFIQ yet.');
-  await expect(claudeCard.getByRole('link')).toHaveCount(0);
 
   // Verify MCP failure stays scoped and never blocks Optional chat providers.
   failMcpReads = true;
@@ -534,41 +528,38 @@ test('D23 gates Open chat strictly on server state, supports reduced motion, and
     });
   });
 
+  let chatState: ProviderState = {
+    provider: 'chatgpt',
+    qualification: 'qualified',
+    connection: 'connected',
+    consent: 'granted',
+    disclosureVersion: DISCLOSURE_VERSION,
+    disclosure: DISCLOSURE_TEXT,
+  };
   await page.route(api + '/connections/chat', async (route) => {
     if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
     return route.fulfill({
       headers: corsHeaders,
       json: {
-        providers: [
-          {
-            provider: 'chatgpt',
-            qualification: 'qualified',
-            connection: 'connected',
-            consent: 'granted',
-            disclosureVersion: DISCLOSURE_VERSION,
-            disclosure: DISCLOSURE_TEXT,
-          },
-          {
-            provider: 'claude',
-            qualification: 'qualified',
-            connection: 'expired',
-            consent: 'required',
-            disclosureVersion: DISCLOSURE_VERSION,
-            disclosure: DISCLOSURE_TEXT,
-          },
-        ],
+        providers: [chatState],
       },
     });
   });
 
   await page.goto(origin + '/account/connections');
   const chatgptCard = page.locator('[data-chat-provider="chatgpt"]');
-  const claudeCard = page.locator('[data-chat-provider="claude"]');
   await expect(chatgptCard.getByRole('link', { name: 'Open chat with ChatGPT' })).toBeVisible();
-  await expect(claudeCard).toContainText('Connection expired');
-  await expect(claudeCard.getByRole('link', { name: 'Reconnect Claude' })).toBeVisible();
 
-  await page.goto(origin + '/account/chat-connection?provider=claude');
+  chatState = {
+    ...chatState,
+    connection: 'expired',
+    consent: 'required',
+  };
+  await page.reload();
+  await expect(chatgptCard).toContainText('Connection expired');
+  await expect(chatgptCard.getByRole('link', { name: 'Reconnect ChatGPT' })).toBeVisible();
+
+  await page.goto(origin + '/account/chat-connection?provider=chatgpt');
   await expect(page.getByRole('heading', { name: 'Reconnect your subscription' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Reconnect' })).toBeVisible();
 
@@ -597,14 +588,6 @@ test('D25 captures versioned first-use consent, handles decline, duplicate click
           consent: 'required',
           disclosureVersion: DISCLOSURE_VERSION,
           disclosure: DISCLOSURE_TEXT,
-        },
-        {
-          provider: 'claude',
-          qualification: 'notQualified',
-          connection: 'unavailable',
-          consent: 'required',
-          disclosureVersion: null,
-          disclosure: null,
         },
       ],
       b: [],
@@ -793,14 +776,6 @@ test('D23 manages revoke sharing, disconnect, outage resilience, MCP independenc
           disclosureVersion: DISCLOSURE_VERSION,
           disclosure: DISCLOSURE_TEXT,
         },
-        {
-          provider: 'claude',
-          qualification: 'notQualified',
-          connection: 'unavailable',
-          consent: 'required',
-          disclosureVersion: null,
-          disclosure: null,
-        },
       ],
       b: [
         {
@@ -810,14 +785,6 @@ test('D23 manages revoke sharing, disconnect, outage resilience, MCP independenc
           consent: 'required',
           disclosureVersion: DISCLOSURE_VERSION,
           disclosure: DISCLOSURE_TEXT,
-        },
-        {
-          provider: 'claude',
-          qualification: 'notQualified',
-          connection: 'unavailable',
-          consent: 'required',
-          disclosureVersion: null,
-          disclosure: null,
         },
       ],
     },
@@ -874,7 +841,6 @@ test('D23 manages revoke sharing, disconnect, outage resilience, MCP independenc
 
   const mcpSection = page.getByRole('region', { name: 'MCP clients' });
   const chatgptCard = page.locator('[data-chat-provider="chatgpt"]');
-  const claudeCard = page.locator('[data-chat-provider="claude"]');
   await expect(mcpSection).toContainText('RAFIQ Reference Client');
   await expect(chatgptCard.getByRole('link', { name: 'Open chat with ChatGPT' })).toBeVisible();
 
@@ -916,7 +882,6 @@ test('D23 manages revoke sharing, disconnect, outage resilience, MCP independenc
   await expect(chatgptCard.getByRole('link', { name: /Open chat/ })).toHaveCount(0);
   await expect(chatgptCard.getByRole('status')).toHaveText('Sharing revoked for ChatGPT.');
   await expect(chatgptCard.getByRole('heading', { name: 'ChatGPT' })).toBeFocused();
-  await expect(claudeCard).toContainText('Not qualified');
   await expect(mcpSection).toContainText('Active');
   expect(mcpDeleteCalls).toBe(0);
 

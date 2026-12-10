@@ -2394,7 +2394,7 @@ paths:
             "application/json":
               schema: {"$ref":"#/components/schemas/ChatConnections"}
               example:
-                providers: [{"provider":"chatgpt","qualification":"notQualified","connection":"unavailable","consent":"required","disclosureVersion":null,"disclosure":null},{"provider":"claude","qualification":"notQualified","connection":"unavailable","consent":"required","disclosureVersion":null,"disclosure":null}]
+                providers: [{"provider":"chatgpt","qualification":"notQualified","connection":"unavailable","consent":"required","disclosureVersion":null,"disclosure":null}]
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
         "429": {"$ref":"#/components/responses/Http429"}
@@ -5259,7 +5259,7 @@ components:
           description: "Current five-minute owner and session-bound download authorization, if live."
     ChatProvider:
       type: "string"
-      enum: ["chatgpt","claude"]
+      enum: ["chatgpt"]
     ChatConnection:
       type: "object"
       additionalProperties: false
@@ -5283,7 +5283,7 @@ components:
       type: "object"
       additionalProperties: false
       required: ["providers"]
-      properties: {"providers":{"type":"array","items":{"$ref":"#/components/schemas/ChatConnection"},"maxItems":2}}
+      properties: {"providers":{"type":"array","items":{"$ref":"#/components/schemas/ChatConnection"},"maxItems":1}}
     LinkStart:
       type: "object"
       additionalProperties: false
@@ -5947,7 +5947,7 @@ Use additive backward-compatible v1 response fields and new operation IDs for ne
 | Supabase PostgreSQL | Private authoritative structured data, job leases, lifecycle and RLS. Qualify quota, connection pool, database growth and independent recovery. |
 | Private media and artifacts | FastAPI uses server credentials. Neon S3-compatible storage is a pilot candidate; qualify public media separately. Qualify export storage and independent encrypted recovery before activation. |
 | Resend Free | Use the Resend adapter and signed callback configuration. Qualify verified sender, live delivery, and zero project cost independently. |
-| Optional ChatGPT and Claude | Link using independently qualified official subscription-backed access and current disclosure. Existing docs identify a program requirement for ChatGPT and leave Claude pending an eligible official consumer path. Keep each capability gated until its own integration evidence passes. |
+| Optional ChatGPT | Link using independently qualified official subscription-backed access and current disclosure. Existing docs identify a program requirement for ChatGPT. Keep the capability gated until its own integration evidence passes. |
 | Next.js on Vercel, Python/R host | Serve public web assets through the selected frontend. Confirm qualified zero-cost frontend and always-on hosted API/worker behavior before public exposure. A local or attended demo does not complete public availability and recovery checks. |
 
 ## 15. API Testing and Contract Validation

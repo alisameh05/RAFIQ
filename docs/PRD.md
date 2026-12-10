@@ -197,7 +197,7 @@ RAFIQ tries the driver’s contacts in order. For the current contact, it attemp
 
 - **AC-20.** Use a client-neutral reference client on the deployed endpoint to verify self-service connection, independent permissions, token refresh, allowed reads, report authoring, and owner-only review in RAFIQ. Verify immediate denial after grant revocation, data expiry or deletion, including during report authoring. Reject cross-account access, clip contents, settings changes, and emergency actions. See §8.8 for the field allowlist and release gate.
 
-**FR-21. Ask about driving data in RAFIQ.** From Settings, a signed-in driver can connect an eligible ChatGPT or Claude subscription when that provider is available. The driver can ask questions and follow-ups about their own sessions and driving trends in a temporary chat. The first-use consent for each provider explains that RAFIQ sends the driver’s messages and relevant fields from the §8.8 allowlist. Explain the provider’s data handling before use. The driver can revoke permission to share driving data and disconnect the provider in Settings. Report generation follows FR-19.
+**FR-21. Ask about driving data in RAFIQ.** From Settings, a signed-in driver can connect an eligible ChatGPT subscription when that provider is available. The driver can ask questions and follow-ups about their own sessions and driving trends in a temporary chat. The first-use consent for each provider explains that RAFIQ sends the driver’s messages and relevant fields from the §8.8 allowlist. Explain the provider’s data handling before use. The driver can revoke permission to share driving data and disconnect the provider in Settings. Report generation follows FR-19.
 
 - **AC-21.** Before enabling a provider, verify eligible subscriptions, first-use consent, revocation and disconnection, isolation between drivers, filtering of outbound driving data, and disposal of the RAFIQ conversation when it closes. Show a clear status when the provider or subscription connection is unavailable or the driver’s allowance is exhausted. Verify public signup is independent of provider availability. See §8.9 for provider qualification.
 
@@ -325,7 +325,7 @@ The defaults below close the remaining product decisions under Ali Sameh’s ins
 
 ### 8.9 Optional chat provider qualification
 
-- Enable a provider only after verifying its official subscription-backed connection for hosted RAFIQ, eligible test accounts, privacy controls, and zero project cost. Qualify and enable providers independently. ChatGPT requires RAFIQ to participate in OpenAI’s program. Claude remains a future option pending an official consumer subscription route. [OpenAI website integration](https://developers.openai.com/siwc/website) · [Anthropic linked billing](https://support.claude.com/en/articles/18467148-use-your-claude-platform-account-in-a-third-party-app)
+- Enable ChatGPT only after verifying its official subscription-backed connection for hosted RAFIQ, eligible test accounts, privacy controls, and zero project cost. ChatGPT requires RAFIQ to participate in OpenAI’s program. [OpenAI website integration](https://developers.openai.com/siwc/website)
 
 ## 9. Illustrative example
 
