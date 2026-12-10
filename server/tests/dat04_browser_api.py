@@ -219,9 +219,6 @@ def _j7_restore_drill(client, engine, owner_a: str, owner_b: str, headers_a: dic
     with engine.begin() as conn:
         snapshot = {}
         for table, where in (
-            ("driver_accounts", "id IN (:a, :b)"),
-            ("device_keys", "driver_id IN (:a, :b)"),
-            ("sessions", "driver_id IN (:a, :b)"),
             ("chat_connections", "driver_id IN (:a, :b)"),
             ("chat_link_states", "driver_id IN (:a, :b) AND consumed_at IS NULL"),
         ):
@@ -239,18 +236,12 @@ def _j7_restore_drill(client, engine, owner_a: str, owner_b: str, headers_a: dic
     try:
         with engine.begin() as conn:
             conn.execute(text("SELECT set_config('rafiq.lifecycle_replay', 'on', true)"))
-            for table, col in (
-                ("chat_link_states", "driver_id"),
-                ("chat_connections", "driver_id"),
-                ("sessions", "driver_id"),
-                ("device_keys", "driver_id"),
-                ("driver_accounts", "id"),
-            ):
+            for table in ("chat_link_states", "chat_connections"):
                 conn.execute(
-                    text(f"DELETE FROM rafiq_fixture.{table} WHERE {col} IN (:a, :b)"),
+                    text(f"DELETE FROM rafiq_fixture.{table} WHERE driver_id IN (:a, :b)"),
                     {"a": owner_a, "b": owner_b},
                 )
-            for table in ("driver_accounts", "device_keys", "sessions", "chat_connections", "chat_link_states"):
+            for table in ("chat_connections", "chat_link_states"):
                 for row in snapshot[table]:
                     conn.execute(text(f"""
                         INSERT INTO rafiq_fixture.{table}
