@@ -153,6 +153,8 @@ def upgrade():
             FROM rafiq_fixture.chat_connections AS c
             JOIN rafiq_fixture.driver_accounts AS a ON a.id = c.driver_id
             WHERE c.connection_status IN ('disconnected', 'expired') OR c.consent_decision = 'revoked';
+
+        GRANT DELETE ON rafiq_fixture.chat_link_states TO rafiq_api;
     """)
 
 
