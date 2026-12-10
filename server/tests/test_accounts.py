@@ -110,6 +110,7 @@ def accounts(request, synthetic_recipient, resend_inbox, chat_adapter):
                                                    synthetic_receipts=receipts, resend_channel=resend,
                                                    chat_adapter=chat_adapter)) as client:
                     client.app.state.synthetic_users = users
+                    client.app.state.synthetic_sessions = subjects
                     client.app.state.fresh_account_app = running_app
                     yield client, engine
         finally:

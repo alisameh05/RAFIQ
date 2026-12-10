@@ -24,6 +24,7 @@ import {
   type GateRequest,
   type SessionRecord,
 } from './session-contract';
+import { listenForPrivateAccess } from './private-access';
 
 const MAX_MESSAGE_LENGTH = 8000;
 const STARTER_EXAMPLES = [
@@ -116,6 +117,7 @@ function describeAccessGate(
   role: 'status' | 'alert';
   d25Action?: 'Reconnect' | 'Connect' | 'Review sharing';
   canCheckAvailability?: boolean;
+  availabilityDisabled?: boolean;
 } {
   switch (access.kind) {
     case 'unqualified':
@@ -153,11 +155,16 @@ function describeAccessGate(
         d25Action: 'Review sharing',
       };
     case 'allowanceExhausted': {
-      const resetLabel = formatResetTime(access.retryAt);
+      const retryPending = access.retryAt > 0;
+      const resetLabel = retryPending ? formatResetTime(access.retryAt) : '';
       return {
         heading: 'Chat allowance reached',
-        body: `${name} has reached the allowance for your subscription.${resetLabel ? ` Available again ${resetLabel}.` : ''}`,
+        body: `${name} has reached the allowance for your subscription.${
+          resetLabel ? ` Available again ${resetLabel}.` : ''
+        } You can switch to another qualified provider in Connections.`,
         role: 'alert',
+        canCheckAvailability: true,
+        availabilityDisabled: retryPending,
       };
     }
     case 'cleared':
@@ -233,12 +240,14 @@ function DataScopeContent({
 }
 
 export function TemporaryChat({
+  accountId,
   provider,
   active,
   generation,
   request,
   closeActionRef,
 }: {
+  accountId?: string;
   provider?: string;
   active: boolean;
   generation: number;
@@ -262,6 +271,9 @@ export function TemporaryChat({
 
   const conversationIdRef = useRef<string>(createUuid());
   const chatEpochRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const draftRef = useRef('');
+  const turnsRef = useRef<ChatTurn[]>([]);
   const sendControllerRef = useRef<AbortController | null>(null);
   const activeDisclosureVersionRef = useRef<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -271,14 +283,23 @@ export function TemporaryChat({
 
   const resetVolatileConversation = () => {
     chatEpochRef.current += 1;
+    inFlightRef.current = false;
     sendControllerRef.current?.abort();
     sendControllerRef.current = null;
     conversationIdRef.current = createUuid();
+    draftRef.current = '';
+    turnsRef.current = [];
     setTurns([]);
     setDraft('');
     setStarterNote('');
     setInFlightTurnId(null);
     setShowJumpToLatest(false);
+  };
+
+  const clearIfVolatile = () => {
+    if (turnsRef.current.length > 0 || draftRef.current.length > 0 || inFlightRef.current) {
+      resetVolatileConversation();
+    }
   };
 
   const wipeVolatileMemory = (reason: 'closed' | 'revoked' | 'disconnected') => {
@@ -304,6 +325,7 @@ export function TemporaryChat({
   useEffect(() => {
     return () => {
       chatEpochRef.current += 1;
+      inFlightRef.current = false;
       sendControllerRef.current?.abort();
       sendControllerRef.current = null;
     };
@@ -316,9 +338,52 @@ export function TemporaryChat({
       if (event.type === 'revoked') wipeVolatileMemory('revoked');
       else if (event.type === 'disconnected') wipeVolatileMemory('disconnected');
       else if (event.type === 'closed') wipeVolatileMemory('closed');
+      else if (event.type === 'reconnected') {
+        resetVolatileConversation();
+        setAttempt((value) => value + 1);
+      }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [validProvider, name]);
+
+  useEffect(() => {
+    return listenForPrivateAccess((change) => {
+      if (change.type !== 'sessionDeleted') return;
+      if (accountId && change.accountId !== accountId) return;
+      const deletedId = change.resourceId.toLowerCase();
+      setSessionsById((prev) => {
+        if (!(deletedId in prev)) return prev;
+        const next = { ...prev };
+        delete next[deletedId];
+        return next;
+      });
+    });
+  }, [accountId]);
+
+  useEffect(() => {
+    if (access.kind !== 'allowanceExhausted' || access.retryAt <= 0) return;
+    const delayMs = Math.max(0, access.retryAt - Date.now());
+    const timer = window.setTimeout(() => {
+      setAccess((current) =>
+        current.kind === 'allowanceExhausted' ? { kind: 'allowanceExhausted', retryAt: 0 } : current,
+      );
+    }, Math.min(2_147_483_647, delayMs));
+    return () => window.clearTimeout(timer);
+  }, [access]);
+
+  const refreshSessionsList = async (signal?: AbortSignal) => {
+    try {
+      const page = parseSessionList(await request('/sessions?limit=50', signal ?? AbortSignal.timeout(10_000)));
+      if (signal?.aborted) return;
+      const nextMap: Record<string, SessionRecord> = {};
+      for (const row of page.items) {
+        nextMap[row.sessionId.toLowerCase()] = row;
+      }
+      setSessionsById(nextMap);
+    } catch {
+      // Session labels remain optional when history read fails or is unavailable.
+    }
+  };
 
   const fetchAccess = useEffectEvent(async (signal: AbortSignal) => {
     if (!validProvider) return;
@@ -328,15 +393,15 @@ export function TemporaryChat({
       if (signal.aborted) return;
       const item = providers.find((entry) => entry.provider === validProvider);
       if (!item) {
+        activeDisclosureVersionRef.current = null;
+        clearIfVolatile();
         setAccess({ kind: 'unqualified' });
         return;
       }
       const nextGate = gateFromConnection(item);
       if (nextGate.kind !== 'ready') {
         activeDisclosureVersionRef.current = null;
-        if (turns.length > 0 || inFlightTurnId) {
-          resetVolatileConversation();
-        }
+        clearIfVolatile();
         setAccess(nextGate);
         return;
       }
@@ -348,18 +413,7 @@ export function TemporaryChat({
       }
       activeDisclosureVersionRef.current = item.disclosureVersion;
       setAccess(nextGate);
-      try {
-        const page = parseSessionList(await request('/sessions?limit=50', signal));
-        if (!signal.aborted) {
-          const nextMap: Record<string, SessionRecord> = {};
-          for (const row of page.items) {
-            nextMap[row.sessionId.toLowerCase()] = row;
-          }
-          setSessionsById(nextMap);
-        }
-      } catch {
-        // Session labels remain optional when history read fails or is unavailable.
-      }
+      await refreshSessionsList(signal);
     } catch {
       if (!signal.aborted) setAccess({ kind: 'loadFailed' });
     }
@@ -441,6 +495,27 @@ export function TemporaryChat({
     lastTurn?.focus({ preventScroll: true });
   }
 
+  function updateTurns(updater: (prev: ChatTurn[]) => ChatTurn[]) {
+    setTurns((prev) => {
+      const next = updater(prev);
+      turnsRef.current = next;
+      return next;
+    });
+  }
+
+  function updateDraft(value: string) {
+    draftRef.current = value;
+    setDraft(value);
+  }
+
+  function markTurnFailed(turnId: string, status: 'failedRetryable' | 'failedAmbiguous', errorText: string) {
+    updateTurns((prev) =>
+      prev.map((turn) =>
+        turn.id === turnId && turn.kind === 'user' ? { ...turn, status, errorText } : turn,
+      ),
+    );
+  }
+
   function selectExample(example: string) {
     if (draft.trim().length > 0) {
       setStarterNote('Your current draft was kept. Clear it to insert an example question.');
@@ -448,12 +523,13 @@ export function TemporaryChat({
       return;
     }
     setStarterNote('');
-    setDraft(example);
+    updateDraft(example);
     composerRef.current?.focus();
   }
 
   async function executeTurn(turnId: string, questionText: string, appendUserTurn: boolean) {
-    if (!validProvider || inFlightTurnId) return;
+    if (!validProvider || inFlightRef.current) return;
+    inFlightRef.current = true;
     const activeEpoch = chatEpochRef.current;
     const activeConversationId = conversationIdRef.current;
     const controller = new AbortController();
@@ -462,12 +538,12 @@ export function TemporaryChat({
     setInFlightTurnId(turnId);
     setStarterNote('');
     if (appendUserTurn) {
-      setTurns((prev) => [
+      updateTurns((prev) => [
         ...prev.map((turn) => (turn.kind === 'reply' ? { ...turn, animateReveal: false } : turn)),
         { id: turnId, kind: 'user', text: questionText, status: 'sending' },
       ]);
     } else {
-      setTurns((prev) =>
+      updateTurns((prev) =>
         prev.map((turn) =>
           turn.id === turnId && turn.kind === 'user'
             ? { ...turn, status: 'sending', errorText: undefined }
@@ -487,7 +563,7 @@ export function TemporaryChat({
         {
           onDispatched: () => {
             if (chatEpochRef.current !== activeEpoch || controller.signal.aborted) return;
-            setTurns((prev) =>
+            updateTurns((prev) =>
               prev.map((turn) =>
                 turn.id === turnId && turn.kind === 'user' && turn.status === 'sending'
                   ? { ...turn, status: 'waiting' }
@@ -502,7 +578,7 @@ export function TemporaryChat({
       const parsed = parseChatReply(raw, activeConversationId);
       const reportBoundary =
         isReportIntent(questionText) || parsed.reply.toLowerCase().includes('cannot start or submit reports');
-      setTurns((prev) => [
+      updateTurns((prev) => [
         ...prev.map((turn) =>
           turn.id === turnId && turn.kind === 'user'
             ? { ...turn, status: 'complete' as const }
@@ -521,13 +597,24 @@ export function TemporaryChat({
         },
       ]);
       setLiveAnnouncement(`${name} reply: ${parsed.reply}`);
+      void refreshSessionsList(controller.signal);
     } catch (error) {
       if (chatEpochRef.current !== activeEpoch || controller.signal.aborted) return;
 
       if (error instanceof GateProblem) {
+        if (
+          error.code === 'authentication_required'
+          || error.code === 'verification_required'
+          || error.code === 'account_restricted'
+          || error.code === 'controlled_use_required'
+        ) {
+          resetVolatileConversation();
+          return;
+        }
         if (error.code === 'provider_not_qualified') {
-          wipeVolatileMemory('closed');
+          resetVolatileConversation();
           setAccess({ kind: 'unqualified' });
+          setLiveAnnouncement(`${name} is not yet available in RAFIQ.`);
           return;
         }
         if (error.code === 'provider_connection_expired' || error.code === 'connection_expired') {
@@ -555,18 +642,24 @@ export function TemporaryChat({
           return;
         }
         if (error.code === 'provider_allowance_exhausted') {
+          markTurnFailed(turnId, 'failedRetryable', `${name} chat allowance reached.`);
           setAccess({ kind: 'allowanceExhausted', retryAt: error.retryAt });
-          setLiveAnnouncement(`${name} chat allowance reached.`);
+          return;
+        }
+        if (error.code === 'resource_unavailable') {
+          void refreshSessionsList();
+          markTurnFailed(
+            turnId,
+            'failedRetryable',
+            'A session in your scope is no longer available. Retry to answer using currently eligible sessions.',
+          );
           return;
         }
         if (error.code === 'dependency_timeout' || error.status === 504 || error.status === 408) {
-          const message = `We couldn’t confirm the result. ${name} may have received your question.`;
-          setTurns((prev) =>
-            prev.map((turn) =>
-              turn.id === turnId && turn.kind === 'user'
-                ? { ...turn, status: 'failedAmbiguous', errorText: message }
-                : turn,
-            ),
+          markTurnFailed(
+            turnId,
+            'failedAmbiguous',
+            `We couldn’t confirm the result. ${name} may have received your question.`,
           );
           return;
         }
@@ -575,45 +668,37 @@ export function TemporaryChat({
             error.code === 'provider_unavailable' || error.status === 503
               ? `${name} is temporarily unavailable.`
               : 'The provider didn’t receive this question.';
-          setTurns((prev) =>
-            prev.map((turn) =>
-              turn.id === turnId && turn.kind === 'user'
-                ? { ...turn, status: 'failedRetryable', errorText: message }
-                : turn,
-            ),
-          );
+          markTurnFailed(turnId, 'failedRetryable', message);
           return;
         }
       }
 
-      const ambiguous = `We couldn’t confirm the result. ${name} may have received your question.`;
-      setTurns((prev) =>
-        prev.map((turn) =>
-          turn.id === turnId && turn.kind === 'user'
-            ? { ...turn, status: 'failedAmbiguous', errorText: ambiguous }
-            : turn,
-        ),
+      markTurnFailed(
+        turnId,
+        'failedAmbiguous',
+        `We couldn’t confirm the result. ${name} may have received your question.`,
       );
     } finally {
       if (sendControllerRef.current === controller) {
         sendControllerRef.current = null;
       }
       if (chatEpochRef.current === activeEpoch) {
+        inFlightRef.current = false;
         setInFlightTurnId(null);
       }
     }
   }
 
   function submitDraft() {
-    if (access.kind !== 'ready' || inFlightTurnId) return;
+    if (access.kind !== 'ready' || inFlightRef.current || inFlightTurnId) return;
     const question = draft;
     if (!question.trim() || question.length > MAX_MESSAGE_LENGTH) return;
-    setDraft('');
+    updateDraft('');
     void executeTurn(createUuid(), question, true);
   }
 
   function retryTurn(turnId: string) {
-    if (access.kind !== 'ready' || inFlightTurnId) return;
+    if (access.kind !== 'ready' || inFlightRef.current || inFlightTurnId) return;
     const failed = turns.find((turn) => turn.id === turnId && turn.kind === 'user');
     if (!failed || failed.kind !== 'user') return;
     void executeTurn(turnId, failed.text, false);
@@ -684,7 +769,10 @@ export function TemporaryChat({
               <button
                 type="button"
                 className="entry-action entry-secondary"
-                onClick={() => setAttempt((value) => value + 1)}
+                aria-disabled={gate.availabilityDisabled || undefined}
+                onClick={() => {
+                  if (!gate.availabilityDisabled) setAttempt((value) => value + 1);
+                }}
               >
                 Check availability
               </button>
@@ -783,7 +871,9 @@ export function TemporaryChat({
                           type="button"
                           className="entry-action entry-secondary"
                           aria-disabled={Boolean(inFlightTurnId)}
-                          onClick={() => retryTurn(turn.id)}
+                          onClick={() => {
+                            if (!inFlightTurnId) retryTurn(turn.id);
+                          }}
                         >
                           Retry
                         </button>
@@ -870,7 +960,7 @@ export function TemporaryChat({
               value={draft}
               onChange={(event) => {
                 setStarterNote('');
-                setDraft(event.target.value);
+                updateDraft(event.target.value);
               }}
             />
             {starterNote && (

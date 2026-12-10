@@ -1070,6 +1070,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
             generation={privateReadGeneration} request={requestSessionView} />
         ) : view === 'chat' && settingsAccountId ? (
           <TemporaryChat key={settingsAccountId + ':' + (chatProvider ?? '')}
+            accountId={settingsAccountId}
             provider={chatProvider} active={sessionReadsActive}
             generation={privateReadGeneration} request={requestSessionView}
             closeActionRef={closeChatAction} />

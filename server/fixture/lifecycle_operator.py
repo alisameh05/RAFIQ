@@ -11,8 +11,10 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from fixture.chat_connections import clear_owner_chat_records
 from fixture.data_lifecycle import RECOVERY_LOCK, SESSION_RETENTION
 from fixture.database import (
+    CHAT_CONNECTIONS_SCHEMA_REVISIONS,
     DATA_LIFECYCLE_SCHEMA_REVISIONS, EMAIL_ONLY_EMERGENCY_SCHEMA_REVISIONS,
     EMERGENCY_DISPATCH_SCHEMA_REVISIONS, EMERGENCY_SCHEMA_REVISIONS,
     engine_for, schema_revision,
@@ -77,6 +79,59 @@ def replay_event(connection, event):
             UPDATE rafiq_fixture.workspace_links SET deleted_at = least(deleted_at, :at)
             WHERE id = CAST(:reference AS uuid) AND driver_id = :owner_id
         """), params)
+    elif kind == "account":
+        if schema_revision(connection, "migrate") in CHAT_CONNECTIONS_SCHEMA_REVISIONS:
+            clear_owner_chat_records(connection, event["owner_id"])
+    elif kind == "account_restriction":
+        connection.execute(text("""
+            UPDATE rafiq_fixture.driver_accounts
+            SET restricted = :restricted
+            WHERE id = :owner_id AND clerk_subject = :actor
+        """), {**params, "restricted": bool(event["state"]["restricted"])})
+    elif kind == "chat_connection":
+        state = event["state"]
+        chat_params = {
+            **params,
+            "provider": state["provider"],
+            "generation": int(state["generation"]),
+        }
+        action = state["action"]
+        if action == "disconnect":
+            connection.execute(text("""
+                UPDATE rafiq_fixture.chat_connections
+                SET connection_status = 'disconnected',
+                    external_account_digest = NULL,
+                    encrypted_credentials = NULL,
+                    consent_decision = 'revoked',
+                    accepted_disclosure_version = NULL,
+                    consented_at = NULL,
+                    revoked_at = COALESCE(revoked_at, :at),
+                    disconnected_at = COALESCE(disconnected_at, :at),
+                    updated_at = greatest(updated_at, :at)
+                WHERE driver_id = :owner_id AND provider = :provider
+                  AND credential_generation <= :generation
+            """), chat_params)
+        elif action == "expire":
+            connection.execute(text("""
+                UPDATE rafiq_fixture.chat_connections
+                SET connection_status = 'expired',
+                    encrypted_credentials = NULL,
+                    updated_at = greatest(updated_at, :at)
+                WHERE driver_id = :owner_id AND provider = :provider
+                  AND credential_generation <= :generation
+                  AND connection_status <> 'disconnected'
+            """), chat_params)
+        elif action == "revoke":
+            connection.execute(text("""
+                UPDATE rafiq_fixture.chat_connections
+                SET consent_decision = 'revoked',
+                    accepted_disclosure_version = NULL,
+                    consented_at = NULL,
+                    revoked_at = COALESCE(revoked_at, :at),
+                    updated_at = greatest(updated_at, :at)
+                WHERE driver_id = :owner_id AND provider = :provider
+                  AND credential_generation <= :generation
+            """), chat_params)
     elif kind == "emergency_destination":
         versions = {**params, **event["state"]}
         invalidated = invalidate_destination(
@@ -144,6 +199,12 @@ def reopen_reads(engine):
                 DELETE FROM rafiq_fixture.emergency_confirmations;
                 UPDATE rafiq_fixture.emergency_sequences SET invalidated_at = clock_timestamp()
                 WHERE invalidated_at IS NULL;
+            """))
+        if revision in CHAT_CONNECTIONS_SCHEMA_REVISIONS:
+            connection.execute(text("""
+                UPDATE rafiq_fixture.chat_link_states
+                SET consumed_at = clock_timestamp()
+                WHERE consumed_at IS NULL;
             """))
         connection.execute(text("UPDATE rafiq_fixture.lifecycle_recovery SET closed = false WHERE singleton"))
 

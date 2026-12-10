@@ -3,6 +3,7 @@ import {
   analysisFixtureApi as api,
   analysisFixtureOrigin as origin,
   corsHeaders,
+  fixtureIdentity,
   installAnalysisAccount,
   respondToPreflight,
   signInFixture,
@@ -30,6 +31,17 @@ type ChatRouteState = {
     | { kind: 'ok'; reply?: string; scope?: string[] }
     | { kind: 'error'; status: number; code: string; retryAfter?: string }
     | null;
+  closeOutcome?: 'ok' | 'outage';
+  sessionsItems?: Array<{
+    sessionId: string;
+    startedAt: string;
+    endedAt: string;
+    state: 'ended';
+    analyticsState: 'ready';
+    lastDurableObservationMs: number;
+    versions: { catalog: string; model: string; policy: string };
+    finalizationKind: 'normal';
+  }>;
   sentRequests: Array<{ conversationId: string; message: string }>;
   closedConversations: string[];
   preferencesPutCalls: number;
@@ -102,7 +114,7 @@ async function installTemporaryChatRoutes(page: Page, state: ChatRouteState) {
     return route.fulfill({
       headers: corsHeaders,
       json: {
-        items: [
+        items: state.sessionsItems ?? [
           {
             sessionId: SESSION_1,
             startedAt: '2026-11-16T09:00:00Z',
@@ -169,9 +181,30 @@ async function installTemporaryChatRoutes(page: Page, state: ChatRouteState) {
       });
     }
 
+    if (reqUrl.pathname.endsWith('/link') && route.request().method() === 'POST') {
+      const provider = reqUrl.pathname.split('/')[5] as 'chatgpt' | 'claude';
+      const callbackUrl = `${origin}/account/chat-connection?provider=${provider}&state=reconnect-state&code=local_test_primary_ok`;
+      return route.fulfill({
+        headers: corsHeaders,
+        json: { authorizationUrl: callbackUrl, expiresAt: '2026-12-31T00:00:00Z' },
+      });
+    }
+
+    if (reqUrl.pathname.endsWith('/link/completion') && route.request().method() === 'POST') {
+      const provider = reqUrl.pathname.split('/')[5] as 'chatgpt' | 'claude';
+      const entry = state.providers.find((item) => item.provider === provider);
+      if (entry) {
+        entry.connection = 'connected';
+      }
+      return route.fulfill({ headers: corsHeaders, json: entry });
+    }
+
     if (reqUrl.pathname.includes('/conversations/') && route.request().method() === 'DELETE') {
       const parts = reqUrl.pathname.split('/');
       state.closedConversations.push(parts[parts.length - 1]);
+      if (state.closeOutcome === 'outage') {
+        return fulfillProblem(route, 503, 'provider_unavailable', 'Outage during close');
+      }
       return route.fulfill({ status: 204, headers: corsHeaders, body: '' });
     }
 
@@ -482,4 +515,242 @@ test('D26 handles retryable failures, ambiguous timeouts, allowance limits, expi
   await expect(page.locator('[data-chat-turn]')).toHaveCount(0);
   expect(state.preferencesPutCalls).toBe(0);
   expect(state.contactsPostCalls).toBe(0);
+});
+
+test('D26 classifies provider unavailable, single-flight Retry, allowance hints, provider switch, and expired Reconnect into fresh chat', async ({ page }) => {
+  await signInFixture(page, 'chat-c');
+  await installAnalysisAccount(page);
+  const state = defaultState();
+  state.providers[1] = {
+    provider: 'claude',
+    qualification: 'qualified',
+    connection: 'connected',
+    consent: 'granted',
+    disclosureVersion: 'chat-disclosure-1',
+    disclosure: 'Synthetic Claude disclosure.',
+  };
+  await installTemporaryChatRoutes(page, state);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(origin + '/account/chat?provider=chatgpt');
+
+  const composer = page.getByLabel('Your question');
+  const sendBtn = page.getByRole('button', { name: 'Send' });
+
+  // Provider temporarily unavailable keeps the question once and enforces one active attempt on Retry.
+  state.nextSendOutcome = { kind: 'error', status: 503, code: 'provider_unavailable' };
+  await composer.fill('Unavailable retry check');
+  await sendBtn.click();
+  await expect(page.getByText('ChatGPT is temporarily unavailable.')).toBeVisible();
+  const retryBtn = page.getByRole('button', { name: 'Retry' });
+  holdNextSend(state);
+  await retryBtn.dblclick();
+  await expect(page.getByText(/Sending…|Waiting for ChatGPT…/)).toBeVisible();
+  await expect(sendBtn).toHaveAttribute('aria-disabled', 'true');
+  expect(state.sentRequests).toHaveLength(2);
+  state.releaseHeldSend?.();
+  await expect(page.locator('[data-chat-turn="user"]')).toHaveCount(1);
+  await expect(page.locator('[data-chat-turn="reply"]').first()).toBeVisible();
+
+  // Allowance exhausted without Retry-After omits reset time and allows switching provider via Connections.
+  state.nextSendOutcome = { kind: 'error', status: 429, code: 'provider_allowance_exhausted' };
+  await composer.fill('Quota without reset time');
+  await sendBtn.click();
+  await expect(page.getByRole('heading', { name: 'Chat allowance reached' })).toBeVisible();
+  await expect(page.getByText(/Available again/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Check availability' })).not.toHaveAttribute('aria-disabled', 'true');
+  await page.locator('.chat-gate-panel').getByRole('link', { name: 'Back to Connections' }).click();
+  await expect(page).toHaveURL(/\/account\/connections$/);
+  await page.locator('[data-chat-provider="claude"]').getByRole('link', { name: 'Open chat with Claude' }).click();
+  await expect(page).toHaveURL(/\/account\/chat\?provider=claude$/);
+  await page.getByLabel('Your question').fill('Switch provider works');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.locator('[data-chat-turn="reply"]').first()).toContainText('Claude reply');
+
+  // Allowance exhausted with Retry-After honors retry hint by disabling Check availability until window passes.
+  await page.goto(origin + '/account/chat?provider=chatgpt');
+  state.nextSendOutcome = { kind: 'error', status: 429, code: 'provider_allowance_exhausted', retryAfter: '2' };
+  await page.getByLabel('Your question').fill('Quota with retry hint');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByRole('heading', { name: 'Chat allowance reached' })).toBeVisible();
+  await expect(page.getByText(/Available again/)).toBeVisible();
+  const checkBtn = page.getByRole('button', { name: 'Check availability' });
+  await expect(checkBtn).toHaveAttribute('aria-disabled', 'true');
+  await expect(checkBtn).not.toHaveAttribute('aria-disabled', 'true', { timeout: 4000 });
+  await checkBtn.click();
+  await expect(page.getByLabel('Your question')).toBeVisible();
+
+  // Expired connection mid-turn disables send, reconnects via D25, and opens a fresh conversation requiring explicit send.
+  state.nextSendOutcome = { kind: 'error', status: 409, code: 'provider_connection_expired' };
+  state.providers[0] = { ...state.providers[0], connection: 'expired', consent: 'granted' };
+  await page.getByLabel('Your question').fill('Message on expired link');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByRole('heading', { name: 'Your connection has expired' })).toBeVisible();
+  await expect(page.getByLabel('Your question')).toHaveCount(0);
+  await page.getByRole('link', { name: 'Reconnect' }).click();
+  await expect(page).toHaveURL(/\/account\/chat-connection\?provider=chatgpt$/);
+  await page.getByRole('button', { name: 'Reconnect' }).click();
+  await expect(page.getByRole('heading', { name: 'Driving-data sharing is on' })).toBeVisible();
+  await page.locator('.chat-stage').getByRole('link', { name: 'Back to Connections' }).click();
+  await page.locator('[data-chat-provider="chatgpt"]').getByRole('link', { name: 'Open chat with ChatGPT' }).click();
+  await expect(page.getByRole('heading', { name: 'Ask about your sessions' })).toBeVisible();
+  await expect(page.locator('[data-chat-turn]')).toHaveCount(0);
+  await expect(page.getByLabel('Your question')).toHaveValue('');
+});
+
+test('D26 mid-flight close during outage, disconnect, account switch, suspension, deletion, and source deletion', async ({ page }) => {
+  await signInFixture(page, 'chat-d');
+  await installAnalysisAccount(page);
+  const state = defaultState();
+  await installTemporaryChatRoutes(page, state);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // 1. Close chat while send is in flight and DELETE fails with 503 outage.
+  await page.goto(origin + '/account/chat?provider=chatgpt');
+  state.closeOutcome = 'outage';
+  holdNextSend(state);
+  await page.getByLabel('Your question').fill('In-flight during outage close');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByLabel('Your question').fill('Unsent draft during outage');
+  await page.getByRole('button', { name: 'Close chat' }).click();
+  await expect(page).toHaveURL(/\/account\/connections$/);
+  await expect(page.locator('[data-chat-provider="chatgpt"] h3')).toBeFocused();
+  state.releaseHeldSend?.();
+  await page.waitForTimeout(100);
+  await expect(page).toHaveURL(/\/account\/connections$/);
+  state.closeOutcome = 'ok';
+
+  // 2. Disconnect mid-flight clears transcript, draft, and suppresses late reply.
+  await page.goto(origin + '/account/chat?provider=chatgpt');
+  holdNextSend(state);
+  await page.getByLabel('Your question').fill('Question before disconnect');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByLabel('Your question').fill('Unsent draft before disconnect');
+  await page.evaluate(() => {
+    const ch = new BroadcastChannel('rafiq-chat-lifecycle');
+    ch.postMessage({ type: 'disconnected', provider: 'chatgpt' });
+    ch.close();
+  });
+  await expect(page.getByRole('heading', { name: 'ChatGPT disconnected' })).toBeVisible();
+  await expect(page.locator('[data-chat-turn]')).toHaveCount(0);
+  await expect(page.getByLabel('Your question')).toHaveCount(0);
+  state.releaseHeldSend?.();
+  await page.waitForTimeout(100);
+  await expect(page.getByRole('heading', { name: 'ChatGPT disconnected' })).toBeVisible();
+
+  // 3. Account switch mid-flight clears Driver A state, suppresses Driver A reply, and isolates Driver B.
+  await page.goto(origin + '/account/chat?provider=chatgpt');
+  await page.getByLabel('Your question').fill('Driver A initial question');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.locator('[data-chat-turn="reply"]').first()).toBeVisible();
+
+  holdNextSend(state);
+  await page.getByLabel('Your question').fill('Driver A held turn');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByLabel('Your question').fill('Driver A private draft');
+  const nextIdentity = fixtureIdentity('chat-d-switched');
+  await page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-switch', { detail }));
+  }, nextIdentity);
+  await expect(page.locator('[data-chat-turn]')).toHaveCount(0);
+  state.releaseHeldSend?.();
+  await page.waitForTimeout(100);
+  await expect(page.getByRole('heading', { name: 'Ask about your sessions' })).toBeVisible();
+  await expect(page.getByLabel('Your question')).toHaveValue('');
+  const switchedStored = await page.evaluate(async () => ({
+    local: Object.entries(localStorage),
+    session: Object.entries(sessionStorage),
+  }));
+  expect(JSON.stringify(switchedStored)).not.toContain('Driver A');
+
+  // 4. Admin suspension mid-flight (403 account_restricted) clears chat immediately.
+  holdNextSend(state);
+  state.nextSendOutcome = { kind: 'error', status: 403, code: 'account_restricted' };
+  await page.getByLabel('Your question').fill('Question right before suspension');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByLabel('Your question').fill('Draft right before suspension');
+  state.releaseHeldSend?.();
+  await expect(page.getByRole('heading', { name: 'Account restricted' })).toBeVisible();
+  await expect(page.locator('[data-chat-turn]')).toHaveCount(0);
+  await expect(page.getByLabel('Your question')).toHaveCount(0);
+
+  // 5. Account deletion mid-flight clears chat immediately and suppresses late reply.
+  await page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent('rafiq-fixture-switch', { detail }));
+  }, fixtureIdentity('chat-e'));
+  await expect(page.getByRole('heading', { name: 'Ask about your sessions' })).toBeVisible();
+  holdNextSend(state);
+  await page.getByLabel('Your question').fill('Question before account delete');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByLabel('Your question').fill('Draft before account delete');
+  await page.evaluate(() => {
+    const ch = new BroadcastChannel('rafiq-private-access');
+    ch.postMessage({ type: 'accountDeleted', userId: 'user_chat-e', accountId: 'synthetic-analysis-account' });
+    ch.close();
+  });
+  await expect(page.getByRole('heading', { name: 'Account access removed' })).toBeVisible();
+  await expect(page.locator('[data-chat-turn]')).toHaveCount(0);
+  state.releaseHeldSend?.();
+  await page.waitForTimeout(100);
+  await expect(page.getByRole('heading', { name: 'Account access removed' })).toBeVisible();
+});
+
+test('D26 mid-flight source session deletion removes clickable Sessions used links and recovers with remaining scope', async ({ page }) => {
+  await signInFixture(page, 'chat-f');
+  await installAnalysisAccount(page);
+  const state = defaultState();
+  await installTemporaryChatRoutes(page, state);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(origin + '/account/chat?provider=chatgpt');
+  await page.getByLabel('Your question').fill('Turn with Session 1');
+  await page.getByRole('button', { name: 'Send' }).click();
+  const firstReply = page.locator('[data-chat-turn="reply"]').first();
+  await firstReply.locator('details.chat-sessions-used summary').click();
+  await expect(firstReply.locator('details.chat-sessions-used a')).toHaveCount(2);
+
+  holdNextSend(state);
+  state.nextSendOutcome = { kind: 'error', status: 404, code: 'resource_unavailable' };
+  await page.getByLabel('Your question').fill('Turn during session deletion');
+  await page.getByRole('button', { name: 'Send' }).click();
+  state.sessionsItems = [
+    {
+      sessionId: SESSION_2,
+      startedAt: '2026-11-07T14:00:00Z',
+      endedAt: '2026-11-07T14:30:00Z',
+      state: 'ended',
+      analyticsState: 'ready',
+      lastDurableObservationMs: 1800000,
+      versions: { catalog: 'fixture-catalog-1', model: 'fixture-model-1', policy: 'fixture-policy-1' },
+      finalizationKind: 'normal',
+    },
+  ];
+  await page.evaluate((sid) => {
+    const ch = new BroadcastChannel('rafiq-private-access');
+    ch.postMessage({ type: 'sessionDeleted', accountId: 'synthetic-analysis-account', resourceId: sid });
+    ch.close();
+  }, SESSION_1);
+  // Clickable link for deleted SESSION_1 is removed immediately.
+  await expect(firstReply.locator('details.chat-sessions-used a')).toHaveCount(1);
+  await expect(firstReply.locator('details.chat-sessions-used')).toContainText('details unavailable');
+
+  state.releaseHeldSend?.();
+  await expect(page.getByText('A session in your scope is no longer available.')).toBeVisible();
+  state.nextSendOutcome = { kind: 'ok', reply: 'Recovered with remaining session.', scope: [SESSION_2] };
+  await page.getByRole('button', { name: 'Retry' }).click();
+  const secondReply = page.locator('[data-chat-turn="reply"]').nth(1);
+  await expect(secondReply).toContainText('Recovered with remaining session.');
+  await secondReply.locator('details.chat-sessions-used summary').click();
+  await expect(secondReply.locator('details.chat-sessions-used a')).toHaveCount(1);
+  await expect(secondReply.locator('details.chat-sessions-used a')).toHaveAttribute('href', `/account/detail?session=${SESSION_2}`);
+
+  // If SESSION_2 later expires without a broadcast event, the next turn refreshes eligible sessions and drops its link.
+  state.sessionsItems = [];
+  state.nextSendOutcome = { kind: 'ok', reply: 'Session 2 expired before this turn.', scope: [] };
+  await page.getByLabel('Your question').fill('Follow up after expiry');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.locator('[data-chat-turn="reply"]').nth(2)).toContainText('Session 2 expired before this turn.');
+  await expect(secondReply.locator('details.chat-sessions-used a')).toHaveCount(0);
+  await expect(secondReply.locator('details.chat-sessions-used')).toContainText('details unavailable');
 });

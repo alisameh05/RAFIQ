@@ -20,6 +20,7 @@ from fixture.chat_adapters import (
     PROVIDERS,
     ChatProvider,
     ChatProviderAdapter,
+    ChatProviderError,
     ProviderInvalidCode,
     ProviderLinkCancelled,
     ProviderLinkExpired,
@@ -277,7 +278,7 @@ def start_chat_link(
         auth_url = adapter.authorization_url(provider=provider, state=state, callback_url=callback_url)
     except ProviderNotQualified:
         raise ChatProblem(409, "provider_not_qualified", "This chat provider isn't available in RAFIQ yet") from None
-    except ProviderUnavailable:
+    except (ProviderUnavailable, ChatProviderError):
         raise ChatProblem(503, "provider_unavailable", "Provider is temporarily unavailable") from None
     return LinkStart(authorizationUrl=auth_url, expiresAt=expires_at.isoformat())
 
@@ -342,10 +343,6 @@ def complete_chat_link(
         raise ChatProblem(
             409, "provider_not_qualified", "This chat provider isn't available in RAFIQ yet", committed_outcome=True
         ) from None
-    except ProviderUnavailable:
-        raise ChatProblem(
-            503, "provider_unavailable", "Provider is temporarily unavailable", committed_outcome=True
-        ) from None
     except ProviderLinkCancelled:
         raise ChatProblem(409, "link_cancelled", "Connection canceled", committed_outcome=True) from None
     except ProviderLinkExpired:
@@ -357,6 +354,10 @@ def complete_chat_link(
     except ProviderInvalidCode:
         raise ChatProblem(
             400, "link_code_invalid", "Couldn't verify this connection attempt", committed_outcome=True
+        ) from None
+    except (ProviderUnavailable, ChatProviderError):
+        raise ChatProblem(
+            503, "provider_unavailable", "Provider is temporarily unavailable", committed_outcome=True
         ) from None
 
     existing = connection.execute(text("""
@@ -540,3 +541,34 @@ def disconnect_chat_local(
         WHERE id = :id
     """), {"id": existing["id"]})
     return DisconnectResult(provider=provider, should_disconnect=should_disconnect, credentials=credentials)
+
+
+def expire_chat_connection(
+    connection: Connection,
+    owner: UUID,
+    provider: ChatProvider,
+    credential_generation: int,
+) -> None:
+    """Persist provider-reported link expiry without clobbering a newer reconnect generation."""
+    connection.execute(text("""
+        UPDATE rafiq_fixture.chat_connections
+        SET connection_status = 'expired',
+            encrypted_credentials = NULL,
+            updated_at = clock_timestamp()
+        WHERE driver_id = :owner
+          AND provider = :provider
+          AND credential_generation = :generation
+          AND connection_status <> 'disconnected'
+    """), {"owner": owner, "provider": provider, "generation": credential_generation})
+
+
+def clear_owner_chat_records(connection: Connection, owner: UUID) -> None:
+    """Delete persisted optional-chat connections and pending link states for an owner."""
+    connection.execute(
+        text("DELETE FROM rafiq_fixture.chat_link_states WHERE driver_id = :owner"),
+        {"owner": owner},
+    )
+    connection.execute(
+        text("DELETE FROM rafiq_fixture.chat_connections WHERE driver_id = :owner"),
+        {"owner": owner},
+    )

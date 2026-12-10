@@ -805,6 +805,7 @@
 
 .entry .chat-consent-choice[aria-disabled="true"],
 .entry .connections-actions button[aria-disabled="true"],
+.entry .chat-gate-panel button[aria-disabled="true"],
 .profile-dialog button[aria-disabled="true"] {
   opacity: 0.68;
   cursor: default;
