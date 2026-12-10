@@ -34,11 +34,20 @@ CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
 
 
 class ChatProblem(Exception):
-    def __init__(self, status: int, code: str, title: str, *, committed_outcome: bool = False):
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        title: str,
+        *,
+        committed_outcome: bool = False,
+        headers: dict[str, str] | None = None,
+    ):
         self.status = status
         self.code = code
         self.title = title
         self.committed_outcome = committed_outcome
+        self.headers = headers
 
 
 class ChatConnection(BaseModel):
@@ -128,7 +137,7 @@ def parse_provider(value: str) -> ChatProvider:
     return value
 
 
-def _effective_provider_status(
+def effective_provider_status(
     connection: Connection, provider: ChatProvider, adapter: ChatProviderAdapter, *, local_fixture: bool
 ) -> ProviderRuntimeStatus:
     if not local_fixture and adapter.is_synthetic:
@@ -161,7 +170,7 @@ def _effective_provider_status(
     )
 
 
-def _has_approved_disclosure(status: ProviderRuntimeStatus) -> bool:
+def has_approved_disclosure(status: ProviderRuntimeStatus) -> bool:
     return bool(
         status.disclosure_version
         and status.disclosure_version.strip()
@@ -180,7 +189,7 @@ def _project_connection(provider: ChatProvider, row, status: ProviderRuntimeStat
             disclosureVersion=None,
             disclosure=None,
         )
-    has_disclosure = _has_approved_disclosure(status)
+    has_disclosure = has_approved_disclosure(status)
     if not status.available:
         conn_state: Literal["connected", "disconnected", "expired", "unavailable"] = "unavailable"
     elif row is None:
@@ -226,7 +235,7 @@ def list_chat_connections(
         _project_connection(
             provider,
             rows.get(provider),
-            _effective_provider_status(connection, provider, adapter, local_fixture=local_fixture),
+            effective_provider_status(connection, provider, adapter, local_fixture=local_fixture),
         )
         for provider in PROVIDERS
     ]
@@ -244,7 +253,7 @@ def start_chat_link(
     web_origin: str,
 ) -> LinkStart:
     provider = parse_provider(raw_provider)
-    status = _effective_provider_status(connection, provider, adapter, local_fixture=local_fixture)
+    status = effective_provider_status(connection, provider, adapter, local_fixture=local_fixture)
     if not status.qualified:
         raise ChatProblem(409, "provider_not_qualified", "This chat provider isn't available in RAFIQ yet")
     if not status.available:
@@ -285,7 +294,7 @@ def complete_chat_link(
     credential_key: bytes,
 ) -> ChatConnection:
     provider = parse_provider(raw_provider)
-    status = _effective_provider_status(connection, provider, adapter, local_fixture=local_fixture)
+    status = effective_provider_status(connection, provider, adapter, local_fixture=local_fixture)
     if not status.qualified:
         raise ChatProblem(409, "provider_not_qualified", "This chat provider isn't available in RAFIQ yet")
 
@@ -428,7 +437,7 @@ def put_chat_consent(
     local_fixture: bool,
 ) -> ChatConnection:
     provider = parse_provider(raw_provider)
-    status = _effective_provider_status(connection, provider, adapter, local_fixture=local_fixture)
+    status = effective_provider_status(connection, provider, adapter, local_fixture=local_fixture)
     existing = connection.execute(text("""
         SELECT id, connection_status, consent_decision, accepted_disclosure_version
         FROM rafiq_fixture.chat_connections
@@ -441,7 +450,7 @@ def put_chat_consent(
             raise ChatProblem(409, "provider_not_qualified", "This chat provider isn't available in RAFIQ yet")
         if not status.available:
             raise ChatProblem(503, "provider_unavailable", "Provider is temporarily unavailable")
-        if not _has_approved_disclosure(status):
+        if not has_approved_disclosure(status):
             raise ChatProblem(409, "disclosure_unavailable", "Current provider disclosure is unavailable")
         if existing is None or existing["connection_status"] == "disconnected":
             raise ChatProblem(409, "connection_required", "Connect this chat provider before allowing sharing")
@@ -490,7 +499,7 @@ def disconnect_chat_local(
     credential_key: bytes,
 ) -> DisconnectResult:
     provider = parse_provider(raw_provider)
-    status = _effective_provider_status(connection, provider, adapter, local_fixture=local_fixture)
+    status = effective_provider_status(connection, provider, adapter, local_fixture=local_fixture)
     existing = connection.execute(text("""
         SELECT id, connection_status, encrypted_credentials, credential_generation
         FROM rafiq_fixture.chat_connections

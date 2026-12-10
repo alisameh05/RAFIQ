@@ -10,6 +10,7 @@ export const corsHeaders = {
   'access-control-allow-origin': origin ?? '*',
   'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
   'access-control-allow-headers': 'authorization, content-type, idempotency-key',
+  'access-control-expose-headers': 'retry-after, x-request-id',
 };
 
 export function respondToPreflight(route: Route) {

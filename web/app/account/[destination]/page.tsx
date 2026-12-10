@@ -29,6 +29,6 @@ export default async function PrivatePage({ params, searchParams }: DestinationP
     whatIfSourceId={destination === 'what-if' ? singleReference(query.sessionId) : undefined}
     whatIfRunId={destination === 'what-if' ? singleReference(query.runId) : undefined}
     benchmarkReleaseId={destination === 'benchmark' ? singleReference(query.releaseId) : undefined}
-    chatProvider={destination === 'chat-connection' ? singleReference(query.provider) : undefined}
+    chatProvider={destination === 'chat-connection' || destination === 'chat' ? singleReference(query.provider) : undefined}
     fromReadiness={destination === 'emergency-contacts' && query.from === 'readiness'} />;
 }

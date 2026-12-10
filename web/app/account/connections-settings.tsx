@@ -5,9 +5,11 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 're
 import {
   CHAT_RETURN_PROVIDER_KEY,
   chatConnectionPath,
+  chatPath,
   chatProviderName,
   isChatProvider,
   needsChatReconciliation,
+  notifyChatLifecycle,
   parseChatConnection,
   parseChatConnections,
   rememberReturnProvider,
@@ -103,7 +105,7 @@ function ProviderStatusCard({
         ? { label: 'Reconnect', ariaLabel: `Reconnect ${name}`, href: chatConnectionPath(item.provider), primary: true }
         : item.consent !== 'granted'
           ? { label: 'Review sharing', ariaLabel: `Review sharing for ${name}`, href: chatConnectionPath(item.provider), primary: false }
-          : { label: 'Open chat', ariaLabel: `Open chat with ${name}`, href: '/account/chat?' + new URLSearchParams({ provider: item.provider }), primary: true };
+          : { label: 'Open chat', ariaLabel: `Open chat with ${name}`, href: chatPath(item.provider), primary: true };
 
   const canRevoke = item.consent === 'granted';
   const canDisconnect =
@@ -329,6 +331,7 @@ export function ConnectionsSettings({ active, generation, request }: {
     setDialogError('');
 
     const finishSuccess = (updated: ChatConnection, message: string) => {
+      notifyChatLifecycle({ type: kind === 'revoke' ? 'revoked' : 'disconnected', provider });
       updateProviderRow(updated);
       if (dialogRef.current?.open) dialogRef.current.close();
       setPendingAction(null);

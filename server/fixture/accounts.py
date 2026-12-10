@@ -43,7 +43,10 @@ from fixture.chat_adapters import (
 from fixture.chat_connections import (
     ChatConnection, ChatConnections, ChatConsentInput, ChatLinkCompletion, ChatProblem, LinkStart,
     complete_chat_link, derive_credential_key, disconnect_chat_local, list_chat_connections,
-    put_chat_consent, start_chat_link,
+    parse_provider, put_chat_consent, start_chat_link,
+)
+from fixture.chat_conversations import (
+    ChatReply, ChatSend, VolatileChatStore, dispatch_to_provider, finalize_chat_turn, prepare_chat_turn,
 )
 from fixture.database import (
     ACCOUNT_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, CHAT_CONNECTIONS_SCHEMA_REVISIONS,
@@ -335,6 +338,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
     chat_credential_key = derive_credential_key(
         os.environ.get("RAFIQ_CHAT_CREDENTIAL_SECRET") or settings.secret_key
     )
+    chat_store = VolatileChatStore()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -388,7 +392,10 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
 
     @app.exception_handler(ChatProblem)
     async def chat_problem(request: Request, error: ChatProblem):
-        return await account_problem(request, AccountProblem(error.status, error.code, error.title))
+        response = await account_problem(request, AccountProblem(error.status, error.code, error.title))
+        if error.headers:
+            response.headers.update(error.headers)
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, error: RequestValidationError):
@@ -415,8 +422,12 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             allowed_fields = set(WrappedKey.model_fields) | set(KeyUnwrap.model_fields)
             title = "Check the device key fields"
         elif request.url.path.startswith("/api/v1/connections/chat"):
-            allowed_fields = set(ChatLinkCompletion.model_fields) | set(ChatConsentInput.model_fields)
-            title = "Check the chat connection request"
+            allowed_fields = (
+                set(ChatLinkCompletion.model_fields)
+                | set(ChatConsentInput.model_fields)
+                | set(ChatSend.model_fields)
+            )
+            title = "Check the chat request"
         elif profile:
             allowed_fields = {"displayName"}
             title = "Check the display name"
@@ -469,6 +480,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             exclusive=True, allow_deletion_receipt=True) as (connection, row, _):
             if row is not None:
                 record_denial(connection, "account", identity.subject, row["id"])
+                chat_store.clear_owner(owner_id=row["id"])
         return {"state": "accessRevoked"}
 
     @app.get("/api/v1/account/deletion", operation_id="getAccountDeletion")
@@ -1040,10 +1052,12 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             supported_revisions=CHAT_CONNECTIONS_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             try:
-                return complete_chat_link(
+                completed = complete_chat_link(
                     connection, row["id"], identity.session_id, provider, completion, resolved_chat_adapter,
                     local_fixture=settings.local_fixture, credential_key=chat_credential_key,
                 )
+                chat_store.invalidate_provider(owner_id=row["id"], provider=parse_provider(provider))
+                return completed
             except ChatProblem as error:
                 if not error.committed_outcome:
                     raise
@@ -1058,10 +1072,48 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         with account_access(engine, identity, settings, exclusive=True,
                             supported_revisions=CHAT_CONNECTIONS_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            return put_chat_consent(
+            updated = put_chat_consent(
                 connection, row["id"], provider, consent, resolved_chat_adapter,
                 local_fixture=settings.local_fixture,
             )
+            chat_store.invalidate_provider(owner_id=row["id"], provider=parse_provider(provider))
+            return updated
+
+    @app.post("/api/v1/connections/chat/{provider}/messages", operation_id="sendChatMessage",
+              response_model=ChatReply)
+    def post_chat_message(provider: str, message: ChatSend, request: Request,
+                          authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        with account_access(engine, identity, settings,
+                            supported_revisions=CHAT_CONNECTIONS_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            owner_id = row["id"]
+            prepared = prepare_chat_turn(
+                connection, owner_id, provider, message, resolved_chat_adapter, chat_store,
+                local_fixture=settings.local_fixture, credential_key=chat_credential_key,
+            )
+        reply_text = dispatch_to_provider(resolved_chat_adapter, prepared, message)
+        with account_access(engine, identity, settings,
+                            supported_revisions=CHAT_CONNECTIONS_SCHEMA_REVISIONS) as (connection, row, conditions):
+            require_account_conditions(row, conditions)
+            return finalize_chat_turn(
+                connection, owner_id, prepared, message, reply_text,
+                resolved_chat_adapter, chat_store, local_fixture=settings.local_fixture,
+            )
+
+    @app.delete("/api/v1/connections/chat/{provider}/conversations/{conversationId}",
+                operation_id="closeChat", status_code=204)
+    def delete_chat_conversation(provider: str, conversationId: UUID, request: Request,
+                                 authorization: Annotated[str | None, Header()] = None):
+        identity = verified_identity(authorization, settings, request.app.state.clerk)
+        parsed_provider = parse_provider(provider)
+        with account_access(engine, identity, settings,
+                            supported_revisions=CHAT_CONNECTIONS_SCHEMA_REVISIONS) as (_, row, conditions):
+            require_account_conditions(row, conditions)
+            chat_store.close_conversation(
+                owner_id=row["id"], provider=parsed_provider, conversation_id=conversationId
+            )
+        return Response(status_code=204)
 
     @app.delete("/api/v1/connections/chat/{provider}", operation_id="disconnectChat", status_code=204)
     def delete_chat_connection(provider: str, request: Request,
@@ -1074,6 +1126,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 connection, row["id"], provider, resolved_chat_adapter,
                 local_fixture=settings.local_fixture, credential_key=chat_credential_key,
             )
+            chat_store.invalidate_provider(owner_id=row["id"], provider=result.provider)
         if result.should_disconnect:
             try:
                 resolved_chat_adapter.disconnect(provider=result.provider, credentials=result.credentials)
