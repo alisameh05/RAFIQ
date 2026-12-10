@@ -44,7 +44,7 @@
 ## Open hosted qualification items (`CHT-03` / `CHT-04` -> `REL-04`)
 
 - **`CHT-03` · ChatGPT hosted qualification (`IDN-07` / `REQ-09`, status: `Pending`):**
-  - Hosted RAFIQ keeps `chatgpt` `notQualified` / `unavailable` (`HostedDisabledChatAdapter`) until OpenAI hosted partner/program eligibility, subscription-backed inference on eligible test accounts, approved production disclosure text/version, privacy controls, zero-project-cost confirmation, and live end-to-end `AC-21` evidence are recorded and approved by Ali Sameh.
+  - Hosted RAFIQ keeps `chatgpt` `notQualified` / `unavailable` (`HostedDisabledChatAdapter`) until OpenAI hosted partner/program eligibility, subscription-backed inference on eligible test accounts, approved production disclosure text/version, privacy controls, zero-project-cost confirmation, and live end-to-end `AC-21` evidence are recorded and approved by Ali Sameh. See the [hosted ChatGPT qualification record](PHASE_7_CHATGPT_QUALIFICATION.md).
 - **`CHT-04` · Claude hosted qualification (`IDN-08` / `REQ-10`, status: `Pending`):**
   - Hosted RAFIQ keeps `claude` `notQualified` / `unavailable` because Anthropic’s current linked-billing model excludes consumer subscriptions for hosted third-party use; revisit only if an official consumer-subscription route becomes available with matching privacy and zero-cost verification.
 - **Unresolved API / UI contract items tracked under [#149](https://github.com/alisameh05/RAFIQ/issues/149):**

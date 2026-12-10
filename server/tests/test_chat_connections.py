@@ -6,11 +6,15 @@ from cryptography.exceptions import InvalidTag
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
+from fixture import accounts as accounts_module
 from fixture.accounts import AccountSettings, create_account_app
 from fixture.chat_adapters import (
     DEFAULT_TEST_DISCLOSURE,
     DEFAULT_TEST_DISCLOSURE_VERSION,
+    HostedDisabledChatAdapter,
     LocalTestChatAdapter,
+    ProviderRuntimeStatus,
+    resolve_chat_adapter,
 )
 from fixture.chat_connections import decrypt_credentials, derive_credential_key
 from fixture.database import engine_for
@@ -43,7 +47,17 @@ def _extract_state(authorization_url: str) -> str:
     return params["state"][0]
 
 
-def test_hosted_mode_rejects_synthetic_adapter_and_defaults_providers_unavailable(published_conditions):
+@pytest.mark.parametrize(
+    ("mode", "secret"),
+    [
+        ("hosted-validation", "sk_test_synthetic"),
+        ("production", "sk_live_synthetic"),
+        (None, "sk_live_synthetic"),
+    ],
+)
+def test_hosted_mode_rejects_synthetic_adapter_and_defaults_providers_unavailable(
+    published_conditions, mode, secret
+):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -51,14 +65,21 @@ def test_hosted_mode_rejects_synthetic_adapter_and_defaults_providers_unavailabl
     public = key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     ).decode()
-    settings = AccountSettings.from_environment({
-        "RAFIQ_MODE": "hosted-validation",
+    environment = {
         "RAFIQ_WEB_ORIGIN": WEB,
         "CLERK_ISSUER": "https://identity.example",
         "CLERK_JWT_KEY": public,
-        "CLERK_SECRET_KEY": "sk_test_synthetic",
+        "CLERK_SECRET_KEY": secret,
         "RAFIQ_CONTROLLED_USE_VERSION": "controlled-use-1",
-    })
+    }
+    if mode is not None:
+        environment["RAFIQ_MODE"] = mode
+    settings = AccountSettings.from_environment(environment)
+    assert settings.local_fixture is False
+    default_adapter = resolve_chat_adapter(None, local_fixture=settings.local_fixture)
+    assert isinstance(default_adapter, HostedDisabledChatAdapter)
+    assert default_adapter.status("chatgpt") == ProviderRuntimeStatus(qualified=False, available=False)
+    assert default_adapter.status("claude") == ProviderRuntimeStatus(qualified=False, available=False)
     engine = engine_for("api")
     try:
         with pytest.raises(ValueError, match="Synthetic chat adapter"):
@@ -67,8 +88,45 @@ def test_hosted_mode_rejects_synthetic_adapter_and_defaults_providers_unavailabl
         engine.dispose()
 
 
+def test_hosted_from_environment_ignores_local_chat_qualified_flag(monkeypatch, published_conditions):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode()
+    engine = engine_for("api")
+    monkeypatch.setenv("RAFIQ_MODE", "production")
+    monkeypatch.setenv("RAFIQ_WEB_ORIGIN", WEB)
+    monkeypatch.setenv("CLERK_ISSUER", "https://identity.example")
+    monkeypatch.setenv("CLERK_JWT_KEY", public)
+    monkeypatch.setenv("CLERK_SECRET_KEY", "sk_live_synthetic")
+    monkeypatch.setenv("RAFIQ_CONTROLLED_USE_VERSION", "controlled-use-1")
+    monkeypatch.setenv("RAFIQ_LOCAL_CHAT_QUALIFIED", "chatgpt,claude")
+    for var in ("CLERK_INSTANCE_ID", "CLERK_WEBHOOK_SIGNING_SECRET", "RAFIQ_CALLBACK_DATABASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+
+    captured: dict[str, object] = {}
+    real_create = accounts_module.create_account_app
+
+    def spy_create(settings, app_engine, **kwargs):
+        captured["settings"] = settings
+        captured["chat_adapter"] = kwargs.get("chat_adapter")
+        return real_create(settings, app_engine, **kwargs)
+
+    monkeypatch.setattr(accounts_module, "engine_for", lambda role: engine)
+    monkeypatch.setattr(accounts_module, "create_account_app", spy_create)
+    try:
+        accounts_module.from_environment()
+        assert captured["settings"].local_fixture is False
+        assert captured["chat_adapter"] is None
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.hosted_chat
-@pytest.mark.parametrize("accounts", ["hosted-validation", None], indirect=True)
+@pytest.mark.parametrize("accounts", ["hosted-validation", "production", None], indirect=True)
 def test_hosted_environment_defaults_to_not_qualified_and_ignores_local_test_db_row(
     accounts, published_conditions
 ):
@@ -103,6 +161,19 @@ def test_hosted_environment_defaults_to_not_qualified_and_ignores_local_test_db_
             ]
         }
         assert client.post(f"{CHAT}/chatgpt/link", headers=headers).status_code == 409
+        assert client.post(
+            f"{CHAT}/chatgpt/link/completion", headers=headers, json={"state": "s", "code": "local_test_primary_ok"}
+        ).status_code == 409
+        assert client.put(
+            f"{CHAT}/chatgpt/consent",
+            headers=headers,
+            json={"decision": "grant", "disclosureVersion": "v1"},
+        ).status_code == 409
+        assert client.post(
+            f"{CHAT}/chatgpt/messages",
+            headers=headers,
+            json={"conversationId": "8e3a6200-4d85-4abd-a790-000000000017", "message": "Hello"},
+        ).status_code == 409
     finally:
         with published_conditions.begin() as conn:
             conn.execute(text("""
