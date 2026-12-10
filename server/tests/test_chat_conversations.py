@@ -1159,7 +1159,7 @@ def test_chat_backup_restore_non_resurrection_with_dat03_lifecycle(chat_drivers,
         # - Verify restored chat_connections reapplied Driver A revoke and Driver C disconnect.
         with migrate.begin() as conn:
             rows = {
-                r["driver_id"]: r
+                str(r["driver_id"]): r
                 for r in conn.execute(text("""
                     SELECT driver_id, provider, connection_status, consent_decision, encrypted_credentials
                     FROM rafiq_fixture.chat_connections WHERE driver_id IN (:a, :c)
