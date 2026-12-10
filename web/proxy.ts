@@ -21,7 +21,7 @@ export default function proxy(request: NextRequest, event: NextFetchEvent) {
   }
   const surface = request.nextUrl.pathname.split('/')[1];
   const usesClerk = accountEntryEnabled()
-    ? surface === 'account' || surface === 'sign-in' || (surface === 'sign-up' && signupOpen())
+    ? surface === 'account' || surface === 'admin' || surface === 'sign-in' || (surface === 'sign-up' && signupOpen())
     : process.env.NEXT_PUBLIC_RAFIQ_HOSTED_VALIDATION === 'true';
   return usesClerk ? clerk(request, event) : NextResponse.next();
 }

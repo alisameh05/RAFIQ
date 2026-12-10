@@ -25,7 +25,9 @@ EMAIL_ONLY_EMERGENCY_SCHEMA_REVISION = "0025_email_only_emergency"
 CHAT_CONNECTIONS_SCHEMA_REVISION = "0026_optional_chat_connections"
 CHAT_LIFECYCLE_SCHEMA_REVISION = "0027_chat_lifecycle_recovery"
 CHATGPT_ONLY_CHAT_SCHEMA_REVISION = "0028_chatgpt_only_chat"
-CHATGPT_ONLY_CHAT_SCHEMA_REVISIONS = (CHATGPT_ONLY_CHAT_SCHEMA_REVISION,)
+ADMIN_SCHEMA_REVISION = "0029_admin_workspace"
+ADMIN_SCHEMA_REVISIONS = (ADMIN_SCHEMA_REVISION,)
+CHATGPT_ONLY_CHAT_SCHEMA_REVISIONS = (CHATGPT_ONLY_CHAT_SCHEMA_REVISION, *ADMIN_SCHEMA_REVISIONS)
 CHAT_LIFECYCLE_SCHEMA_REVISIONS = (CHAT_LIFECYCLE_SCHEMA_REVISION, *CHATGPT_ONLY_CHAT_SCHEMA_REVISIONS)
 CHAT_CONNECTIONS_SCHEMA_REVISIONS = (CHAT_CONNECTIONS_SCHEMA_REVISION, *CHAT_LIFECYCLE_SCHEMA_REVISIONS)
 EMAIL_ONLY_EMERGENCY_SCHEMA_REVISIONS = (EMAIL_ONLY_EMERGENCY_SCHEMA_REVISION, *CHAT_CONNECTIONS_SCHEMA_REVISIONS)
@@ -57,10 +59,20 @@ FIXTURE_SCHEMA_REVISIONS = (
 
 def database_role(mode: str | None, role: str) -> str:
     names = {
-        "local-fixture": {"api": "rafiq_api", "worker": "rafiq_worker", "migrate": "rafiq_migrate",
-                          "callback": "rafiq_callback"},
-        "hosted-validation": {"api": "rafiq_validation_api", "worker": "rafiq_validation_worker",
-                              "migrate": "rafiq_validation_migration", "callback": "rafiq_validation_callback"},
+        "local-fixture": {
+            "api": "rafiq_api",
+            "worker": "rafiq_worker",
+            "migrate": "rafiq_migrate",
+            "callback": "rafiq_callback",
+            "admin_auth": "rafiq_admin_auth",
+        },
+        "hosted-validation": {
+            "api": "rafiq_validation_api",
+            "worker": "rafiq_validation_worker",
+            "migrate": "rafiq_validation_migration",
+            "callback": "rafiq_validation_callback",
+            "admin_auth": "rafiq_validation_admin_auth",
+        },
     }
     try:
         return names[mode][role]

@@ -2575,6 +2575,54 @@ paths:
         "403": {"$ref":"#/components/responses/Http403"}
         "429": {"$ref":"#/components/responses/Http429"}
         "500": {"$ref":"#/components/responses/Http500"}
+  "/api/v1/admin/session":
+    get:
+      operationId: "getAdminSessionContext"
+      tags: ["M09"]
+      description: "Return active principal role, effective permissions, and fresh-MFA status for an active MFA-verified session."
+      x-authority: "Active admin session"
+      security: [{"adminSession":[]}]
+      responses:
+        "200":
+          description: "Successful response."
+          headers:
+            X-Request-Id: {"$ref":"#/components/headers/RequestId"}
+            Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
+          content:
+            "application/json":
+              schema: {"$ref":"#/components/schemas/AdminSessionContext"}
+              example: {"adminId":"8e3a6200-4d85-4abd-a790-000000000014","role":"staff","permissions":["accountSupport"],"freshMfa":true}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "409": {"$ref":"#/components/responses/Http409"}
+        "500": {"$ref":"#/components/responses/Http500"}
+  "/api/v1/admin/invitations/check":
+    post:
+      operationId: "checkAdminInvite"
+      tags: ["M09"]
+      description: "Check bounded eligibility of a pending staff invitation for the signed-in verified primary email without disclosing invited email or permission details."
+      x-authority: "Verified Clerk identity"
+      security: [{"adminEntrySession":[]}]
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema: {"$ref":"#/components/schemas/AdminInviteRedeem"}
+            example: {"invitationToken":"invite_fixture_b8"}
+      responses:
+        "200":
+          description: "Successful response."
+          headers:
+            X-Request-Id: {"$ref":"#/components/headers/RequestId"}
+            Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
+          content:
+            "application/json":
+              schema: {"$ref":"#/components/schemas/AdminInviteCheck"}
+              example: {"status":"eligible"}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "429": {"$ref":"#/components/responses/Http429"}
+        "500": {"$ref":"#/components/responses/Http500"}
   "/api/v1/admin/invitations":
     post:
       operationId: "createAdminInvite"
@@ -5338,6 +5386,31 @@ components:
       additionalProperties: false
       required: ["invitationToken"]
       properties: {"invitationToken":{"type":"string","minLength":1,"maxLength":512}}
+    AdminSessionContext:
+      type: "object"
+      additionalProperties: false
+      required: ["adminId","role","permissions","freshMfa"]
+      properties:
+        adminId:
+          type: "string"
+          format: "uuid"
+        role:
+          type: "string"
+          enum: ["owner","staff"]
+        permissions:
+          type: "array"
+          items: {"$ref":"#/components/schemas/AdminPermission"}
+          maxItems: 3
+        freshMfa:
+          type: "boolean"
+    AdminInviteCheck:
+      type: "object"
+      additionalProperties: false
+      required: ["status"]
+      properties:
+        status:
+          type: "string"
+          enum: ["eligible","wrongAccount","expired","used","invalid"]
     Enrollment:
       type: "object"
       additionalProperties: false
