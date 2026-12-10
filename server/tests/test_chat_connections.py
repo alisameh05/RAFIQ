@@ -486,7 +486,7 @@ def test_revoke_sharing_vs_disconnect_outage_resilience_and_mcp_independence(cha
     # Seed active MCP read + author grants and verify chat mutations leave them untouched.
     mcp_origin = "http://127.0.0.1:8765"
     mcp_app = create_mcp_app(mcp_origin, tmp_path / "mcp.sqlite3")
-    with TestClient(mcp_app) as mcp_client:
+    with TestClient(mcp_app, base_url=mcp_origin) as mcp_client:
         sign_in_resp = mcp_client.post(
             "/sign-in",
             data={"driver": "driver-a", "continue": "/account/connections"},
