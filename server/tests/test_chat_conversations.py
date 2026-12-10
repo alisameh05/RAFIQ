@@ -11,7 +11,7 @@ from sqlalchemy import text
 from fixture.analytics_jobs import FIXTURE_VERSIONS, RESULT_VERSION
 from fixture.chat_adapters import DEFAULT_TEST_DISCLOSURE_VERSION, LocalTestChatAdapter
 from test_accounts import ACCOUNT, accounts, published_conditions  # noqa: F401
-from test_chat_connections import CHAT, _connect_provider, chat_drivers  # noqa: F401
+from test_chat_connections import CHAT, _connect_provider, chat_adapter, chat_drivers  # noqa: F401
 from test_clips import CLIPS, clip_registration, enable_recording, padded_webm
 from test_sessions import SESSIONS, VERSIONS, start_body
 from test_sync import DEVICE_KEYS, registration, sync_item, token
@@ -309,11 +309,11 @@ def test_server_allowlist_multi_turn_continuity_and_owner_isolation(chat_drivers
     owner_b = client.get(ACCOUNT, headers=driver_b).json()["accountId"]
 
     # Seed Driver A emergency contact and monitoring preferences to verify zero leakage & zero mutation.
-    assert client.post(
-        "/api/v1/emergency/contacts",
+    assert client.put(
+        f"/api/v1/emergency/contacts/{uuid4()}",
         headers=driver_a,
-        json={"name": "Excluded Contact Person", "channel": "email", "destination": "excluded-contact@example.net"},
-    ).status_code == 201
+        json={"name": "Excluded Contact Person", "email": "excluded-contact@example.net"},
+    ).status_code in (200, 201)
     assert client.put(
         ACCOUNT + "/preferences",
         headers=driver_a,
