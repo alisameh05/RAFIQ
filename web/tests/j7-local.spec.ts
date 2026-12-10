@@ -518,6 +518,7 @@ test('J7 isolation matrix verifies failures, reconnect, mid-flight invalidation,
   // Ensure j7-a is connected and consented on chat-disclosure-1.
   await page.goto(origin + '/account/connections');
   const chatgptCard = page.locator('[data-chat-provider="chatgpt"]');
+  await expect(chatgptCard.getByRole('link')).toHaveCount(1);
   if (await chatgptCard.getByRole('link', { name: 'Connect ChatGPT' }).count()) {
     await chatgptCard.getByRole('link', { name: 'Connect ChatGPT' }).click();
     await page.getByRole('button', { name: 'Connect' }).click();
@@ -528,6 +529,7 @@ test('J7 isolation matrix verifies failures, reconnect, mid-flight invalidation,
     await page.getByRole('button', { name: 'Allow sharing' }).click();
     await page.locator('.chat-stage').getByRole('link', { name: 'Back to Connections' }).click();
   }
+  await expect(chatgptCard.getByRole('link', { name: 'Open chat with ChatGPT' })).toBeVisible();
 
   // 1. Cross-owner & wrong-session link callback rejection against live FastAPI + RLS.
   const startedLink = await request.post(durableApi + '/api/v1/connections/chat/chatgpt/link', {

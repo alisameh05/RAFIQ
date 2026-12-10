@@ -154,6 +154,10 @@ class MemoryLogCapture(logging.Handler):
         with self._lock:
             return list(self._records)
 
+    def clear(self) -> None:
+        with self._lock:
+            self._records.clear()
+
 
 @dataclass
 class SendController:
@@ -837,6 +841,7 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             j7_state["mcpOrigin"] = mcp_origin
             j7_state["mcpClientA"] = mcp_client_a
             j7_state["mcpClientB"] = mcp_client_b
+            log_capture.clear()
             return j7_fixture
 
     def _on_j7_send(payload: dict[str, object]) -> str | None:
@@ -1111,6 +1116,7 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                     chat_adapter.disclosure = DEFAULT_TEST_DISCLOSURE
                 if cfg.get("resetSentPayloads"):
                     chat_adapter.sent_payloads.clear()
+                    log_capture.clear()
                 with j7_send_lock:
                     if "holdNextSend" in cfg:
                         hold = bool(cfg["holdNextSend"])
