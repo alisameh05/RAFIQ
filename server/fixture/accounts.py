@@ -39,7 +39,7 @@ from fixture.clips import (
     upload_clip,
 )
 from fixture.chat_adapters import (
-    ChatProviderAdapter, ChatProviderError, LocalTestChatAdapter, resolve_chat_adapter,
+    PROVIDERS, ChatProviderAdapter, ChatProviderError, LocalTestChatAdapter, resolve_chat_adapter,
 )
 from fixture.chat_connections import (
     ChatConnection, ChatConnections, ChatConsentInput, ChatLinkCompletion, ChatProblem, LinkStart,
@@ -1335,7 +1335,7 @@ def from_environment():
     qualified = {
         item.strip()
         for item in os.environ.get("RAFIQ_LOCAL_CHAT_QUALIFIED", "").split(",")
-        if item.strip() in ("chatgpt", "claude")
+        if item.strip() in PROVIDERS
     }
     chat_adapter = LocalTestChatAdapter(qualified_providers=qualified) if settings.local_fixture else None
     return create_account_app(settings, engine_for("api"), callback=callback, chat_adapter=chat_adapter)

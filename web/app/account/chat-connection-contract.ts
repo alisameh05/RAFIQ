@@ -1,6 +1,6 @@
 import { GateProblem } from './session-contract';
 
-export type ChatProvider = 'chatgpt' | 'claude';
+export type ChatProvider = 'chatgpt';
 export type ChatQualification = 'qualified' | 'notQualified';
 export type ChatConnectionStatus = 'connected' | 'disconnected' | 'expired' | 'unavailable';
 export type ChatConsentStatus = 'required' | 'granted' | 'revoked';
@@ -21,11 +21,10 @@ export type LinkStart = {
 
 const providerNames: Record<ChatProvider, string> = {
   chatgpt: 'ChatGPT',
-  claude: 'Claude',
 };
 
 export function isChatProvider(value: unknown): value is ChatProvider {
-  return value === 'chatgpt' || value === 'claude';
+  return value === 'chatgpt';
 }
 
 export function chatProviderName(provider: ChatProvider): string {
@@ -64,7 +63,7 @@ export function parseChatConnections(value: unknown): ChatConnection[] {
     throw new Error('Invalid chat connections');
   }
   const body = value as Record<string, unknown>;
-  if (Object.keys(body).length !== 1 || !Array.isArray(body.providers) || body.providers.length > 2) {
+  if (Object.keys(body).length !== 1 || !Array.isArray(body.providers) || body.providers.length > 1) {
     throw new Error('Invalid chat connections');
   }
   return body.providers.map(parseChatConnection);

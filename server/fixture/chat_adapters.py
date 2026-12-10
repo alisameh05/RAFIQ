@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from typing import Literal, Protocol
 from urllib.parse import urlencode
 
-ChatProvider = Literal["chatgpt", "claude"]
-PROVIDERS: tuple[ChatProvider, ...] = ("chatgpt", "claude")
+ChatProvider = Literal["chatgpt"]
+PROVIDERS: tuple[ChatProvider, ...] = ("chatgpt",)
 
 DEFAULT_TEST_DISCLOSURE_VERSION = "chat-disclosure-1"
 DEFAULT_TEST_DISCLOSURE = (

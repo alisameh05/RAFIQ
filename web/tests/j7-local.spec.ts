@@ -224,21 +224,18 @@ test('J7 local journey verifies unqualified baseline, signup/MCP independence, D
 
   await page.goto(origin + '/account/connections');
   const chatgptCard = page.locator('[data-chat-provider="chatgpt"]');
-  const claudeCard = page.locator('[data-chat-provider="claude"]');
+  await expect(page.locator('[data-chat-provider]')).toHaveCount(1);
   await expect(chatgptCard).toContainText('Not qualified');
   await expect(chatgptCard).toContainText('Unavailable');
-  await expect(claudeCard).toContainText('Not qualified');
-  await expect(claudeCard).toContainText('Unavailable');
   await expect(page.getByRole('link', { name: /Connect ChatGPT|Open chat/ })).toHaveCount(0);
 
-  // Switch to j7-a: active MCP read and author grants work cleanly while both chat providers are unqualified.
+  // Switch to j7-a: active MCP read and author grants work cleanly while ChatGPT is unqualified.
   await conn.switchDriver('j7-a');
   await page.reload();
   const mcpSection = page.getByRole('region', { name: 'MCP clients' });
   await expect(mcpSection).toContainText('RAFIQ Reference Client');
   await expect(mcpSection.locator('dd[data-state="ready"]')).toHaveCount(2);
   await expect(chatgptCard).toContainText('Not qualified');
-  await expect(claudeCard).toContainText('Not qualified');
 
   // 2. Qualify ChatGPT in the isolated test adapter and traverse D23 -> D25 via keyboard only.
   expect((await request.put(durableApi + '/fixture/j7/adapter', {
@@ -248,7 +245,6 @@ test('J7 local journey verifies unqualified baseline, signup/MCP independence, D
   await expect(chatgptCard).toContainText('Qualified');
   await expect(chatgptCard).toContainText('Not connected');
   await expect(chatgptCard).toContainText('Off · review required');
-  await expect(claudeCard).toContainText('Not qualified');
 
   await page.getByRole('heading', { level: 1 }).focus();
   await tabUntilFocused(page, '[data-chat-provider="chatgpt"] a[aria-label="Connect ChatGPT"]');

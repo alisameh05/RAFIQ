@@ -161,7 +161,7 @@ function describeAccessGate(
         heading: 'Chat allowance reached',
         body: `${name} has reached the allowance for your subscription.${
           resetLabel ? ` Available again ${resetLabel}.` : ''
-        } You can switch to another qualified provider in Connections.`,
+        } You can check your connection in Connections or try again later.`,
         role: 'alert',
         canCheckAvailability: true,
         availabilityDisabled: retryPending,

@@ -63,7 +63,7 @@ class ChatConnection(BaseModel):
 
 class ChatConnections(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    providers: list[ChatConnection] = Field(max_length=2)
+    providers: list[ChatConnection] = Field(max_length=1)
 
 
 class LinkStart(BaseModel):

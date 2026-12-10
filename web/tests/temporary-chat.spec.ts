@@ -14,7 +14,7 @@ const SESSION_2 = '8e3a6200-4d85-4abd-a790-000000000102';
 const INACCESSIBLE_SESSION = '8e3a6200-4d85-4abd-a790-000000000199';
 
 type ProviderState = {
-  provider: 'chatgpt' | 'claude';
+  provider: 'chatgpt';
   qualification: 'qualified' | 'notQualified';
   connection: 'connected' | 'disconnected' | 'expired' | 'unavailable';
   consent: 'required' | 'granted' | 'revoked';
@@ -182,7 +182,7 @@ async function installTemporaryChatRoutes(page: Page, state: ChatRouteState) {
     }
 
     if (reqUrl.pathname.endsWith('/link') && route.request().method() === 'POST') {
-      const provider = reqUrl.pathname.split('/')[5] as 'chatgpt' | 'claude';
+      const provider = reqUrl.pathname.split('/')[5] as 'chatgpt';
       const callbackUrl = `${origin}/account/chat-connection?provider=${provider}&state=reconnect-state&code=local_test_primary_ok`;
       return route.fulfill({
         headers: corsHeaders,
@@ -191,7 +191,7 @@ async function installTemporaryChatRoutes(page: Page, state: ChatRouteState) {
     }
 
     if (reqUrl.pathname.endsWith('/link/completion') && route.request().method() === 'POST') {
-      const provider = reqUrl.pathname.split('/')[5] as 'chatgpt' | 'claude';
+      const provider = reqUrl.pathname.split('/')[5] as 'chatgpt';
       const entry = state.providers.find((item) => item.provider === provider);
       if (entry) {
         entry.connection = 'connected';
@@ -222,14 +222,6 @@ function defaultState(): ChatRouteState {
         consent: 'granted',
         disclosureVersion: 'chat-disclosure-1',
         disclosure: 'Synthetic approved disclosure.',
-      },
-      {
-        provider: 'claude',
-        qualification: 'notQualified',
-        connection: 'unavailable',
-        consent: 'required',
-        disclosureVersion: null,
-        disclosure: null,
       },
     ],
     sendDelayMs: 0,
@@ -489,8 +481,24 @@ test('D26 handles retryable failures, ambiguous timeouts, allowance limits, expi
   await expect(page.getByText(/Available again/)).toBeVisible();
 
   // Unqualified provider cannot open chat.
-  await page.goto(origin + '/account/chat?provider=claude');
-  await expect(page.getByRole('heading', { name: 'Claude is not yet available in RAFIQ' })).toBeVisible();
+  state.providers[0] = {
+    provider: 'chatgpt',
+    qualification: 'notQualified',
+    connection: 'unavailable',
+    consent: 'required',
+    disclosureVersion: null,
+    disclosure: null,
+  };
+  await page.goto(origin + '/account/chat?provider=chatgpt');
+  await expect(page.getByRole('heading', { name: 'ChatGPT is not yet available in RAFIQ' })).toBeVisible();
+  state.providers[0] = {
+    provider: 'chatgpt',
+    qualification: 'qualified',
+    connection: 'connected',
+    consent: 'granted',
+    disclosureVersion: 'chat-disclosure-1',
+    disclosure: 'Synthetic approved disclosure.',
+  };
 
   // Sign-out clears active conversation and suppresses late replies.
   await page.goto(origin + '/account/chat?provider=chatgpt');
@@ -517,18 +525,10 @@ test('D26 handles retryable failures, ambiguous timeouts, allowance limits, expi
   expect(state.contactsPostCalls).toBe(0);
 });
 
-test('D26 classifies provider unavailable, single-flight Retry, allowance hints, provider switch, and expired Reconnect into fresh chat', async ({ page }) => {
+test('D26 classifies provider unavailable, single-flight Retry, allowance hints, Connections return, and expired Reconnect into fresh chat', async ({ page }) => {
   await signInFixture(page, 'chat-c');
   await installAnalysisAccount(page);
   const state = defaultState();
-  state.providers[1] = {
-    provider: 'claude',
-    qualification: 'qualified',
-    connection: 'connected',
-    consent: 'granted',
-    disclosureVersion: 'chat-disclosure-1',
-    disclosure: 'Synthetic Claude disclosure.',
-  };
   await installTemporaryChatRoutes(page, state);
 
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -552,7 +552,7 @@ test('D26 classifies provider unavailable, single-flight Retry, allowance hints,
   await expect(page.locator('[data-chat-turn="user"]')).toHaveCount(1);
   await expect(page.locator('[data-chat-turn="reply"]').first()).toBeVisible();
 
-  // Allowance exhausted without Retry-After omits reset time and allows switching provider via Connections.
+  // Allowance exhausted without Retry-After omits reset time and allows returning to Connections.
   state.nextSendOutcome = { kind: 'error', status: 429, code: 'provider_allowance_exhausted' };
   await composer.fill('Quota without reset time');
   await sendBtn.click();
@@ -561,11 +561,7 @@ test('D26 classifies provider unavailable, single-flight Retry, allowance hints,
   await expect(page.getByRole('button', { name: 'Check availability' })).not.toHaveAttribute('aria-disabled', 'true');
   await page.locator('.chat-gate-panel').getByRole('link', { name: 'Back to Connections' }).click();
   await expect(page).toHaveURL(/\/account\/connections$/);
-  await page.locator('[data-chat-provider="claude"]').getByRole('link', { name: 'Open chat with Claude' }).click();
-  await expect(page).toHaveURL(/\/account\/chat\?provider=claude$/);
-  await page.getByLabel('Your question').fill('Switch provider works');
-  await page.getByRole('button', { name: 'Send' }).click();
-  await expect(page.locator('[data-chat-turn="reply"]').first()).toContainText('Claude reply');
+  await expect(page.locator('[data-chat-provider="chatgpt"]')).toBeVisible();
 
   // Allowance exhausted with Retry-After honors retry hint by disabling Check availability until window passes.
   await page.goto(origin + '/account/chat?provider=chatgpt');

@@ -79,7 +79,6 @@ def test_hosted_mode_rejects_synthetic_adapter_and_defaults_providers_unavailabl
     default_adapter = resolve_chat_adapter(None, local_fixture=settings.local_fixture)
     assert isinstance(default_adapter, HostedDisabledChatAdapter)
     assert default_adapter.status("chatgpt") == ProviderRuntimeStatus(qualified=False, available=False)
-    assert default_adapter.status("claude") == ProviderRuntimeStatus(qualified=False, available=False)
     engine = engine_for("api")
     try:
         with pytest.raises(ValueError, match="Synthetic chat adapter"):
@@ -103,7 +102,7 @@ def test_hosted_from_environment_ignores_local_chat_qualified_flag(monkeypatch, 
     monkeypatch.setenv("CLERK_JWT_KEY", public)
     monkeypatch.setenv("CLERK_SECRET_KEY", "sk_live_synthetic")
     monkeypatch.setenv("RAFIQ_CONTROLLED_USE_VERSION", "controlled-use-1")
-    monkeypatch.setenv("RAFIQ_LOCAL_CHAT_QUALIFIED", "chatgpt,claude")
+    monkeypatch.setenv("RAFIQ_LOCAL_CHAT_QUALIFIED", "chatgpt")
     for var in ("CLERK_INSTANCE_ID", "CLERK_WEBHOOK_SIGNING_SECRET", "RAFIQ_CALLBACK_DATABASE_URL"):
         monkeypatch.delenv(var, raising=False)
 
@@ -154,10 +153,6 @@ def test_hosted_environment_defaults_to_not_qualified_and_ignores_local_test_db_
                     "provider": "chatgpt", "qualification": "notQualified", "connection": "unavailable",
                     "consent": "required", "disclosureVersion": None, "disclosure": None,
                 },
-                {
-                    "provider": "claude", "qualification": "notQualified", "connection": "unavailable",
-                    "consent": "required", "disclosureVersion": None, "disclosure": None,
-                },
             ]
         }
         assert client.post(f"{CHAT}/chatgpt/link", headers=headers).status_code == 409
@@ -184,7 +179,7 @@ def test_hosted_environment_defaults_to_not_qualified_and_ignores_local_test_db_
 
 
 def test_chat_connections_require_eligible_session_and_gate_unqualified_provider(chat_drivers):
-    client, session, _, _, _, (_, driver_a), _ = chat_drivers
+    client, session, _, _, adapter, (_, driver_a), _ = chat_drivers
     assert client.get(CHAT).status_code == 401
     assert client.post(f"{CHAT}/chatgpt/link").status_code == 401
     _, unverified = session(verified=False)
@@ -206,20 +201,17 @@ def test_chat_connections_require_eligible_session_and_gate_unqualified_provider
                 "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
                 "disclosure": DEFAULT_TEST_DISCLOSURE,
             },
-            {
-                "provider": "claude",
-                "qualification": "notQualified",
-                "connection": "unavailable",
-                "consent": "required",
-                "disclosureVersion": None,
-                "disclosure": None,
-            },
         ]
     }
-    assert client.post(f"{CHAT}/claude/link", headers=driver_a).status_code == 409
-    assert client.post(
-        f"{CHAT}/claude/link/completion", headers=driver_a, json={"state": "s", "code": "local_test_primary_ok"}
-    ).status_code == 409
+    adapter.qualified_providers.discard("chatgpt")
+    try:
+        assert client.post(f"{CHAT}/chatgpt/link", headers=driver_a).status_code == 409
+        assert client.post(
+            f"{CHAT}/chatgpt/link/completion", headers=driver_a, json={"state": "s", "code": "local_test_primary_ok"}
+        ).status_code == 409
+    finally:
+        adapter.qualified_providers.add("chatgpt")
+    assert client.post(f"{CHAT}/claude/link", headers=driver_a).status_code == 404
     assert client.post(f"{CHAT}/other/link", headers=driver_a).status_code == 404
 
 
@@ -290,7 +282,7 @@ def test_link_initiation_single_use_state_owner_session_binding_and_encryption(c
         assert decrypted["token"] == "local-test-chatgpt-primary"
         with pytest.raises(InvalidTag):
             decrypt_credentials(
-                key, row["driver_id"], "claude", row["credential_generation"], bytes(row["encrypted_credentials"])
+                key, row["driver_id"], "other", row["credential_generation"], bytes(row["encrypted_credentials"])
             )
         with pytest.raises(ProgrammingError, match="row-level security"):
             conn.execute(text("""
@@ -440,9 +432,16 @@ def test_versioned_consent_grant_validation_and_disclosure_version_change(chat_d
     assert client.delete(f"{CHAT}/other", headers=driver_a).status_code == 404
 
     # Cannot grant consent before linking or on an unqualified provider.
+    adapter.qualified_providers.discard("chatgpt")
+    try:
+        assert client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
+            "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
+        }).status_code == 409
+    finally:
+        adapter.qualified_providers.add("chatgpt")
     assert client.put(f"{CHAT}/claude/consent", headers=driver_a, json={
         "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
-    }).status_code == 409
+    }).status_code == 404
     assert client.put(f"{CHAT}/chatgpt/consent", headers=driver_a, json={
         "decision": "grant", "disclosureVersion": DEFAULT_TEST_DISCLOSURE_VERSION,
     }).status_code == 409
@@ -713,7 +712,7 @@ def test_revoke_sharing_vs_disconnect_outage_resilience_and_mcp_independence(cha
 def test_unqualified_providers_leave_signup_onboarding_and_mcp_unaffected(
     accounts, published_conditions, chat_adapter, tmp_path
 ):
-    """When both chatgpt and claude are notQualified/unavailable, signup, onboarding, and MCP work cleanly."""
+    """When chatgpt is notQualified/unavailable, signup, onboarding, and MCP work cleanly."""
     from base64 import urlsafe_b64encode
     from hashlib import sha256
     from fastapi.testclient import TestClient
@@ -733,10 +732,9 @@ def test_unqualified_providers_leave_signup_onboarding_and_mcp_unaffected(
     providers = client.get(CHAT, headers=driver).json()["providers"]
     assert [(p["provider"], p["qualification"], p["connection"]) for p in providers] == [
         ("chatgpt", "notQualified", "unavailable"),
-        ("claude", "notQualified", "unavailable"),
     ]
     assert client.post(f"{CHAT}/chatgpt/link", headers=driver).status_code == 409
-    assert client.post(f"{CHAT}/claude/link", headers=driver).status_code == 409
+    assert client.post(f"{CHAT}/claude/link", headers=driver).status_code == 404
 
     mcp_origin = "http://127.0.0.1:8765"
     mcp_app = create_mcp_app(mcp_origin, tmp_path / "mcp_unqualified.sqlite3")
