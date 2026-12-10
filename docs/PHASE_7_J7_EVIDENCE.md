@@ -4,7 +4,7 @@
 
 ## Candidate and configuration
 
-- **Candidate branch:** `feature/154-local-j7-a11y` based on `master` (`960a18e`, PR [#160](https://github.com/alisameh05/RAFIQ/pull/160)).
+- **Candidate branch:** `feature/154-local-j7-a11y` based on `master` (`960a18e`, PR [#160](https://github.com/alisameh05/RAFIQ/pull/160)), PR [#161](https://github.com/alisameh05/RAFIQ/pull/161).
 - **Environments:**
   - **Local Windows 11 workstation:** Node `v24.20.0`, npm `11.19.0`, Next.js `16.4.6`, Playwright `1.65.1` (Chromium `1255`), Python `3.15.2` (syntax check only; Docker, PostgreSQL, and R containers are unavailable on this Windows host).
   - **CI full-stack fixture (`ubuntu-24.04`):** Docker Compose stack in [`.github/workflows/local-fixture.yml`](../.github/workflows/local-fixture.yml) running PostgreSQL `17.12` at Alembic head `0027_chat_lifecycle_recovery` (with `rafiq_api`, `rafiq_migrate`, `rafiq_worker`, and `rafiq_callback` runtime roles + RLS), FastAPI `0.165.0`, Python `3.14.10`, R `4.6.2` (`session-summary-v1`), Next.js `16.4.6`, and Playwright `1.65.1`.
@@ -30,12 +30,16 @@
 ## Verification runs
 
 - **Local workstation checks (Windows 11, 10 December 2026):**
-  - `python -m py_compile server/tests/dat04_browser_api.py server/tests/test_chat_connections.py`: pass.
-  - `npm.cmd --prefix web run typecheck` (`tsc --noEmit`): pass.
-  - `npm.cmd --prefix web run lint` (`eslint .`): pass.
-  - `npm.cmd --prefix web run verify:vision` + `npm.cmd --prefix web run build`: pass (`11` vision assets + Next.js production build).
+  - `python -m py_compile server/tests/dat04_browser_api.py server/tests/test_chat_connections.py`: pass (`dat04_browser_api.py` re-checked cleanly after final edit on `f3a1232`).
+  - `npm.cmd --prefix web run typecheck` (`tsc --noEmit`): pass (re-checked after final Playwright edit on `80077c1`).
+  - `npm.cmd --prefix web run lint` (`eslint .`): pass (re-checked after final Playwright edit on `80077c1`).
+  - `npm.cmd --prefix web run verify:vision` + `npm.cmd --prefix web run build`: pass (`11` vision assets + Next.js production build verified after `chat-connection-settings.tsx` update).
   - `$env:RAFIQ_LANDING_LOCAL = '1'; npm.cmd --prefix web run test:e2e -- chat-connections.spec.ts temporary-chat.spec.ts j7-local.spec.ts --reporter=line`: `9 passed (14.3s)`, `2 skipped` (`j7-local.spec.ts` skips when `RAFIQ_DAT04_BROWSER_API` is unset and executes against the full Docker/PostgreSQL/R stack in CI).
-- **CI full-stack suite (`.github/workflows/local-fixture.yml`, gate status: pending PR `RAFIQ CI` run):** Configured to execute `test_chat_connections.py` and `test_chat_conversations.py` in `worker-test` against PostgreSQL `17.12` + R `4.6.2`, plus `j7-local.spec.ts --workers=1` against the live `dat04_browser_api.py` FastAPI/PostgreSQL/R/`mcp_local` fixture bridge. Live outbound allowlist audit results and PostgreSQL/R full-stack assertions are pending that CI execution on the PR candidate.
+- **CI full-stack suite (`.github/workflows/local-fixture.yml`, run [`48580466190`](https://github.com/alisameh05/RAFIQ/actions/runs/48580466190) at revision `f3a1232`):**
+  - `RAFIQ source`: pass (`10s`).
+  - `RAFIQ dependency review`: pass (`9s`).
+  - `Local fixture smoke / fixture`: pass (`14m42s`), including `worker-test` (`311 passed, 9 skipped, 3 warnings in 117.43s`), `mon-01`/`studio`/`what-if` against `dat04_browser_api.py` (`12 passed`), `j4-j5-local.spec.ts` (`2 passed`), and `j7-local.spec.ts --workers=1` (`2 passed (17.1s)` against live FastAPI M08, PostgreSQL `17.12` RLS, R `4.6.2`, `LocalTestChatAdapter`, and `mcp_local`).
+  - `RAFIQ CI gate`: pass (`3s`).
 
 ## Open hosted qualification items (`CHT-03` / `CHT-04` -> `REL-04`)
 
