@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from fixture.adoption import record_adoption_session_completion, scrub_adoption_session
+from fixture.database import ADOPTION_SCHEMA_REVISIONS, schema_revision
 from fixture.data_lifecycle import record_denial, session_eligibility, terminal_receipt
 from fixture.recording_consent import admits_recording_revision, revision_token
 
@@ -230,6 +232,8 @@ def delete_session(connection: Connection, owner: UUID, session_id: UUID) -> Non
     if updated is None:
         raise SessionProblem(404, "resource_unavailable", "Session unavailable")
     record_denial(connection, "session", session_id, owner)
+    if schema_revision(connection, "api") in ADOPTION_SCHEMA_REVISIONS:
+        scrub_adoption_session(connection, session_id)
 
 
 def replay_finalization(row, fingerprint: str) -> dict | None:
@@ -275,6 +279,8 @@ def finalize_session(connection: Connection, owner: UUID, session_id: UUID, end:
         if replay is not None:
             return replay
         raise SessionProblem(409, "session_conflict", "Finalization could not be committed")
+    if schema_revision(connection, "api") in ADOPTION_SCHEMA_REVISIONS:
+        record_adoption_session_completion(connection, owner, session_id, ended_at)
     return session_response(updated)
 
 

@@ -11,9 +11,11 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from fixture.adoption import scrub_adoption_driver, scrub_adoption_session
 from fixture.chat_connections import clear_owner_chat_records
 from fixture.data_lifecycle import RECOVERY_LOCK, SESSION_RETENTION
 from fixture.database import (
+    ADOPTION_SCHEMA_REVISIONS,
     CHAT_CONNECTIONS_SCHEMA_REVISIONS,
     DATA_LIFECYCLE_SCHEMA_REVISIONS, EMAIL_ONLY_EMERGENCY_SCHEMA_REVISIONS,
     EMERGENCY_DISPATCH_SCHEMA_REVISIONS, EMERGENCY_SCHEMA_REVISIONS,
@@ -68,6 +70,8 @@ def replay_event(connection, event):
             UPDATE rafiq_fixture.sessions SET deleted_at = least(deleted_at, :at)
             WHERE id = CAST(:reference AS uuid) AND driver_id = :owner_id
         """), params)
+        if schema_revision(connection, "migrate") in ADOPTION_SCHEMA_REVISIONS:
+            scrub_adoption_session(connection, event["reference"])
     elif kind == "clip":
         connection.execute(text("""
             UPDATE rafiq_fixture.clips SET deleted_at = least(deleted_at, :at), state = 'unavailable',
@@ -82,6 +86,8 @@ def replay_event(connection, event):
     elif kind == "account":
         if schema_revision(connection, "migrate") in CHAT_CONNECTIONS_SCHEMA_REVISIONS:
             clear_owner_chat_records(connection, event["owner_id"])
+        if schema_revision(connection, "migrate") in ADOPTION_SCHEMA_REVISIONS:
+            scrub_adoption_driver(connection, event["owner_id"])
     elif kind == "account_restriction":
         connection.execute(text("""
             UPDATE rafiq_fixture.driver_accounts
