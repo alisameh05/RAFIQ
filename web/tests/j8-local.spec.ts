@@ -493,6 +493,11 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
   await expect(nourMain.locator('.session-records').getByText(/committed with durable receipts/)).toBeVisible({
     timeout: 15_000,
   });
+  const resumeMonitoringBtn = nourMain.getByRole('button', { name: 'Resume monitoring' });
+  if (await resumeMonitoringBtn.isEnabled()) {
+    await resumeMonitoringBtn.click();
+  }
+  await expect(nourMain.getByRole('button', { name: 'Pause monitoring' })).toBeEnabled();
 
   // Verify Nour MCP token is active prior to suspension
   const mcpBefore = await (await request.get(durableApi + '/fixture/j8/mcp-status')).json() as {
@@ -755,9 +760,10 @@ test('NFR-04 accessibility floor across A01-A09 and P07: reduced motion, OTP foc
   const omarPage = omarCtx.page;
   await omarPage.goto(`${origin}${invitePath}`);
   await expect(omarPage.getByRole('heading', { level: 1, name: 'Staff invitation' })).toBeVisible();
+  await expect(omarPage.getByRole('button', { name: 'Accept invitation' })).toBeVisible();
   const cueGlyph = omarPage.locator('.admin-cue-glyph');
-  expect(await cueGlyph.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
-  expect(await cueGlyph.evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
+  await expect(cueGlyph).toHaveCSS('opacity', '1');
+  await expect(cueGlyph).toHaveCSS('animation-name', 'none');
   await checkAllViewportsAndZoom(omarPage);
   await omarPage.getByRole('button', { name: 'Accept invitation' }).click();
   const { tracker: omarTotp } = await completeA02Enrollment(omarPage);
