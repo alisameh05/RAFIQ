@@ -48,6 +48,20 @@ export type AdminInvite = {
   invitationPath: string;
 };
 
+export type SupportAccount = {
+  accountId: string;
+  registeredEmail: string;
+  verificationStatus: 'verified' | 'unverified';
+  accountStatus: 'active' | 'restricted';
+  signedUpAt: string;
+};
+
+export type SupportMessageKind = 'verification' | 'recovery';
+
+export type SupportMessageStatus = {
+  state: 'accepted';
+};
+
 export class AdminProblem extends Error {
   constructor(
     readonly code: string,

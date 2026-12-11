@@ -23,6 +23,7 @@ import { AdminAdoptionPanel } from './admin-adoption';
 import { AdminChallengeFlow, AdminEnrollmentFlow, AdminRecoveryFlow } from './admin-mfa';
 import { AdminPreAuthShell, AdminWorkspaceShell } from './admin-shell';
 import { AdminStaffAccessPanel } from './admin-staff';
+import { AdminSupportPanel } from './admin-support';
 
 type PreAuthMode =
   | 'loading'
@@ -859,9 +860,14 @@ function AdminSignedInGate({
         />
       )}
       {activeSection === 'support' && (
-        <section className="admin-panel" aria-label="Account Support summary">
-          <p>Account support view enabled for your assigned permissions.</p>
-        </section>
+        <AdminSupportPanel
+          request={adminRequest}
+          onRevoked={handleRevoked}
+          onAuthorityLost={() => {
+            router.replace('/admin');
+            setRefreshTick((n) => n + 1);
+          }}
+        />
       )}
       {activeSection === 'staff' && (
         <AdminStaffAccessPanel

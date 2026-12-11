@@ -55,7 +55,7 @@ from fixture.adoption import (
     record_adoption_signup, record_adoption_verification, scrub_adoption_driver,
 )
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, ADOPTION_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, CHAT_CONNECTIONS_SCHEMA_REVISIONS,
+    ACCOUNT_SCHEMA_REVISIONS, ADMIN_SUPPORT_SCHEMA_REVISIONS, ADOPTION_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, CHAT_CONNECTIONS_SCHEMA_REVISIONS,
     DATA_LIFECYCLE_SCHEMA_REVISIONS,
     EMERGENCY_OUTCOMES_SCHEMA_REVISIONS,
     EMERGENCY_SCHEMA_REVISIONS,
@@ -294,6 +294,12 @@ def account_access(engine: Engine, identity: DriverIdentity, settings: AccountSe
                 INSERT INTO rafiq_fixture.driver_accounts (clerk_subject) VALUES (:subject)
                 ON CONFLICT (clerk_subject) DO NOTHING
             """), {"subject": subject})
+            if revision in ADMIN_SUPPORT_SCHEMA_REVISIONS:
+                connection.execute(text("""
+                    UPDATE rafiq_fixture.driver_accounts
+                    SET registered_email = :email, email_verified = true
+                    WHERE clerk_subject = :subject
+                """), {"subject": subject, "email": identity.email.strip().lower()})
             row = connection.execute(text("""
                 SELECT id, restricted, display_name, accepted_version FROM rafiq_fixture.driver_accounts
                 WHERE clerk_subject = :subject
@@ -1366,7 +1372,10 @@ def from_environment():
     }
     chat_adapter = LocalTestChatAdapter(qualified_providers=qualified) if settings.local_fixture else None
     admin_engines = (
-        AdminEngines(auth=engine_for("admin_auth"))
+        AdminEngines(
+            auth=engine_for("admin_auth"),
+            support=engine_for("admin_support") if os.environ.get("RAFIQ_ADMIN_SUPPORT_DATABASE_URL") else None,
+        )
         if os.environ.get("RAFIQ_ADMIN_AUTH_DATABASE_URL")
         else None
     )
