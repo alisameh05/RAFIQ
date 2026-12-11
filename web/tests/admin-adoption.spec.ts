@@ -8,6 +8,10 @@ import {
 
 const adminApi = 'https://accounts.example.test/api/v1/admin';
 
+test.beforeEach(() => {
+  test.skip(process.env.RAFIQ_LANDING_LOCAL !== '1' || !origin, 'Requires the isolated local web fixture.');
+});
+
 async function installSignedInAdminClerk(
   page: Page,
   {
