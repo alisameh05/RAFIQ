@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from fixture import mcp_recovery
+from fixture import mcp_recovery_operator as mcp_recovery
 from fixture.admin_metrics import record_emergency_delivery_event
 from fixture.admin_operator import bootstrap_first_owner
 from fixture.adoption import (

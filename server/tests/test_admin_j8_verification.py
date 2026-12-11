@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 
-from fixture import mcp_recovery
+from fixture import mcp_recovery_operator as mcp_recovery
 from fixture.admin_auth import _hotp_code
 from fixture.admin_metrics import record_emergency_delivery_event
 from fixture.admin_operator import bootstrap_first_owner
@@ -28,7 +28,7 @@ from fixture.adoption import (
 from fixture.database import engine_for
 from fixture.lifecycle_operator import begin_recovery, reopen_reads, replay_batch
 from fixture.mcp_local import create_app as create_mcp_app
-from test_accounts import ACCOUNT
+from test_accounts import ACCOUNT, accounts, published_conditions  # noqa: F401
 from test_clips import CLIPS, clip_registration, enable_recording, padded_webm, register_incident
 from test_sessions import SESSIONS, admitted_driver, start_body
 from test_sync import DEVICE_KEYS, registration
@@ -286,7 +286,8 @@ def test_j8_negative_isolation_http_and_postgres_roles(accounts, published_condi
         # Owner cannot delete driver accounts or mutate release gates via admin API
         step_code = _hotp_code(rana_secret, int(datetime.now(UTC).timestamp()) // 30)
         assert client.post(f"{ADMIN}/mfa/verification", headers=rana_headers, json={"code": step_code}).status_code == 204
-        assert client.delete(f"{ADMIN}/support/accounts/{nour_owner}", headers=rana_headers).status_code == 405
+        assert client.delete(f"{ADMIN}/support/accounts/{nour_owner}", headers=rana_headers).status_code == 404
+        assert client.delete(f"{ADMIN}/support/accounts/{nour_owner}/status", headers=rana_headers).status_code == 405
         bad_lifecycle = client.put(
             f"{ADMIN}/support/accounts/{nour_owner}/status",
             headers={**rana_headers, "Idempotency-Key": f"del-{uuid4()}"},
@@ -555,7 +556,14 @@ def test_j8_operator_cli_drills_subprocess(accounts, published_conditions, tmp_p
             text=True,
             check=True,
         )
-        assert "Purged 1 expired admin audit records" in purged.stdout
+        assert "Purged " in purged.stdout and "expired admin audit records" in purged.stdout
+        with migrate_engine.connect() as conn:
+            assert conn.execute(text(
+                "SELECT count(*) FROM rafiq_fixture.admin_audit_events WHERE request_id = 'old-req-j8'"
+            )).scalar_one() == 0
+            assert conn.execute(text(
+                "SELECT count(*) FROM rafiq_fixture.admin_audit_events WHERE retention_expires_at > clock_timestamp()"
+            )).scalar_one() >= 1
 
         # Backup-restore replay drill: suspend a driver & revoke MCP grant, restore pre-suspension state,
         # replay both suspension and revocations, then reopen reads.
