@@ -15,11 +15,17 @@ from fixture.admin_auth import (
     put_staff_access, recover_admin_mfa, redeem_admin_invite, require_admin_context, reset_staff_mfa,
     start_admin_enrollment, verified_admin_clerk, verify_admin_enrollment, verify_admin_totp,
 )
+from fixture.admin_support import (
+    SupportAccount, SupportLookup, SupportMessage, SupportMessageStatus,
+    _dispatch_clerk_support_message, finalize_support_message, lookup_supported_account,
+    prepare_support_message,
+)
 
 
 @dataclass(frozen=True)
 class AdminEngines:
     auth: Engine
+    support: Engine | None = None
 
 
 def register_admin_routes(
@@ -209,5 +215,94 @@ def register_admin_routes(
             )
             reset_staff_mfa(conn, actor, adminId, request_id=request.state.request_id)
         return Response(status_code=204)
+
+    def require_support_engine():
+        engines = require_engines()
+        if engines.support is None:
+            raise AdminProblem(503, "admin_unavailable", "Account support service is unavailable")
+        return engines
+
+    @router.post("/support/accounts/lookup", operation_id="lookupSupportedAccount", response_model=SupportAccount)
+    def post_lookup_supported_account(
+        payload: SupportLookup,
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_support_engine()
+        with admin_auth_tx(engines.auth) as conn:
+            actor = require_admin_context(
+                conn,
+                identity,
+                required_permissions=("accountSupport",),
+                request_id=request.state.request_id,
+                audit_denied_action="admin_support_lookup",
+            )
+            return lookup_supported_account(
+                conn,
+                engines.support,
+                actor,
+                payload,
+                request_id=request.state.request_id,
+            )
+
+    @router.post(
+        "/support/accounts/{account_id}/messages",
+        operation_id="sendSupportMessage",
+        response_model=SupportMessageStatus,
+        status_code=202,
+    )
+    def post_send_support_message(
+        account_id: UUID,
+        payload: SupportMessage,
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_support_engine()
+        with admin_auth_tx(engines.auth) as conn:
+            actor = require_admin_context(
+                conn,
+                identity,
+                required_permissions=("accountSupport",),
+                request_id=request.state.request_id,
+                audit_denied_action="admin_support_message",
+            )
+            registered_email, already_accepted = prepare_support_message(
+                conn,
+                engines.support,
+                actor,
+                account_id=account_id,
+                kind=payload.kind,
+                idempotency_key=idempotency_key,
+                request_id=request.state.request_id,
+            )
+        if already_accepted:
+            return SupportMessageStatus(state="accepted")
+        assert registered_email is not None
+        assert idempotency_key is not None
+        succeeded = False
+        try:
+            _dispatch_clerk_support_message(
+                request.app.state.clerk,
+                secret_key=settings.secret_key,
+                registered_email=registered_email,
+                kind=payload.kind,
+                idempotency_key=idempotency_key,
+            )
+            succeeded = True
+        finally:
+            with admin_auth_tx(engines.auth) as conn:
+                finalize_support_message(
+                    conn,
+                    actor,
+                    account_id=account_id,
+                    kind=payload.kind,
+                    idempotency_key=idempotency_key,
+                    request_id=request.state.request_id,
+                    succeeded=succeeded,
+                )
+        return SupportMessageStatus(state="accepted")
 
     app.include_router(router)
