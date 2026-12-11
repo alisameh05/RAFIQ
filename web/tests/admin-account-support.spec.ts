@@ -81,6 +81,10 @@ async function checkViewportReflow(page: Page, width: number, zoom = 1) {
   }
 }
 
+test.beforeEach(() => {
+  test.skip(process.env.RAFIQ_LANDING_LOCAL !== '1' || !origin, 'Requires the isolated local web fixture.');
+});
+
 test('A07 Account Support lookup, message retry with preserved Idempotency-Key, clearing, a11y, and reflow', async ({
   page,
 }) => {
