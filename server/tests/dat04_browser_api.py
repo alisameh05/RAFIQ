@@ -1519,6 +1519,12 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                     created_at=int(time() * 1000) + 5000,
                 )
                 credentials_by_driver["j8-nour-reauth"] = reauth_headers
+                assert j8_state["mcpClient"].post(
+                    "/sign-in",
+                    data={"driver": "driver-a", "continue": "/account/connections"},
+                    headers={"Origin": j8_state["mcpOrigin"]},
+                    follow_redirects=False,
+                ).status_code == 303
                 self.send_content(200, json.dumps({"ok": True}).encode())
                 return
             if self.path == "/fixture/j8/restore-drill":
