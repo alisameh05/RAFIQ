@@ -19,6 +19,7 @@ import {
   type AdminSection,
   type AdminSessionContext,
 } from './admin-contract';
+import { AdminAdoptionPanel } from './admin-adoption';
 import { AdminChallengeFlow, AdminEnrollmentFlow, AdminRecoveryFlow } from './admin-mfa';
 import { AdminPreAuthShell, AdminWorkspaceShell } from './admin-shell';
 import { AdminStaffAccessPanel } from './admin-staff';
@@ -847,6 +848,16 @@ function AdminSignedInGate({
             {sessionContext?.freshMfa ? ' Fresh verification active.' : ''}
           </p>
         </section>
+      )}
+      {activeSection === 'adoption' && (
+        <AdminAdoptionPanel
+          request={adminRequest}
+          onRevoked={handleRevoked}
+          onAuthorityLost={() => {
+            router.replace('/admin');
+            setRefreshTick((n) => n + 1);
+          }}
+        />
       )}
       {activeSection === 'support' && (
         <AdminSupportPanel

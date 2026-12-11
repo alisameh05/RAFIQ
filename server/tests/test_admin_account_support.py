@@ -28,7 +28,7 @@ from fixture.database import (
 WEB = "https://entry.example"
 ISSUER = "https://identity.example"
 ADMIN = "/api/v1/admin"
-MIGRATION_FILE = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0030_admin_account_support.py"
+MIGRATION_FILE = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0031_admin_account_support.py"
 
 
 def _parse_iso(value: str) -> datetime:
@@ -47,7 +47,7 @@ def _create_sqlite_support_engine():
     sqlite_conn.execute("ATTACH DATABASE ':memory:' AS rafiq_fixture")
     sqlite_conn.executescript("""
         CREATE TABLE rafiq_fixture.alembic_version (version_num text NOT NULL);
-        INSERT INTO rafiq_fixture.alembic_version (version_num) VALUES ('0030_admin_account_support');
+        INSERT INTO rafiq_fixture.alembic_version (version_num) VALUES ('0031_admin_account_support');
 
         CREATE TABLE rafiq_fixture.lifecycle_recovery (
             singleton integer PRIMARY KEY,
@@ -563,7 +563,7 @@ def test_migration_0030_provisions_narrow_m01_support_interface_and_role_isolati
         assert "admin_support_messages" in sql
     assert database_role("local-fixture", "admin_support") == "rafiq_admin_support"
     assert database_role("hosted-validation", "admin_support") == "rafiq_validation_admin_support"
-    assert ADMIN_SUPPORT_SCHEMA_REVISION == "0030_admin_account_support"
+    assert ADMIN_SUPPORT_SCHEMA_REVISION == "0031_admin_account_support"
 
     if support_env["using_postgres"]:
         from sqlalchemy.exc import ProgrammingError

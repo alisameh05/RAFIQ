@@ -8,6 +8,7 @@ from fastapi import APIRouter, FastAPI, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy.engine import Engine
 
+from fixture.adoption import Adoption, AdoptionRequest, resolve_adoption_from_db
 from fixture.admin_auth import (
     AdminEntry, AdminInvite, AdminInviteCheck, AdminInviteInput, AdminInviteRedeem, AdminProblem,
     Enrollment, EnrollmentVerify, RecoveryCodes, RecoveryRedeem, SecondFactor, StaffChange, StaffPage,
@@ -304,5 +305,26 @@ def register_admin_routes(
                     succeeded=succeeded,
                 )
         return SupportMessageStatus(state="accepted")
+
+    @router.post("/adoption", operation_id="resolveAdoption", response_model=Adoption)
+    def post_resolve_adoption(
+        payload: AdoptionRequest,
+        request: Request,
+        response: Response,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        with admin_auth_tx(engines.auth) as conn:
+            require_admin_context(
+                conn,
+                identity,
+                required_permissions=("viewMetrics",),
+                request_id=request.state.request_id,
+                audit_denied_action="admin_adoption_read",
+            )
+            result = resolve_adoption_from_db(conn, payload)
+        response.headers["Cache-Control"] = "private, no-store"
+        return result
 
     app.include_router(router)

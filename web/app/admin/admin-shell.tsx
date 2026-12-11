@@ -33,6 +33,7 @@ export function AdminWorkspaceShell({
 }) {
   const candidates: Array<{ section: AdminSection; label: string; href: string }> = [
     { section: 'health', label: 'Service Health', href: '/admin/health' },
+    { section: 'adoption', label: 'Adoption', href: '/admin/adoption' },
     { section: 'support', label: 'Account Support', href: '/admin/support' },
     { section: 'staff', label: 'Staff Access', href: '/admin/staff' },
   ];
