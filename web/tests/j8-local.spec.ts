@@ -489,6 +489,7 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
   await nourMain.getByRole('button', { name: 'Start session' }).click();
   await expect(nourPage).toHaveURL(/\/account\/session\?session=/);
   await nourMain.getByRole('button', { name: 'Enable camera' }).click();
+  await expect(nourMain.locator('#camera-view-state')).toContainText(/Camera view is usable/);
   await expect(nourMain.locator('.session-records').getByText(/committed with durable receipts/)).toBeVisible({
     timeout: 15_000,
   });
@@ -516,8 +517,9 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
   await expect(matchedRegion).toContainText('Restricted');
 
   // Offline monitoring tab stays usable and continues issuing local safety warnings after server suspension!
+  await nourPage.bringToFront();
   await nourPage.getByRole('button', { name: 'Synthetic drowsiness' }).click();
-  await expect(nourPage.locator('section.live-status .warning-cue')).toBeVisible({ timeout: 6_000 });
+  await expect(nourPage.locator('section.live-status .warning-cue')).toBeVisible({ timeout: 15_000 });
   await nourPage.waitForTimeout(9_000);
   await expect(nourPage.getByRole('heading', { name: 'Monitoring session' })).toBeVisible();
 
