@@ -679,6 +679,22 @@ def lifecycle_env(monkeypatch):
         auth_engine = engine_for("admin_auth")
         support_engine = engine_for("admin_support")
         _clean_postgres_lifecycle_tables(migrate_engine, subjects["driver"])
+        with migrate_engine.begin() as conn:
+            conn.execute(
+                text("""
+                    INSERT INTO rafiq_fixture.controlled_use_publication (singleton, version, conditions)
+                    VALUES (true, 'controlled-use-1', CAST(:conditions AS jsonb))
+                    ON CONFLICT (singleton) DO UPDATE SET version = excluded.version, conditions = excluded.conditions
+                """),
+                {
+                    "conditions": json.dumps({
+                        "stationary": "Stay stationary",
+                        "supervised": "Use supervisor",
+                        "camera": "Front camera",
+                        "recording": "Opt in",
+                    }),
+                },
+            )
         admin_engines = AdminEngines(auth=auth_engine, support=support_engine)
         using_postgres = True
     else:
@@ -712,6 +728,8 @@ def lifecycle_env(monkeypatch):
 
     if using_postgres:
         _clean_postgres_lifecycle_tables(migrate_engine, subjects["driver"])
+        with migrate_engine.begin() as conn:
+            conn.execute(text("DELETE FROM rafiq_fixture.controlled_use_publication"))
         for eng in (migrate_engine, api_engine, auth_engine, support_engine):
             eng.dispose()
     else:
