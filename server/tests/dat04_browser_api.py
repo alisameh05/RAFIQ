@@ -1042,14 +1042,21 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                 """))
 
             # 1. Principals & drivers
-            rana_sub, rana_headers = j8_credentials(email="rana.j8@example.net")
+            j8_tag = uuid4().hex[:6]
+            rana_email = f"rana.j8.{j8_tag}@example.net"
+            omar_email = f"omar.j8.{j8_tag}@example.net"
+            wrong_email = f"wrong.j8.{j8_tag}@example.net"
+            nour_email = f"nour.j8.{j8_tag}@example.net"
+            unverified_email = f"unverified.j8.{j8_tag}@example.net"
+
+            rana_sub, rana_headers = j8_credentials(email=rana_email)
             rana_id = bootstrap_first_owner(
-                published_conditions, clerk_subject=rana_sub, email="rana.j8@example.net",
+                published_conditions, clerk_subject=rana_sub, email=rana_email,
             )
-            omar_sub, omar_headers = j8_credentials(email="omar.j8@example.net")
-            wrong_sub, wrong_headers = j8_credentials(email="wrong.j8@example.net")
+            omar_sub, omar_headers = j8_credentials(email=omar_email)
+            wrong_sub, wrong_headers = j8_credentials(email=wrong_email)
             nour_sub, nour_init_headers = j8_credentials(
-                email="nour.j8@example.net",
+                email=nour_email,
                 created_at=int(time() * 1000) - 60000,
             )
             nour_headers, nour_owner = admitted_driver(client, lambda: (nour_sub, nour_init_headers))
@@ -1074,11 +1081,12 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                 conn.execute(text("""
                     INSERT INTO rafiq_fixture.driver_accounts
                         (id, clerk_subject, registered_email, email_verified, accepted_version, created_at)
-                    VALUES (:id, :sub, 'unverified.j8@example.net', false, 'controlled-use-1', clock_timestamp() - interval '2 days')
-                """), {"id": unverified_id, "sub": unverified_sub})
+                    VALUES (:id, :sub, :email, false, 'controlled-use-1', clock_timestamp() - interval '2 days')
+                """), {"id": unverified_id, "sub": unverified_sub, "email": unverified_email})
 
             # Seed Nour's active ChatGPT M08 connection + consent + MCP OAuth grants
             chat_adapter.qualified_providers = {"chatgpt"}
+            chat_adapter.disclosure_version = DEFAULT_TEST_DISCLOSURE_VERSION
             chat_adapter.outage_providers.clear()
             chat_adapter.allowance_exhausted_providers.clear()
             chat_adapter.timeout_providers.clear()
@@ -1090,7 +1098,7 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             assert client.post(
                 "/api/v1/connections/chat/chatgpt/link/completion",
                 headers=nour_headers,
-                json={"state": link_state, "outcome": "completed", "externalAccountKey": "nour-j8-acct"},
+                json={"state": link_state, "code": "local_test_primary_ok"},
             ).status_code == 200
             assert client.put(
                 "/api/v1/connections/chat/chatgpt/consent",
@@ -1223,16 +1231,16 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             credentials_by_driver["j8-nour"] = nour_headers
 
             j8_fixture = {
-                "rana": {"adminId": str(rana_id), "subject": rana_sub, "email": "rana.j8@example.net"},
-                "omar": {"subject": omar_sub, "email": "omar.j8@example.net"},
-                "wrong": {"subject": wrong_sub, "email": "wrong.j8@example.net"},
+                "rana": {"adminId": str(rana_id), "subject": rana_sub, "email": rana_email},
+                "omar": {"subject": omar_sub, "email": omar_email},
+                "wrong": {"subject": wrong_sub, "email": wrong_email},
                 "nour": {
                     "ownerId": nour_owner,
                     "subject": nour_sub,
-                    "email": "nour.j8@example.net",
+                    "email": nour_email,
                     "sessionId": nour_sid,
                 },
-                "unverified": {"ownerId": str(unverified_id), "email": "unverified.j8@example.net"},
+                "unverified": {"ownerId": str(unverified_id), "email": unverified_email},
                 "dates": {
                     "oldDay": old_day.isoformat(),
                     "goodDay": good_day.isoformat(),
