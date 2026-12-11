@@ -91,6 +91,7 @@ def upgrade():
         SECURITY DEFINER
         SET search_path = pg_catalog, rafiq_fixture
         AS $$
+        #variable_conflict use_column
         DECLARE
             acct record;
             v_life_state text;
@@ -172,7 +173,7 @@ def upgrade():
                     (clerk_subject, state, provider_revision, restriction_revision, fresh_session_after)
                 VALUES
                     (acct.clerk_subject, 'restricted', next_provider, next_restriction, next_cutoff)
-                ON CONFLICT (clerk_subject) DO UPDATE SET
+                ON CONFLICT ON CONSTRAINT driver_identity_lifecycle_pkey DO UPDATE SET
                     state = 'restricted',
                     provider_revision = GREATEST(driver_identity_lifecycle.provider_revision, EXCLUDED.provider_revision),
                     restriction_revision = GREATEST(driver_identity_lifecycle.restriction_revision, EXCLUDED.restriction_revision),
@@ -196,7 +197,7 @@ def upgrade():
                     (clerk_subject, state, provider_revision, restriction_revision, fresh_session_after)
                 VALUES
                     (acct.clerk_subject, 'active', next_provider, next_restriction, next_cutoff)
-                ON CONFLICT (clerk_subject) DO UPDATE SET
+                ON CONFLICT ON CONSTRAINT driver_identity_lifecycle_pkey DO UPDATE SET
                     state = 'active',
                     provider_revision = GREATEST(driver_identity_lifecycle.provider_revision, EXCLUDED.provider_revision),
                     fresh_session_after = GREATEST(driver_identity_lifecycle.fresh_session_after, EXCLUDED.fresh_session_after)
