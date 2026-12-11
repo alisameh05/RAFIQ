@@ -21,6 +21,7 @@ AUDIT_ACTIONS: dict[str, str] = {
     "admin_operator_mfa_recover": "Recover last Owner MFA via operator CLI",
     "admin_staff_access_update": "Update staff access",
     "admin_staff_revoke": "Revoke staff access",
+    "admin_adoption_read": "Read adoption aggregates",
     "admin_access_denied": "Access denied",
 }
 

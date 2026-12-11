@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -51,8 +51,11 @@ from fixture.chat_connections import (
 from fixture.chat_conversations import (
     ChatReply, ChatSend, VolatileChatStore, dispatch_to_provider, finalize_chat_turn, prepare_chat_turn,
 )
+from fixture.adoption import (
+    record_adoption_signup, record_adoption_verification, scrub_adoption_driver,
+)
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, CHAT_CONNECTIONS_SCHEMA_REVISIONS,
+    ACCOUNT_SCHEMA_REVISIONS, ADOPTION_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, CHAT_CONNECTIONS_SCHEMA_REVISIONS,
     DATA_LIFECYCLE_SCHEMA_REVISIONS,
     EMERGENCY_OUTCOMES_SCHEMA_REVISIONS,
     EMERGENCY_SCHEMA_REVISIONS,
@@ -297,6 +300,11 @@ def account_access(engine: Engine, identity: DriverIdentity, settings: AccountSe
             """), {"subject": subject}).mappings().one()
             if row["restricted"]:
                 raise restricted(settings)
+            if revision in ADOPTION_SCHEMA_REVISIONS:
+                created_at = datetime.now(timezone.utc)
+                record_adoption_signup(connection, row["id"], created_at)
+                if getattr(identity, "email_verified", False) is True:
+                    record_adoption_verification(connection, row["id"], created_at)
             # Publishers take the exclusive form of this lock before changing the version.
             connection.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": PUBLICATION_LOCK})
             publication = connection.execute(text("""
@@ -494,6 +502,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 record_denial(connection, "account", identity.subject, row["id"])
                 if schema_revision(connection, "api") in CHAT_CONNECTIONS_SCHEMA_REVISIONS:
                     clear_owner_chat_records(connection, row["id"])
+                if schema_revision(connection, "api") in ADOPTION_SCHEMA_REVISIONS:
+                    scrub_adoption_driver(connection, row["id"])
                 chat_store.clear_owner(owner_id=row["id"])
             else:
                 chat_store.clear_subject(subject=identity.subject)

@@ -8,6 +8,7 @@ import { AdminIdentity } from '../admin-identity';
 function parseAdminSection(value: string): AdminSection | 'recovery' | undefined {
   switch (value) {
     case 'health':
+    case 'adoption':
     case 'support':
     case 'staff':
     case 'recovery':
