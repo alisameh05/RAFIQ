@@ -713,3 +713,231 @@ export function AdminStepUpForm({
     />
   );
 }
+
+export function AdminRecoveryFlow({
+  request,
+  allowBackToAuthenticator,
+  onStartEnrollment,
+  onRevoked,
+  onSignInAgain,
+}: {
+  request: AdminRequest;
+  allowBackToAuthenticator: boolean;
+  onStartEnrollment: () => void;
+  onRevoked: () => void;
+  onSignInAgain: () => void;
+}) {
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [outcome, setOutcome] = useState<'form' | 'verified' | 'neutralEnrollment' | 'unknown'>('form');
+  const inputRef = useRef<HTMLInputElement>(null);
+  const outcomeHeadingRef = useRef<HTMLHeadingElement>(null);
+  const controllerRef = useRef<AbortController | null>(null);
+  const cooldown = useMfaCooldown(request, onRevoked, (msg) => setStatus(msg));
+
+  useEffect(() => {
+    return () => {
+      controllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (outcome === 'verified' || outcome === 'neutralEnrollment') {
+      outcomeHeadingRef.current?.focus();
+    }
+  }, [outcome]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (submitting || cooldown.remainingSeconds > 0) return;
+    if (code.length === 0) {
+      setError('Enter a recovery code.');
+      inputRef.current?.focus();
+      return;
+    }
+    if (code.length > 80) {
+      setError('Enter a recovery code of 80 characters or fewer.');
+      inputRef.current?.focus();
+      return;
+    }
+    setError('');
+    setStatus('Verifying recovery code…');
+    setSubmitting(true);
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    try {
+      const res = await request<AdminEntry>('/mfa/recovery', controller.signal, 'POST', { code });
+      if (controller.signal.aborted) return;
+      setCode('');
+      setStatus('');
+      if (res.data.state === 'enrollmentRequired') {
+        setOutcome('verified');
+      } else {
+        setOutcome('unknown');
+      }
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setStatus('');
+      setCode('');
+      if (err instanceof AdminProblem) {
+        if (err.code === 'authentication_required') {
+          onSignInAgain();
+          return;
+        }
+        if (err.code === 'staff_access_revoked' || err.code === 'staff_access_required') {
+          onRevoked();
+          return;
+        }
+        if (err.code === 'enrollment_required') {
+          setOutcome('neutralEnrollment');
+          return;
+        }
+        if (err.code === 'recovery_code_used') {
+          setError('This recovery code has already been used. Try another unused code.');
+          inputRef.current?.focus();
+          return;
+        }
+        if (err.code === 'invalid_recovery_code') {
+          setError('We couldn’t verify that recovery code. Try another unused code.');
+          inputRef.current?.focus();
+          return;
+        }
+        if (err.code === 'rate_limited') {
+          const waitSeconds = err.retryAfterSeconds;
+          if (waitSeconds) cooldown.startCooldown(waitSeconds);
+          setError(
+            waitSeconds
+              ? `Too many attempts. Try again in ${waitSeconds} second${waitSeconds === 1 ? '' : 's'}.`
+              : 'Too many attempts. Try again later.',
+          );
+          inputRef.current?.focus();
+          return;
+        }
+      }
+      setOutcome('unknown');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function checkRecoveryStatus() {
+    setStatus('Checking recovery status…');
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    try {
+      const res = await request<AdminEntry>('/entry', controller.signal);
+      if (controller.signal.aborted) return;
+      setStatus('');
+      if (res.data.state === 'accessRevoked' || res.data.state === 'invitationRequired') {
+        onRevoked();
+        return;
+      }
+      if (res.data.state === 'enrollmentRequired') {
+        setOutcome('neutralEnrollment');
+        return;
+      }
+      setOutcome('form');
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setStatus('');
+      if (err instanceof AdminProblem && err.code === 'authentication_required') {
+        onSignInAgain();
+        return;
+      }
+      if (err instanceof AdminProblem && ['staff_access_revoked', 'staff_access_required'].includes(err.code)) {
+        onRevoked();
+        return;
+      }
+      setStatus('Still unable to confirm recovery status. Try again.');
+    }
+  }
+
+  if (outcome === 'verified' || outcome === 'neutralEnrollment') {
+    const isVerified = outcome === 'verified';
+    return (
+      <section aria-label={isVerified ? 'Recovery code verified' : 'Set up your authenticator'}>
+        <h2 ref={outcomeHeadingRef} tabIndex={-1}>
+          {isVerified ? 'Recovery code verified' : 'Set up your authenticator'}
+        </h2>
+        <p>
+          {isVerified
+            ? 'Set up your authenticator again to regain admin access.'
+            : 'Complete authenticator setup to regain admin access.'}
+        </p>
+        <div className="admin-actions">
+          <button type="button" className="admin-btn" onClick={onStartEnrollment}>
+            Set up authenticator
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section aria-label="Recover admin access">
+      <p>With a verified sign-in, you can use an unused recovery code to set up your authenticator again.</p>
+      {outcome === 'unknown' ? (
+        <div className="admin-panel" role="alert">
+          <p>We couldn’t confirm what happened. Check your recovery status.</p>
+          <p className="admin-status" role="status">
+            {status}
+          </p>
+          <div className="admin-actions">
+            <button type="button" className="admin-btn" onClick={() => void checkRecoveryStatus()}>
+              Check recovery status
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form onSubmit={submit} noValidate>
+          <label htmlFor="admin-recovery-code">Recovery code</label>
+          <p className="admin-muted" id="admin-recovery-hint">
+            Use one of the recovery codes you saved during authenticator setup. Each code works once.
+          </p>
+          <input
+            id="admin-recovery-code"
+            ref={inputRef}
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            value={code}
+            readOnly={submitting || cooldown.remainingSeconds > 0}
+            onChange={(e) => {
+              setCode(e.target.value);
+              if (error) setError('');
+            }}
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? 'admin-recovery-hint admin-recovery-error' : 'admin-recovery-hint'}
+          />
+          {error && (
+            <p id="admin-recovery-error" className="admin-error" role="alert">
+              {error}
+            </p>
+          )}
+          <p className="admin-status" role="status">
+            {status}
+          </p>
+          <div className="admin-actions">
+            <button type="submit" className="admin-btn" disabled={submitting || cooldown.remainingSeconds > 0}>
+              Verify recovery code
+            </button>
+            {allowBackToAuthenticator && (
+              <Link className="admin-btn admin-btn-secondary" href="/admin" prefetch={false}>
+                Back to authenticator
+              </Link>
+            )}
+          </div>
+        </form>
+      )}
+      <div className="admin-panel">
+        <h2>No recovery code?</h2>
+        <p className="admin-muted">
+          Ask another RAFIQ Owner to reset your authenticator enrollment. After the reset, sign in again to set up
+          your authenticator. Keep your recovery codes private.
+        </p>
+      </div>
+    </section>
+  );
+}

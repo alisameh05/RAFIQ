@@ -2,17 +2,18 @@
 
 from dataclasses import dataclass
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, FastAPI, Header, Request, Response
+from fastapi import APIRouter, FastAPI, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy.engine import Engine
 
 from fixture.admin_auth import (
     AdminEntry, AdminInvite, AdminInviteCheck, AdminInviteInput, AdminInviteRedeem, AdminProblem,
-    Enrollment, EnrollmentVerify, RecoveryCodes, SecondFactor, admin_auth_tx,
-    check_admin_invite, create_admin_invite, get_admin_entry, redeem_admin_invite,
-    require_admin_context, start_admin_enrollment, verified_admin_clerk, verify_admin_enrollment,
-    verify_admin_totp,
+    Enrollment, EnrollmentVerify, RecoveryCodes, RecoveryRedeem, SecondFactor, StaffChange, StaffPage,
+    StaffPrincipal, admin_auth_tx, check_admin_invite, create_admin_invite, get_admin_entry, list_staff,
+    put_staff_access, recover_admin_mfa, redeem_admin_invite, require_admin_context, reset_staff_mfa,
+    start_admin_enrollment, verified_admin_clerk, verify_admin_enrollment, verify_admin_totp,
 )
 
 
@@ -139,6 +140,74 @@ def register_admin_routes(
         engines = require_engines()
         with admin_auth_tx(engines.auth) as conn:
             verify_admin_totp(conn, identity, payload.code, request_id=request.state.request_id)
+        return Response(status_code=204)
+
+    @router.post("/mfa/recovery", operation_id="recoverAdminMfa", response_model=AdminEntry)
+    def post_recover_mfa(payload: RecoveryRedeem, request: Request,
+                         authorization: Annotated[str | None, Header()] = None):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        with admin_auth_tx(engines.auth) as conn:
+            return recover_admin_mfa(conn, identity, payload.code, request_id=request.state.request_id)
+
+    @router.get("/staff", operation_id="listStaff", response_model=StaffPage)
+    def get_staff(
+        request: Request,
+        cursor: Annotated[str | None, Query(min_length=1, max_length=512)] = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        with admin_auth_tx(engines.auth) as conn:
+            require_admin_context(
+                conn, identity, owner_only=True,
+                request_id=request.state.request_id, audit_denied_action="admin_staff_access_update",
+            )
+            return list_staff(conn, cursor=cursor, limit=limit)
+
+    @router.put("/staff/{adminId}/access", operation_id="putStaffAccess", response_model=StaffPrincipal)
+    def put_staff(
+        adminId: UUID,
+        payload: StaffChange,
+        request: Request,
+        if_match: Annotated[str | None, Header()] = None,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        expected_version: int | None = None
+        if if_match:
+            cleaned = if_match.strip().strip('"')
+            if cleaned.startswith("v") and cleaned[1:].isdigit():
+                expected_version = int(cleaned[1:])
+            elif cleaned.isdigit():
+                expected_version = int(cleaned)
+        with admin_auth_tx(engines.auth) as conn:
+            actor = require_admin_context(
+                conn, identity, owner_only=True, require_fresh_mfa=True,
+                request_id=request.state.request_id, audit_denied_action="admin_staff_access_update",
+            )
+            return put_staff_access(
+                conn, actor, adminId, payload,
+                expected_version=expected_version,
+                request_id=request.state.request_id,
+            )
+
+    @router.post("/staff/{adminId}/mfa/reset", operation_id="resetStaffMfa", status_code=204)
+    def post_reset_staff_mfa(
+        adminId: UUID,
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        with admin_auth_tx(engines.auth) as conn:
+            actor = require_admin_context(
+                conn, identity, owner_only=True, require_fresh_mfa=True,
+                request_id=request.state.request_id, audit_denied_action="admin_staff_mfa_reset",
+            )
+            reset_staff_mfa(conn, actor, adminId, request_id=request.state.request_id)
         return Response(status_code=204)
 
     app.include_router(router)
