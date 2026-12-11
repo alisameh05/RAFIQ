@@ -20,10 +20,13 @@ import {
   type AdminInvite,
   type AdminPermission,
   type AdminRequest,
+  type AdminRouteSection,
   type AdminSection,
   type AdminSessionContext,
 } from './admin-contract';
+import { AdminServiceHealthPanel } from './admin-health';
 import { AdminChallengeFlow, AdminEnrollmentFlow, AdminStepUpForm } from './admin-mfa';
+import { AdminReleaseReadinessPanel } from './admin-readiness';
 import { AdminPreAuthShell, AdminWorkspaceShell } from './admin-shell';
 
 type PreAuthMode =
@@ -51,7 +54,7 @@ export function AdminGate({
   invitationToken,
 }: {
   apiOrigin: string | null;
-  requestedSection?: AdminSection | 'recovery';
+  requestedSection?: AdminRouteSection;
   invitationToken?: string;
 }) {
   const { isLoaded, userId, sessionId } = useAuth();
@@ -243,7 +246,7 @@ function AdminSignedInGate({
   invitationToken,
 }: {
   apiOrigin: string | null;
-  requestedSection?: AdminSection | 'recovery';
+  requestedSection?: AdminRouteSection;
   invitationToken?: string;
 }) {
   const { user } = useUser();
@@ -252,7 +255,6 @@ function AdminSignedInGate({
 
   const [mode, setMode] = useState<PreAuthMode>(invitationToken ? 'inviteChecking' : 'loading');
   const [entry, setEntry] = useState<AdminEntry | null>(null);
-  const [sessionContext, setSessionContext] = useState<AdminSessionContext | null>(null);
   const [inviteStatusReason, setInviteStatusReason] = useState<'expired' | 'used' | 'invalid'>('invalid');
   const [entryError, setEntryError] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
@@ -264,7 +266,6 @@ function AdminSignedInGate({
     scopeRef.current?.abort();
     scopeRef.current = new AbortController();
     setEntry(null);
-    setSessionContext(null);
     setMode(nextMode);
   }, []);
 
@@ -388,9 +389,8 @@ function AdminSignedInGate({
           return;
         }
 
-        const ctxRes = await adminRequest<AdminSessionContext>('/session', controller.signal);
+        await adminRequest<AdminSessionContext>('/session', controller.signal);
         if (controller.signal.aborted) return;
-        setSessionContext(ctxRes.data);
 
         const defaultSection = firstPermittedAdminSection(data);
         if (!defaultSection) {
@@ -797,7 +797,11 @@ function AdminSignedInGate({
   if (mode === 'sectionDenied' && entry) {
     const fallback = firstPermittedAdminSection(entry);
     const deniedName =
-      requestedSection && requestedSection !== 'recovery' ? adminSectionTitles[requestedSection] : 'this view';
+      requestedSection === 'release-readiness'
+        ? 'Release Readiness'
+        : requestedSection && requestedSection !== 'recovery'
+          ? adminSectionTitles[requestedSection]
+          : 'this view';
     return (
       <AdminPreAuthShell>
         <h1 ref={headingRef} tabIndex={-1}>
@@ -821,33 +825,66 @@ function AdminSignedInGate({
     return null;
   }
 
-  const activeSection: AdminSection =
+  const activeRouteSection: AdminSection | 'release-readiness' =
     requestedSection && requestedSection !== 'recovery' && canAccessAdminSection(entry, requestedSection)
       ? requestedSection
       : (firstPermittedAdminSection(entry) ?? 'health');
 
+  const navCurrent: AdminSection = activeRouteSection === 'release-readiness' ? 'health' : activeRouteSection;
+  const pageTitle =
+    activeRouteSection === 'release-readiness' ? 'Release Readiness' : adminSectionTitles[activeRouteSection];
+
+  const handleAuthorityLost = () => {
+    router.replace('/admin');
+    setRefreshTick((n) => n + 1);
+  };
+
   return (
     <AdminWorkspaceShell
       entry={entry}
-      current={activeSection}
+      current={navCurrent}
       headingRef={headingRef}
-      title={adminSectionTitles[activeSection]}
+      title={pageTitle}
+      beforeTitle={
+        activeRouteSection === 'release-readiness' ? (
+          <div className="admin-readiness-back">
+            <Link
+              href="/admin/health"
+              prefetch={false}
+              className="admin-btn admin-btn-secondary"
+              onClick={() => {
+                if (typeof window !== 'undefined') {
+                  window.sessionStorage.setItem('rafiq.admin.health.returnFocus', 'readiness');
+                }
+              }}
+            >
+              Back to Service Health
+            </Link>
+          </div>
+        ) : undefined
+      }
       onSignOut={() => void signOutAdmin()}
     >
-      {activeSection === 'health' && (
-        <section className="admin-panel" aria-label="Service Health summary">
-          <p>
-            Signed in with verified authenticator access ({entry.role === 'owner' ? 'Owner' : 'Staff'}).
-            {sessionContext?.freshMfa ? ' Fresh verification active.' : ''}
-          </p>
-        </section>
+      {activeRouteSection === 'health' && (
+        <AdminServiceHealthPanel
+          request={adminRequest}
+          onRevoked={handleRevoked}
+          onAuthorityLost={handleAuthorityLost}
+        />
       )}
-      {activeSection === 'support' && (
+      {activeRouteSection === 'release-readiness' && (
+        <AdminReleaseReadinessPanel
+          request={adminRequest}
+          onRevoked={handleRevoked}
+          onAuthorityLost={handleAuthorityLost}
+        />
+      )}
+      {activeRouteSection === 'support' && (
         <section className="admin-panel" aria-label="Account Support summary">
           <p>Account support view enabled for your assigned permissions.</p>
         </section>
       )}
-      {activeSection === 'staff' && (
+      {activeRouteSection === 'staff' && (
         <AdminInviteStepUpPanel request={adminRequest} onRevoked={handleRevoked} />
       )}
     </AdminWorkspaceShell>

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import APIRouter, FastAPI, Header, Request, Response
+from fastapi import APIRouter, FastAPI, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy.engine import Engine
 
@@ -14,11 +14,15 @@ from fixture.admin_auth import (
     require_admin_context, start_admin_enrollment, verified_admin_clerk, verify_admin_enrollment,
     verify_admin_totp,
 )
+from fixture.admin_metrics import (
+    Health, HealthWindow, ReleaseReadiness, admin_metrics_tx, get_release_readiness, get_service_health,
+)
 
 
 @dataclass(frozen=True)
 class AdminEngines:
     auth: Engine
+    metrics: Engine | None = None
 
 
 def register_admin_routes(
@@ -140,5 +144,56 @@ def register_admin_routes(
         with admin_auth_tx(engines.auth) as conn:
             verify_admin_totp(conn, identity, payload.code, request_id=request.state.request_id)
         return Response(status_code=204)
+
+    def require_metrics_engine() -> Engine:
+        engines = require_engines()
+        if engines.metrics is None:
+            raise AdminProblem(503, "admin_unavailable", "Administration metrics are unavailable")
+        return engines.metrics
+
+    @router.get("/health", operation_id="getServiceHealth", response_model=Health)
+    def get_health(
+        request: Request,
+        window: Annotated[HealthWindow, Query()] = "24h",
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        with admin_auth_tx(engines.auth) as auth_conn:
+            require_admin_context(
+                auth_conn,
+                identity,
+                required_permissions={"viewMetrics"},
+                request_id=request.state.request_id,
+                audit_denied_action="admin_access_denied",
+            )
+        metrics_engine = require_metrics_engine()
+        with admin_metrics_tx(metrics_engine) as metrics_conn:
+            return get_service_health(metrics_conn, window=window)
+
+    @router.get("/release-readiness", operation_id="getReleaseReadiness")
+    def get_readiness(
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        with admin_auth_tx(engines.auth) as auth_conn:
+            require_admin_context(
+                auth_conn,
+                identity,
+                required_permissions={"viewMetrics"},
+                request_id=request.state.request_id,
+                audit_denied_action="admin_access_denied",
+            )
+        metrics_engine = require_metrics_engine()
+        with admin_metrics_tx(metrics_engine) as metrics_conn:
+            readiness = get_release_readiness(metrics_conn)
+        return {
+            "gates": [
+                gate.model_dump(exclude={"supportingDetail"} if gate.supportingDetail is None else set())
+                for gate in readiness.gates
+            ]
+        }
 
     app.include_router(router)

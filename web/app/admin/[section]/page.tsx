@@ -1,13 +1,14 @@
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { accountApiOrigin, accountEntryEnabled } from '../../account-entry/config';
-import { adminSectionTitles, type AdminSection } from '../admin-contract';
+import { adminSectionTitles, type AdminRouteSection } from '../admin-contract';
 import { AdminGate } from '../admin-gate';
 import { AdminIdentity } from '../admin-identity';
 
-function parseAdminSection(value: string): AdminSection | 'recovery' | undefined {
+function parseAdminSection(value: string): AdminRouteSection | undefined {
   switch (value) {
     case 'health':
+    case 'release-readiness':
     case 'support':
     case 'staff':
     case 'recovery':
@@ -21,6 +22,7 @@ export async function generateMetadata({ params }: { params: Promise<{ section: 
   const section = parseAdminSection((await params).section);
   if (!section) return { title: 'Administration | RAFIQ' };
   if (section === 'recovery') return { title: 'Recover admin access | RAFIQ' };
+  if (section === 'release-readiness') return { title: 'Release Readiness | RAFIQ' };
   return { title: `${adminSectionTitles[section]} | RAFIQ` };
 }
 

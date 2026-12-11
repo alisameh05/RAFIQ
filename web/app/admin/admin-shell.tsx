@@ -21,6 +21,7 @@ export function AdminWorkspaceShell({
   current,
   headingRef,
   title,
+  beforeTitle,
   onSignOut,
   children,
 }: {
@@ -28,6 +29,7 @@ export function AdminWorkspaceShell({
   current: AdminSection;
   headingRef: Ref<HTMLHeadingElement>;
   title: string;
+  beforeTitle?: ReactNode;
   onSignOut: () => void;
   children: ReactNode;
 }) {
@@ -64,6 +66,7 @@ export function AdminWorkspaceShell({
         </nav>
       </header>
       <main className="admin-main">
+        {beforeTitle}
         <h1 id="admin-content" ref={headingRef} tabIndex={-1}>
           {title}
         </h1>

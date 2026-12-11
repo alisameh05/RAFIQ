@@ -1356,7 +1356,10 @@ def from_environment():
     }
     chat_adapter = LocalTestChatAdapter(qualified_providers=qualified) if settings.local_fixture else None
     admin_engines = (
-        AdminEngines(auth=engine_for("admin_auth"))
+        AdminEngines(
+            auth=engine_for("admin_auth"),
+            metrics=engine_for("admin_metrics") if os.environ.get("RAFIQ_ADMIN_METRICS_DATABASE_URL") else None,
+        )
         if os.environ.get("RAFIQ_ADMIN_AUTH_DATABASE_URL")
         else None
     )
