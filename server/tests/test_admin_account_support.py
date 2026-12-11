@@ -617,8 +617,8 @@ def test_migration_0030_provisions_narrow_m01_support_interface_and_role_isolati
                 "admin_principals",
             ):
                 assert forbidden not in support_tables
-        with support_env["support_engine"].connect() as conn:
-            for forbidden_table in ("driver_accounts", "sessions", "clips", "emergency_contacts"):
+        for forbidden_table in ("driver_accounts", "sessions", "clips", "emergency_contacts"):
+            with support_env["support_engine"].connect() as conn:
                 with pytest.raises(ProgrammingError):
                     conn.execute(text(f"SELECT count(*) FROM rafiq_fixture.{forbidden_table}"))
 
@@ -716,8 +716,8 @@ def _seed_drivers(support_env):
             )
         conn.execute(
             text("""
-                INSERT INTO rafiq_fixture.driver_identity_lifecycle (clerk_subject, state)
-                VALUES ('user_driverDel003', 'deleted')
+                INSERT INTO rafiq_fixture.driver_identity_lifecycle (clerk_subject, state, provider_revision)
+                VALUES ('user_driverDel003', 'deleted', 1)
             """)
         )
     return {"verified_active": d1_id, "unverified_active": d2_id, "deleted": d3_id}
