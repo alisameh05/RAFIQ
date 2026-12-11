@@ -26,10 +26,11 @@ CHAT_CONNECTIONS_SCHEMA_REVISION = "0026_optional_chat_connections"
 CHAT_LIFECYCLE_SCHEMA_REVISION = "0027_chat_lifecycle_recovery"
 CHATGPT_ONLY_CHAT_SCHEMA_REVISION = "0028_chatgpt_only_chat"
 ADMIN_SCHEMA_REVISION = "0029_admin_workspace"
-ADMIN_SCHEMA_REVISION = "0029_admin_workspace"
 ADOPTION_SCHEMA_REVISION = "0030_admin_adoption"
 ADMIN_SUPPORT_SCHEMA_REVISION = "0031_admin_account_support"
-ADMIN_SUPPORT_SCHEMA_REVISIONS = (ADMIN_SUPPORT_SCHEMA_REVISION,)
+ADMIN_METRICS_SCHEMA_REVISION = "0032_admin_service_health"
+ADMIN_METRICS_SCHEMA_REVISIONS = (ADMIN_METRICS_SCHEMA_REVISION,)
+ADMIN_SUPPORT_SCHEMA_REVISIONS = (ADMIN_SUPPORT_SCHEMA_REVISION, *ADMIN_METRICS_SCHEMA_REVISIONS)
 ADOPTION_SCHEMA_REVISIONS = (ADOPTION_SCHEMA_REVISION, *ADMIN_SUPPORT_SCHEMA_REVISIONS)
 ADMIN_SCHEMA_REVISIONS = (ADMIN_SCHEMA_REVISION, *ADOPTION_SCHEMA_REVISIONS)
 CHATGPT_ONLY_CHAT_SCHEMA_REVISIONS = (CHATGPT_ONLY_CHAT_SCHEMA_REVISION, *ADMIN_SCHEMA_REVISIONS)
@@ -71,6 +72,7 @@ def database_role(mode: str | None, role: str) -> str:
             "callback": "rafiq_callback",
             "admin_auth": "rafiq_admin_auth",
             "admin_support": "rafiq_admin_support",
+            "admin_metrics": "rafiq_admin_metrics",
         },
         "hosted-validation": {
             "api": "rafiq_validation_api",
@@ -79,6 +81,7 @@ def database_role(mode: str | None, role: str) -> str:
             "callback": "rafiq_validation_callback",
             "admin_auth": "rafiq_validation_admin_auth",
             "admin_support": "rafiq_validation_admin_support",
+            "admin_metrics": "rafiq_validation_admin_metrics",
         },
     }
     try:

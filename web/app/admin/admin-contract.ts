@@ -8,6 +8,94 @@ export type AdminEntryState =
   | 'accessRevoked';
 
 export type AdminSection = 'health' | 'adoption' | 'support' | 'staff';
+export type AdminRouteSection = AdminSection | 'release-readiness' | 'recovery';
+
+export type HealthWindow = '1h' | '24h' | '7d' | '30d';
+export type HealthStatus = 'healthy' | 'degraded' | 'unavailable' | 'unknown';
+export type SignalName =
+  | 'frontendAvailability'
+  | 'apiAvailability'
+  | 'apiLatencyP95'
+  | 'apiErrorRate'
+  | 'queueDepth'
+  | 'oldestPendingJob'
+  | 'uploadOutcomes'
+  | 'syncOutcomes'
+  | 'storageUsed'
+  | 'storageLimit'
+  | 'backupLag'
+  | 'purgeOverdue'
+  | 'reportQueueDepth'
+  | 'lastSuccessfulBackup'
+  | 'workerAvailability';
+
+export type AvailableMetric = {
+  status: 'available';
+  value: number;
+  unit: string;
+  denominator: number | null;
+  sampleSize: number;
+  reason: null;
+};
+
+export type UnavailableMetric = {
+  status: 'unavailable' | 'suppressed' | 'incomplete';
+  value: null;
+  unit: string;
+  denominator: null;
+  sampleSize: null;
+  reason: string;
+};
+
+export type HealthMetric = AvailableMetric | UnavailableMetric;
+
+export type HealthPoint = {
+  at: string;
+  reading: HealthMetric;
+};
+
+export type HealthSignal = {
+  signal: SignalName;
+  status: HealthStatus;
+  windowStart: string;
+  windowEnd: string;
+  lastSampleAt: string | null;
+  reading: HealthMetric;
+  asOf: string | null;
+  series: HealthPoint[];
+};
+
+export type DeliveryCounts = {
+  pending: number;
+  accepted: number;
+  delivered: number;
+  failed: number;
+  unconfirmed: number;
+};
+
+export type HealthDelivery = {
+  channel: 'email';
+  qualification: 'qualified' | 'notQualified';
+  counts: DeliveryCounts | null;
+};
+
+export type ServiceHealthResponse = {
+  cutoff: string;
+  signals: HealthSignal[];
+  delivery: HealthDelivery[];
+};
+
+export type ReleaseGate = {
+  gateId: string;
+  status: 'passed' | 'failed' | 'pending';
+  lastVerifiedAt: string | null;
+  evidenceReference: string | null;
+  supportingDetail?: string | null;
+};
+
+export type ReleaseReadinessResponse = {
+  gates: ReleaseGate[];
+};
 
 export type AdminEntry = {
   state: AdminEntryState;
@@ -97,16 +185,39 @@ export const adminPermissionLabels: Record<AdminPermission, string> = {
   suspension: 'Suspension',
 };
 
+export function formatAdminUtc(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  const ss = String(date.getUTCSeconds()).padStart(2, '0');
+  return `${y}-${m}-${d} ${hh}:${mm}:${ss} UTC`;
+}
+
+export function isAdminMetricsAccessLoss(err: unknown): err is AdminProblem {
+  return (
+    err instanceof AdminProblem &&
+    (err.status === 401 ||
+      (err.status === 403 &&
+        ['staff_access_revoked', 'staff_access_required', 'insufficient_admin_permissions', 'owner_required'].includes(
+          err.code,
+        )))
+  );
+}
+
 export function firstPermittedAdminSection(entry: AdminEntry): AdminSection | null {
   if (entry.role === 'owner' || entry.permissions.includes('viewMetrics')) return 'health';
   if (entry.permissions.includes('accountSupport')) return 'support';
   return null;
 }
 
-export function canAccessAdminSection(entry: AdminEntry, section: AdminSection): boolean {
+export function canAccessAdminSection(entry: AdminEntry, section: AdminSection | 'release-readiness'): boolean {
   if (entry.state !== 'active') return false;
   if (entry.role === 'owner') return true;
-  if (section === 'health' || section === 'adoption') return entry.permissions.includes('viewMetrics');
+  if (section === 'health' || section === 'release-readiness' || section === 'adoption') return entry.permissions.includes('viewMetrics');
   if (section === 'support') return entry.permissions.includes('accountSupport');
   return false;
 }

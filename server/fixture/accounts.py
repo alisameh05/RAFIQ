@@ -1375,6 +1375,7 @@ def from_environment():
         AdminEngines(
             auth=engine_for("admin_auth"),
             support=engine_for("admin_support") if os.environ.get("RAFIQ_ADMIN_SUPPORT_DATABASE_URL") else None,
+            metrics=engine_for("admin_metrics") if os.environ.get("RAFIQ_ADMIN_METRICS_DATABASE_URL") else None,
         )
         if os.environ.get("RAFIQ_ADMIN_AUTH_DATABASE_URL")
         else None

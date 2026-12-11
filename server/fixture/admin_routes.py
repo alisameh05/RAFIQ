@@ -16,6 +16,9 @@ from fixture.admin_auth import (
     put_staff_access, recover_admin_mfa, redeem_admin_invite, require_admin_context, reset_staff_mfa,
     start_admin_enrollment, verified_admin_clerk, verify_admin_enrollment, verify_admin_totp,
 )
+from fixture.admin_metrics import (
+    Health, HealthWindow, admin_metrics_tx, get_release_readiness, get_service_health,
+)
 from fixture.admin_support import (
     SupportAccount, SupportLookup, SupportMessage, SupportMessageStatus,
     _dispatch_clerk_support_message, finalize_support_message, lookup_supported_account,
@@ -27,6 +30,7 @@ from fixture.admin_support import (
 class AdminEngines:
     auth: Engine
     support: Engine | None = None
+    metrics: Engine | None = None
 
 
 def register_admin_routes(
@@ -149,6 +153,12 @@ def register_admin_routes(
             verify_admin_totp(conn, identity, payload.code, request_id=request.state.request_id)
         return Response(status_code=204)
 
+    def require_metrics_engine() -> Engine:
+        engines = require_engines()
+        if engines.metrics is None:
+            raise AdminProblem(503, "admin_unavailable", "Administration metrics are unavailable")
+        return engines.metrics
+
     @router.post("/mfa/recovery", operation_id="recoverAdminMfa", response_model=AdminEntry)
     def post_recover_mfa(payload: RecoveryRedeem, request: Request,
                          authorization: Annotated[str | None, Header()] = None):
@@ -216,6 +226,51 @@ def register_admin_routes(
             )
             reset_staff_mfa(conn, actor, adminId, request_id=request.state.request_id)
         return Response(status_code=204)
+
+    @router.get("/health", operation_id="getServiceHealth", response_model=Health)
+    def get_health(
+        request: Request,
+        window: Annotated[HealthWindow, Query()] = "24h",
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        with admin_auth_tx(engines.auth) as auth_conn:
+            require_admin_context(
+                auth_conn,
+                identity,
+                required_permissions={"viewMetrics"},
+                request_id=request.state.request_id,
+                audit_denied_action="admin_access_denied",
+            )
+        metrics_engine = require_metrics_engine()
+        with admin_metrics_tx(metrics_engine) as metrics_conn:
+            return get_service_health(metrics_conn, window=window)
+
+    @router.get("/release-readiness", operation_id="getReleaseReadiness")
+    def get_readiness(
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        with admin_auth_tx(engines.auth) as auth_conn:
+            require_admin_context(
+                auth_conn,
+                identity,
+                required_permissions={"viewMetrics"},
+                request_id=request.state.request_id,
+                audit_denied_action="admin_access_denied",
+            )
+        metrics_engine = require_metrics_engine()
+        with admin_metrics_tx(metrics_engine) as metrics_conn:
+            readiness = get_release_readiness(metrics_conn)
+        return {
+            "gates": [
+                gate.model_dump(exclude={"supportingDetail"} if gate.supportingDetail is None else set())
+                for gate in readiness.gates
+            ]
+        }
 
     def require_support_engine():
         engines = require_engines()

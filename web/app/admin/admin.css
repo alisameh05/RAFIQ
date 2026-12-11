@@ -656,9 +656,125 @@
   border: 0;
 }
 
-.admin-adoption {
+.admin-adoption,
+.admin-health-root,
+.admin-readiness-root {
   display: grid;
   gap: 1.5rem;
+}
+
+.admin-health-toolbar,
+.admin-readiness-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.admin-health-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+}
+
+.admin-range-group {
+  border: 1px solid var(--stroke);
+  border-radius: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  margin: 0;
+}
+
+.admin-range-group legend {
+  padding: 0 0.35rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.admin-range-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.admin-range-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.25rem;
+  cursor: pointer;
+}
+
+.admin-health-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.admin-health-card,
+.admin-health-chart-card,
+.admin-skeleton-card {
+  border: 1px solid var(--stroke);
+  border-radius: 0.375rem;
+  background: var(--surface);
+  padding: 1rem;
+}
+
+.admin-skeleton-card {
+  min-height: 7rem;
+}
+
+.admin-health-card-head,
+.admin-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.admin-health-value {
+  margin: 0.5rem 0 0.25rem;
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+
+.admin-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+.admin-tone-ok {
+  color: var(--ok);
+}
+
+.admin-tone-warn {
+  color: var(--warn);
+}
+
+.admin-tone-error {
+  color: var(--error);
+}
+
+.admin-tone-muted {
+  color: var(--muted);
+}
+
+.admin-health-charts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.admin-chart-focus {
+  border: 1px solid var(--stroke);
+  border-radius: 0.375rem;
+  padding: 0.5rem;
+  margin-top: 0.5rem;
 }
 
 .admin-adoption-scope {
@@ -818,6 +934,7 @@
   outline-offset: 2px;
 }
 
+.admin-chart-svg,
 .admin-adoption-svg {
   width: 100%;
   height: auto;
@@ -847,4 +964,113 @@
 .admin-chart-dot.active {
   stroke: var(--ink);
   stroke-width: 2;
+}
+
+.admin-chart-readout {
+  margin-top: 0.5rem;
+  font-size: 0.9rem;
+  color: var(--ink);
+}
+
+.admin-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-table caption {
+  text-align: left;
+  color: var(--muted);
+  margin-bottom: 0.5rem;
+  font-size: 0.9375rem;
+}
+
+.admin-table th,
+.admin-table td {
+  padding: 0.625rem 0.75rem;
+  border-bottom: 1px solid var(--stroke);
+  vertical-align: top;
+}
+
+.admin-readiness-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+}
+
+.admin-count-pill {
+  border: 1px solid var(--stroke);
+  border-radius: 0.375rem;
+  background: var(--surface);
+  padding: 0.5rem 0.75rem;
+}
+
+.admin-evidence-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.admin-readiness-detail {
+  padding: 0.5rem 0;
+  color: var(--muted);
+}
+
+.admin-section-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+@media (max-width: 64rem) {
+  .admin-health-cards,
+  .admin-health-charts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 42rem) {
+  .admin-health-cards,
+  .admin-health-charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-readiness-table thead {
+    display: none;
+  }
+
+  .admin-readiness-table,
+  .admin-readiness-table tbody,
+  .admin-readiness-table tr,
+  .admin-readiness-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .admin-readiness-table tr {
+    border: 1px solid var(--stroke);
+    border-radius: 0.375rem;
+    padding: 0.5rem 0.75rem;
+    margin-bottom: 0.75rem;
+    background: var(--surface);
+  }
+
+  .admin-readiness-table td {
+    border-bottom: none;
+    padding: 0.25rem 0;
+  }
+
+  .admin-readiness-table td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: 700;
+    color: var(--muted);
+  }
 }
