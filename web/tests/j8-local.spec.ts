@@ -589,7 +589,9 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
   const mcpAfterReinstate = nourPage.getByRole('region', { name: 'MCP clients' });
   await expect(mcpAfterReinstate).toBeVisible();
   await expect(mcpAfterReinstate.locator('dd[data-state="ready"]')).toHaveCount(0);
-  await expect(nourPage.locator('[data-chat-provider="chatgpt"]')).toContainText('Not connected');
+  await expect(nourPage.locator('[data-chat-provider="chatgpt"]')).toContainText('Connected');
+  await nourPage.goto(`${origin}/account/chat?provider=chatgpt`);
+  await expect(nourPage.locator('[data-chat-turn]')).toHaveCount(0);
   await nourCtx.context.close();
 
   // 9. Rana inspects A09 Audit and verifies privacy hygiene across logs and audit rows
