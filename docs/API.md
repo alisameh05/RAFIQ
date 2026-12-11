@@ -5457,6 +5457,9 @@ components:
           type: "array"
           items: {"$ref":"#/components/schemas/AdminPermission"}
           maxItems: 3
+        version:
+          type: "integer"
+          minimum: 1
     StaffPage:
       type: "object"
       additionalProperties: false
@@ -5466,7 +5469,7 @@ components:
       type: "object"
       additionalProperties: false
       required: ["role","permissions","enabled"]
-      properties: {"role":{"type":"string","enum":["owner","staff"]},"permissions":{"type":"array","items":{"$ref":"#/components/schemas/AdminPermission"},"maxItems":3,"uniqueItems":true},"enabled":{"type":"boolean"}}
+      properties: {"role":{"type":"string","enum":["owner","staff"]},"permissions":{"type":"array","items":{"$ref":"#/components/schemas/AdminPermission"},"maxItems":3,"uniqueItems":true},"enabled":{"type":"boolean"},"expectedVersion":{"type":"integer","minimum":1}}
     HealthSignal:
       type: "object"
       additionalProperties: false

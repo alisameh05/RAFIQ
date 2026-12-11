@@ -1,13 +1,14 @@
 """Audited deployment-operator CLI for provisioning the first RAFIQ Owner."""
 
 import argparse
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
 
 from fixture.account_lifecycle import SUBJECT
 from fixture.admin_audit import record_audit_event
-from fixture.admin_auth import EMAIL_RE, normalize_email
+from fixture.admin_auth import EMAIL_RE, clear_principal_mfa_and_sessions, normalize_email
 from fixture.database import ADMIN_SCHEMA_REVISIONS, engine_for, schema_revision
 
 ADMIN_BOOTSTRAP_LOCK = 91827364
@@ -63,6 +64,76 @@ def bootstrap_first_owner(engine, *, clerk_subject: str, email: str, request_id:
         return admin_id
 
 
+def recover_last_owner_mfa(
+    engine,
+    *,
+    email: str | None = None,
+    admin_id: UUID | None = None,
+    request_id: str | None = None,
+    now: datetime | None = None,
+) -> UUID:
+    if (email is None) == (admin_id is None):
+        raise ValueError("Provide exactly one of email or admin_id")
+    normalized = normalize_email(email) if email is not None else None
+    if normalized is not None and not EMAIL_RE.fullmatch(normalized):
+        raise ValueError("Invalid email address")
+    current = now or datetime.now(timezone.utc)
+    correlation = request_id or f"op-recover-{uuid4()}"
+
+    with engine.begin() as connection:
+        _require_migration_schema(connection)
+        connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ADMIN_BOOTSTRAP_LOCK})
+        if admin_id is not None:
+            target = connection.execute(
+                text("""
+                    SELECT id, role, state
+                    FROM rafiq_fixture.admin_principals
+                    WHERE id = :admin_id
+                    FOR UPDATE
+                """),
+                {"admin_id": admin_id},
+            ).mappings().one_or_none()
+        else:
+            target = connection.execute(
+                text("""
+                    SELECT id, role, state
+                    FROM rafiq_fixture.admin_principals
+                    WHERE normalized_email = :email
+                    FOR UPDATE
+                """),
+                {"email": normalized},
+            ).mappings().one_or_none()
+
+        if target is None or target["role"] != "owner" or target["state"] == "revoked":
+            raise RuntimeError("Target active or enrollment-required Owner not found")
+
+        other_active = connection.execute(
+            text("""
+                SELECT id FROM rafiq_fixture.admin_principals
+                WHERE role = 'owner' AND state = 'active' AND id <> :admin_id
+                LIMIT 1
+            """),
+            {"admin_id": target["id"]},
+        ).scalar_one_or_none()
+        if other_active is not None:
+            raise RuntimeError("Another active Owner exists; use A08 Staff Access to reset authenticator")
+
+        connection.execute(
+            text("DELETE FROM rafiq_fixture.admin_recovery_codes WHERE admin_id = :admin_id"),
+            {"admin_id": target["id"]},
+        )
+        clear_principal_mfa_and_sessions(connection, target["id"], current)
+        record_audit_event(
+            connection,
+            actor_id=target["id"],
+            action="admin_operator_mfa_recover",
+            outcome="succeeded",
+            request_id=correlation,
+            target_reference=f"admin:{target['id']}",
+        )
+        return target["id"]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -72,12 +143,26 @@ def main() -> None:
     boot.add_argument("--email", required=True)
     boot.add_argument("--request-id", default=None)
 
+    recover = subparsers.add_parser("recover-last-owner", help="Reset MFA for the last Owner after lockout")
+    recover_target = recover.add_mutually_exclusive_group(required=True)
+    recover_target.add_argument("--email", default=None)
+    recover_target.add_argument("--admin-id", default=None)
+    recover.add_argument("--request-id", default=None)
+
     args = parser.parse_args()
     engine = engine_for("migrate")
     try:
         if args.command == "bootstrap-owner":
             created = bootstrap_first_owner(engine, clerk_subject=args.subject, email=args.email, request_id=args.request_id)
             print(f"Bootstrapped Owner {created} in enrollmentRequired")
+        elif args.command == "recover-last-owner":
+            recovered = recover_last_owner_mfa(
+                engine,
+                email=args.email,
+                admin_id=UUID(args.admin_id) if args.admin_id else None,
+                request_id=args.request_id,
+            )
+            print(f"Recovered last Owner {recovered} into enrollmentRequired")
     finally:
         engine.dispose()
 

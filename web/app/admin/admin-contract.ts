@@ -122,6 +122,7 @@ export type StaffPrincipal = {
   role: AdminRole;
   state: 'active' | 'enrollmentRequired' | 'revoked';
   permissions: AdminPermission[];
+  version?: number;
 };
 
 export type StaffPage = {

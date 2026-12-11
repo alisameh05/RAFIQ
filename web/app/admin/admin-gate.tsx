@@ -4,11 +4,10 @@ import { useAuth, useClerk, useSignIn, useUser } from '@clerk/nextjs';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { clerkAction, useEntryRequest } from '../account-entry/request';
 import { VerifyEmail } from '../account-entry/verify-email';
 import {
-  adminPermissionLabels,
   adminSectionTitles,
   AdminProblem,
   canAccessAdminSection,
@@ -17,17 +16,16 @@ import {
   notifyAdminAccess,
   parseRetryAfterSeconds,
   type AdminEntry,
-  type AdminInvite,
-  type AdminPermission,
   type AdminRequest,
   type AdminRouteSection,
   type AdminSection,
   type AdminSessionContext,
 } from './admin-contract';
 import { AdminServiceHealthPanel } from './admin-health';
-import { AdminChallengeFlow, AdminEnrollmentFlow, AdminStepUpForm } from './admin-mfa';
+import { AdminChallengeFlow, AdminEnrollmentFlow, AdminRecoveryFlow } from './admin-mfa';
 import { AdminReleaseReadinessPanel } from './admin-readiness';
 import { AdminPreAuthShell, AdminWorkspaceShell } from './admin-shell';
+import { AdminStaffAccessPanel } from './admin-staff';
 
 type PreAuthMode =
   | 'loading'
@@ -429,7 +427,7 @@ function AdminSignedInGate({
   }, [invitationToken, requestedSection, refreshTick, adminRequest, router]);
 
   useEffect(() => {
-    const watching = mode === 'enrollment' || mode === 'challenge' || entry?.state === 'active';
+    const watching = mode === 'enrollment' || mode === 'challenge' || mode === 'recovery' || entry?.state === 'active';
     if (!watching) return;
 
     const checkAuthority = async () => {
@@ -784,12 +782,20 @@ function AdminSignedInGate({
         <h1 ref={headingRef} tabIndex={-1}>
           Recover admin access
         </h1>
-        <p>Use an unused recovery code or ask another RAFIQ Owner to reset your authenticator enrollment.</p>
-        <div className="admin-actions">
-          <Link className="admin-btn admin-btn-secondary" href="/admin" prefetch={false}>
-            Back to authenticator
-          </Link>
-        </div>
+        <AdminRecoveryFlow
+          request={adminRequest}
+          allowBackToAuthenticator={entry?.state === 'challengeRequired'}
+          onStartEnrollment={() => {
+            setMode('enrollment');
+            if (requestedSection === 'recovery') {
+              router.replace('/admin');
+            } else {
+              setRefreshTick((n) => n + 1);
+            }
+          }}
+          onRevoked={handleRevoked}
+          onSignInAgain={() => clearProtectedState('signIn')}
+        />
       </AdminPreAuthShell>
     );
   }
@@ -885,265 +891,13 @@ function AdminSignedInGate({
         </section>
       )}
       {activeRouteSection === 'staff' && (
-        <AdminInviteStepUpPanel request={adminRequest} onRevoked={handleRevoked} />
+        <AdminStaffAccessPanel
+          request={adminRequest}
+          currentAdminId={entry.adminId ?? ''}
+          onRevoked={handleRevoked}
+          onAuthorityLost={handleAuthorityLost}
+        />
       )}
     </AdminWorkspaceShell>
-  );
-}
-
-const INVITE_PERMS: AdminPermission[] = ['viewMetrics', 'accountSupport', 'suspension'];
-
-function AdminInviteStepUpPanel({
-  request,
-  onRevoked,
-}: {
-  request: AdminRequest;
-  onRevoked: () => void;
-}) {
-  const [modalOpen, setModalOpen] = useState(false);
-  const [phase, setPhase] = useState<'review' | 'verify' | 'confirm' | 'receipt'>('review');
-  const [email, setEmail] = useState('');
-  const [perms, setPerms] = useState<AdminPermission[]>(['accountSupport']);
-  const [error, setError] = useState('');
-  const [committing, setCommitting] = useState(false);
-  const [receipt, setReceipt] = useState<AdminInvite | null>(null);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const headingRef = useRef<HTMLHeadingElement>(null);
-
-  useEffect(() => {
-    if (modalOpen) headingRef.current?.focus();
-  }, [modalOpen, phase]);
-
-  function closeModal() {
-    setModalOpen(false);
-    setError('');
-    setReceipt(null);
-    triggerRef.current?.focus();
-  }
-
-  function onDialogKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'Escape' && !committing) {
-      event.preventDefault();
-      closeModal();
-      return;
-    }
-    if (event.key !== 'Tab' || !dialogRef.current) return;
-    const focusables = Array.from(
-      dialogRef.current.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      ),
-    ).filter((el) => el.offsetParent !== null);
-    if (!focusables.length) return;
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
-  function submitReview(event: FormEvent) {
-    event.preventDefault();
-    const trimmed = email.trim().toLowerCase();
-    if (!/^[^@\s]{1,64}@[^@\s.]{1,189}(?:\.[^@\s.]{1,63})+$/.test(trimmed)) {
-      setError('Enter a valid registered email address.');
-      return;
-    }
-    setError('');
-    setPhase('verify');
-  }
-
-  async function commitInvite() {
-    if (committing) return;
-    setCommitting(true);
-    setError('');
-    const controller = new AbortController();
-    try {
-      const res = await request<AdminInvite>('/invitations', controller.signal, 'POST', {
-        registeredEmail: email.trim().toLowerCase(),
-        permissions: perms,
-      });
-      if (controller.signal.aborted) return;
-      setReceipt(res.data);
-      setPhase('receipt');
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      if (err instanceof AdminProblem) {
-        if (['staff_access_revoked', 'staff_access_required', 'owner_required'].includes(err.code)) {
-          closeModal();
-          onRevoked();
-          return;
-        }
-        if (err.code === 'fresh_mfa_required') {
-          setPhase('verify');
-          setError('Verify again to continue');
-          return;
-        }
-        setError(err.title);
-      } else {
-        setError('Couldn’t create the invitation.');
-      }
-    } finally {
-      setCommitting(false);
-    }
-  }
-
-  return (
-    <section aria-label="Staff invitations">
-      <div className="admin-actions">
-        <button
-          type="button"
-          className="admin-btn"
-          onClick={(e) => {
-            triggerRef.current = e.currentTarget;
-            setEmail('');
-            setPerms(['accountSupport']);
-            setError('');
-            setReceipt(null);
-            setPhase('review');
-            setModalOpen(true);
-          }}
-        >
-          Invite staff
-        </button>
-      </div>
-
-      {modalOpen && (
-        <div className="admin-dialog-backdrop">
-          <div
-            ref={dialogRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="admin-invite-dialog-title"
-            className="admin-dialog"
-            onKeyDown={onDialogKeyDown}
-          >
-            <h2 id="admin-invite-dialog-title" ref={headingRef} tabIndex={-1}>
-              {phase === 'receipt' ? 'Invitation created' : phase === 'review' ? 'Invite staff' : 'Create staff invitation?'}
-            </h2>
-
-            {phase === 'review' && (
-              <form onSubmit={submitReview}>
-                <label htmlFor="invite-email-input">Registered email</label>
-                <input
-                  id="invite-email-input"
-                  type="email"
-                  value={email}
-                  onChange={(e) => {
-                    setEmail(e.target.value);
-                    if (error) setError('');
-                  }}
-                  aria-invalid={Boolean(error)}
-                />
-                {error && (
-                  <p className="admin-error" role="alert">
-                    {error}
-                  </p>
-                )}
-                <fieldset>
-                  <legend>Permissions</legend>
-                  {INVITE_PERMS.map((perm) => (
-                    <label key={perm} className="admin-checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={perms.includes(perm)}
-                        onChange={() =>
-                          setPerms((prev) =>
-                            prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm],
-                          )
-                        }
-                      />
-                      <span>{adminPermissionLabels[perm]}</span>
-                    </label>
-                  ))}
-                </fieldset>
-                <div className="admin-actions">
-                  <button type="submit" className="admin-btn">
-                    Review invitation
-                  </button>
-                  <button type="button" className="admin-btn admin-btn-secondary" onClick={closeModal}>
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {phase === 'verify' && (
-              <div>
-                <p className="admin-muted">Action: Invite staff</p>
-                <p className="admin-muted">Target: {email.trim().toLowerCase()}</p>
-                <p className="admin-muted">
-                  Permissions: {perms.length ? perms.map((p) => adminPermissionLabels[p]).join(', ') : 'None (viewless)'}
-                </p>
-                <p className="admin-muted">
-                  Consequence: Grants staff access once the invitee verifies their identity and authenticator.
-                </p>
-                {error && (
-                  <p className="admin-error" role="alert">
-                    {error}
-                  </p>
-                )}
-                <AdminStepUpForm
-                  request={request}
-                  onVerified={() => {
-                    setError('');
-                    setPhase('confirm');
-                  }}
-                  onCancel={closeModal}
-                  onRevoked={onRevoked}
-                />
-              </div>
-            )}
-
-            {phase === 'confirm' && (
-              <div>
-                <p className="admin-muted">Target: {email.trim().toLowerCase()}</p>
-                <p className="admin-notice" role="status">
-                  Identity verified
-                </p>
-                {error && (
-                  <p className="admin-error" role="alert">
-                    {error}
-                  </p>
-                )}
-                <div className="admin-actions">
-                  <button
-                    type="button"
-                    className="admin-btn"
-                    disabled={committing}
-                    onClick={() => void commitInvite()}
-                  >
-                    Create invitation
-                  </button>
-                  <button
-                    type="button"
-                    className="admin-btn admin-btn-secondary"
-                    disabled={committing}
-                    onClick={closeModal}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {phase === 'receipt' && receipt && (
-              <div>
-                <p className="admin-panel">
-                  <code>{receipt.invitationPath}</code>
-                </p>
-                <button type="button" className="admin-btn" onClick={closeModal}>
-                  Done
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-    </section>
   );
 }

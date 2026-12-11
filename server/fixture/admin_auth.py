@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -37,10 +38,12 @@ FRESH_MFA_LIFETIME = timedelta(minutes=5)
 RECOVERY_CODE_COUNT = 8
 RATE_LIMIT_WINDOW = timedelta(minutes=5)
 RATE_LIMIT_MAX_ATTEMPTS = 5
+ADMIN_STAFF_MUTATION_LOCK = 91827365
 
 AdminPermission = Literal["viewMetrics", "accountSupport", "suspension"]
 AdminRole = Literal["owner", "staff"]
 AdminEntryState = Literal["invitationRequired", "enrollmentRequired", "challengeRequired", "active", "accessRevoked"]
+StaffState = Literal["active", "enrollmentRequired", "revoked"]
 
 
 class AdminProblem(Exception):
@@ -140,6 +143,45 @@ class RecoveryCodes(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     codes: list[str]
+
+
+class RecoveryRedeem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=80)
+
+
+class StaffPrincipal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    adminId: UUID
+    role: AdminRole
+    state: StaffState
+    permissions: list[AdminPermission]
+    version: int
+
+
+class StaffPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[StaffPrincipal]
+    nextCursor: str | None
+
+
+class StaffChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: AdminRole
+    permissions: list[AdminPermission] = Field(max_length=3)
+    enabled: bool
+    expectedVersion: int | None = Field(default=None, ge=1)
+
+    @field_validator("permissions")
+    @classmethod
+    def check_unique_perms(cls, value: list[AdminPermission]) -> list[AdminPermission]:
+        if len(value) != len(set(value)):
+            raise ValueError("Duplicate permissions are not allowed")
+        return value
 
 
 @dataclass(frozen=True)
@@ -945,4 +987,377 @@ def create_admin_invite(
         inviteId=row["id"],
         expiresAt=utc_iso(row["expires_at"]),
         invitationPath=f"/admin/invite/{raw_token}",
+    )
+
+
+def revoke_admin_sessions_and_enrollments(connection: Connection, admin_id: UUID, now: datetime) -> None:
+    """Invalidate all active admin sessions and supersede pending enrollments for an admin."""
+    connection.execute(
+        text("""
+            UPDATE rafiq_fixture.admin_session_mfa
+            SET revoked_at = :now
+            WHERE admin_id = :admin_id AND revoked_at IS NULL
+        """),
+        {"admin_id": admin_id, "now": now},
+    )
+    connection.execute(
+        text("""
+            UPDATE rafiq_fixture.admin_mfa_enrollments
+            SET superseded_at = :now
+            WHERE admin_id = :admin_id AND consumed_at IS NULL AND superseded_at IS NULL
+        """),
+        {"admin_id": admin_id, "now": now},
+    )
+
+
+def clear_principal_mfa_and_sessions(connection: Connection, admin_id: UUID, now: datetime) -> None:
+    """Invalidate all admin sessions, pending enrollments, and active TOTP credentials."""
+    revoke_admin_sessions_and_enrollments(connection, admin_id, now)
+    connection.execute(
+        text("""
+            UPDATE rafiq_fixture.admin_principals
+            SET state = 'enrollmentRequired',
+                totp_secret_encrypted = NULL,
+                mfa_enrolled_at = NULL,
+                last_totp_step = NULL,
+                version = version + 1,
+                updated_at = clock_timestamp()
+            WHERE id = :admin_id
+        """),
+        {"admin_id": admin_id},
+    )
+
+
+def recover_admin_mfa(
+    connection: Connection,
+    identity: AdminIdentity,
+    code: str,
+    *,
+    request_id: str,
+    now: datetime | None = None,
+) -> AdminEntry:
+    current = now or datetime.now(timezone.utc)
+    principal = connection.execute(
+        text("""
+            SELECT id, role, state, perm_view_metrics, perm_account_support, perm_suspension
+            FROM rafiq_fixture.admin_principals
+            WHERE clerk_subject = :subject
+            FOR UPDATE
+        """),
+        {"subject": identity.subject},
+    ).mappings().one_or_none()
+    if principal is None:
+        raise AdminProblem(403, "staff_access_required", "Staff access required")
+    if principal["state"] == "revoked":
+        raise AdminProblem(403, "staff_access_revoked", "Staff access has been removed")
+    if principal["state"] == "enrollmentRequired":
+        raise AdminProblem(409, "enrollment_required", "Set up your authenticator to continue")
+
+    _enforce_rate_limit(connection, f"mfa-recover:{principal['id']}", now=current)
+
+    digest = _recovery_code_digest(principal["id"], code)
+    recovery_row = connection.execute(
+        text("""
+            SELECT id, used_at
+            FROM rafiq_fixture.admin_recovery_codes
+            WHERE admin_id = :admin_id AND code_sha256 = :digest
+            FOR UPDATE
+        """),
+        {"admin_id": principal["id"], "digest": digest},
+    ).mappings().one_or_none()
+
+    if recovery_row is None:
+        record_audit_event(
+            connection,
+            actor_id=principal["id"],
+            action="admin_mfa_recover",
+            outcome="failed",
+            request_id=request_id,
+            target_reference=f"admin:{principal['id']}",
+            reason_code="invalid_recovery_code",
+        )
+        raise AdminProblem(
+            422,
+            "invalid_recovery_code",
+            "We couldn't verify that recovery code. Try another unused code.",
+            committed_outcome=True,
+        )
+
+    if recovery_row["used_at"] is not None:
+        record_audit_event(
+            connection,
+            actor_id=principal["id"],
+            action="admin_mfa_recover",
+            outcome="failed",
+            request_id=request_id,
+            target_reference=f"admin:{principal['id']}",
+            reason_code="recovery_code_used",
+        )
+        raise AdminProblem(
+            422,
+            "recovery_code_used",
+            "This recovery code has already been used. Try another unused code.",
+            committed_outcome=True,
+        )
+
+    consumed = connection.execute(
+        text("""
+            UPDATE rafiq_fixture.admin_recovery_codes
+            SET used_at = :now
+            WHERE id = :code_id AND used_at IS NULL
+            RETURNING id
+        """),
+        {"now": current, "code_id": recovery_row["id"]},
+    ).scalar_one_or_none()
+    if consumed is None:
+        raise AdminProblem(
+            422,
+            "recovery_code_used",
+            "This recovery code has already been used. Try another unused code.",
+            committed_outcome=True,
+        )
+
+    _clear_rate_limit(connection, f"mfa-recover:{principal['id']}")
+    clear_principal_mfa_and_sessions(connection, principal["id"], current)
+    record_audit_event(
+        connection,
+        actor_id=principal["id"],
+        action="admin_mfa_recover",
+        outcome="succeeded",
+        request_id=request_id,
+        target_reference=f"admin:{principal['id']}",
+    )
+    perms = (
+        ["viewMetrics", "accountSupport", "suspension"]
+        if principal["role"] == "owner"
+        else explicit_permissions(principal)
+    )
+    return AdminEntry(
+        state="enrollmentRequired",
+        adminId=principal["id"],
+        role=principal["role"],
+        permissions=perms,
+    )
+
+
+def _staff_principal_from_row(row) -> StaffPrincipal:
+    return StaffPrincipal(
+        adminId=row["id"],
+        role=row["role"],
+        state=row["state"],
+        permissions=explicit_permissions(row),
+        version=int(row["version"]),
+    )
+
+
+def _encode_staff_cursor(created_at: datetime, admin_id: UUID) -> str:
+    payload = json.dumps({"ts": created_at.astimezone(timezone.utc).isoformat(), "id": str(admin_id)}).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_staff_cursor(cursor: str) -> tuple[datetime, UUID]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        return datetime.fromisoformat(data["ts"]), UUID(data["id"])
+    except (ValueError, KeyError, TypeError):
+        raise AdminProblem(400, "invalid_cursor", "Invalid pagination cursor") from None
+
+
+def list_staff(
+    connection: Connection,
+    *,
+    cursor: str | None = None,
+    limit: int = 20,
+) -> StaffPage:
+    bounded_limit = max(1, min(100, limit))
+    params: dict = {"limit_plus_one": bounded_limit + 1}
+    where_clause = ""
+    if cursor is not None:
+        ts, cid = _decode_staff_cursor(cursor)
+        where_clause = "WHERE (created_at > :ts OR (created_at = :ts AND id > :cid))"
+        params["ts"] = ts
+        params["cid"] = cid
+
+    rows = connection.execute(
+        text(f"""
+            SELECT id, role, state, perm_view_metrics, perm_account_support, perm_suspension, version, created_at
+            FROM rafiq_fixture.admin_principals
+            {where_clause}
+            ORDER BY created_at ASC, id ASC
+            LIMIT :limit_plus_one
+        """),
+        params,
+    ).mappings().all()
+
+    has_more = len(rows) > bounded_limit
+    page_rows = rows[:bounded_limit]
+    next_cursor = (
+        _encode_staff_cursor(page_rows[-1]["created_at"], page_rows[-1]["id"])
+        if has_more and page_rows
+        else None
+    )
+    return StaffPage(
+        items=[_staff_principal_from_row(row) for row in page_rows],
+        nextCursor=next_cursor,
+    )
+
+
+def _count_other_active_owners(connection: Connection, exclude_admin_id: UUID) -> int:
+    rows = connection.execute(
+        text("""
+            SELECT id FROM rafiq_fixture.admin_principals
+            WHERE role = 'owner' AND state = 'active' AND id <> :exclude_id
+            FOR UPDATE
+        """),
+        {"exclude_id": exclude_admin_id},
+    ).all()
+    return len(rows)
+
+
+def put_staff_access(
+    connection: Connection,
+    actor: AdminContext,
+    target_admin_id: UUID,
+    payload: StaffChange,
+    *,
+    expected_version: int | None = None,
+    request_id: str,
+    now: datetime | None = None,
+) -> StaffPrincipal:
+    current = now or datetime.now(timezone.utc)
+    connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ADMIN_STAFF_MUTATION_LOCK})
+
+    principal = connection.execute(
+        text("""
+            SELECT id, role, state, perm_view_metrics, perm_account_support, perm_suspension,
+                   version, mfa_enrolled_at, totp_secret_encrypted
+            FROM rafiq_fixture.admin_principals
+            WHERE id = :admin_id
+            FOR UPDATE
+        """),
+        {"admin_id": target_admin_id},
+    ).mappings().one_or_none()
+    if principal is None:
+        raise AdminProblem(404, "resource_unavailable", "Administrator not found")
+
+    version_check = expected_version if expected_version is not None else payload.expectedVersion
+    if version_check is not None and int(principal["version"]) != version_check:
+        raise AdminProblem(
+            409,
+            "staff_access_conflict",
+            "Permissions changed while you were editing",
+            extra={"current": _staff_principal_from_row(principal).model_dump(mode="json")},
+        )
+
+    if payload.role == "owner" and payload.enabled:
+        if principal["state"] != "active" or principal["mfa_enrolled_at"] is None:
+            raise AdminProblem(
+                409,
+                "owner_mfa_required",
+                "Only an active, MFA-enrolled administrator can be appointed Owner",
+            )
+
+    removing_active_owner = (
+        principal["role"] == "owner"
+        and principal["state"] == "active"
+        and (not payload.enabled or payload.role != "owner")
+    )
+    if removing_active_owner and _count_other_active_owners(connection, target_admin_id) == 0:
+        raise AdminProblem(409, "last_owner_required", "At least one active Owner is required")
+
+    if not payload.enabled:
+        next_state: StaffState = "revoked"
+        revoked_at = current
+    elif principal["state"] == "revoked":
+        next_state = "active" if principal["mfa_enrolled_at"] is not None and principal["totp_secret_encrypted"] is not None else "enrollmentRequired"
+        revoked_at = None
+    else:
+        next_state = principal["state"]
+        revoked_at = None
+
+    perms = set(payload.permissions)
+    updated = connection.execute(
+        text("""
+            UPDATE rafiq_fixture.admin_principals
+            SET role = :role,
+                state = :state,
+                perm_view_metrics = :vm,
+                perm_account_support = :asup,
+                perm_suspension = :susp,
+                revoked_at = :revoked_at,
+                version = version + 1,
+                updated_at = clock_timestamp()
+            WHERE id = :admin_id
+            RETURNING id, role, state, perm_view_metrics, perm_account_support, perm_suspension, version
+        """),
+        {
+            "role": payload.role,
+            "state": next_state,
+            "vm": "viewMetrics" in perms,
+            "asup": "accountSupport" in perms,
+            "susp": "suspension" in perms,
+            "revoked_at": revoked_at,
+            "admin_id": target_admin_id,
+        },
+    ).mappings().one()
+
+    if not payload.enabled:
+        revoke_admin_sessions_and_enrollments(connection, target_admin_id, current)
+
+    record_audit_event(
+        connection,
+        actor_id=actor.admin_id,
+        action="admin_staff_revoke" if not payload.enabled else "admin_staff_access_update",
+        outcome="succeeded",
+        request_id=request_id,
+        target_reference=f"admin:{target_admin_id}",
+    )
+    return _staff_principal_from_row(updated)
+
+
+def reset_staff_mfa(
+    connection: Connection,
+    actor: AdminContext,
+    target_admin_id: UUID,
+    *,
+    request_id: str,
+    now: datetime | None = None,
+) -> None:
+    current = now or datetime.now(timezone.utc)
+    if target_admin_id == actor.admin_id:
+        raise AdminProblem(409, "cannot_reset_own_mfa", "Use recovery or another Owner to reset your own authenticator")
+
+    connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ADMIN_STAFF_MUTATION_LOCK})
+
+    principal = connection.execute(
+        text("""
+            SELECT id, role, state
+            FROM rafiq_fixture.admin_principals
+            WHERE id = :admin_id
+            FOR UPDATE
+        """),
+        {"admin_id": target_admin_id},
+    ).mappings().one_or_none()
+    if principal is None:
+        raise AdminProblem(404, "resource_unavailable", "Administrator unavailable")
+    if principal["state"] == "revoked":
+        raise AdminProblem(409, "target_unavailable", "Administrator unavailable")
+
+    if principal["role"] == "owner" and principal["state"] == "active":
+        if _count_other_active_owners(connection, target_admin_id) == 0:
+            raise AdminProblem(409, "last_owner_required", "At least one active Owner is required")
+
+    connection.execute(
+        text("DELETE FROM rafiq_fixture.admin_recovery_codes WHERE admin_id = :admin_id"),
+        {"admin_id": target_admin_id},
+    )
+    clear_principal_mfa_and_sessions(connection, target_admin_id, current)
+    record_audit_event(
+        connection,
+        actor_id=actor.admin_id,
+        action="admin_staff_mfa_reset",
+        outcome="succeeded",
+        request_id=request_id,
+        target_reference=f"admin:{target_admin_id}",
     )
