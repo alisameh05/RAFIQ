@@ -53,7 +53,7 @@ def replay_event(connection, event):
             VALUES (:clerk_subject, :state, :provider_revision, :restriction_revision, :fresh_session_after)
             ON CONFLICT (clerk_subject) DO UPDATE SET state = excluded.state,
                 provider_revision = excluded.provider_revision, restriction_revision = excluded.restriction_revision,
-                fresh_session_after = excluded.fresh_session_after
+                fresh_session_after = greatest(driver_identity_lifecycle.fresh_session_after, excluded.fresh_session_after)
             WHERE driver_identity_lifecycle.state <> 'deleted'
         """), event["state"])
     elif kind == "withdrawal":

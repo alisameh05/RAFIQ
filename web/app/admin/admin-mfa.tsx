@@ -542,20 +542,28 @@ export function AdminEnrollmentFlow({
 function AdminTotpVerifyForm({
   id,
   submitLabel,
+  verifyingLabel,
+  invalidCodeMessage,
   autoFocusInput,
   request,
   onVerified,
   onRevoked,
+  onAuthorityLost,
+  onVerifyingChange,
   secondaryLabel,
   onSecondary,
   disableSecondaryWhileVerifying,
 }: {
   id: string;
   submitLabel: string;
+  verifyingLabel?: string;
+  invalidCodeMessage?: string;
   autoFocusInput?: boolean;
   request: AdminRequest;
   onVerified: () => void;
   onRevoked: () => void;
+  onAuthorityLost?: (err: AdminProblem) => void;
+  onVerifyingChange?: (verifying: boolean) => void;
   secondaryLabel: string;
   onSecondary: () => void;
   disableSecondaryWhileVerifying?: boolean;
@@ -586,6 +594,7 @@ function AdminTotpVerifyForm({
     setError('');
     setStatus('Verifying code…');
     setVerifying(true);
+    onVerifyingChange?.(true);
     const controller = new AbortController();
     controllerRef.current = controller;
     try {
@@ -603,6 +612,10 @@ function AdminTotpVerifyForm({
           onRevoked();
           return;
         }
+        if ((err.status === 401 || err.code === 'insufficient_admin_permissions') && onAuthorityLost) {
+          onAuthorityLost(err);
+          return;
+        }
         if (err.code === 'rate_limited') {
           const waitSeconds = err.retryAfterSeconds;
           if (waitSeconds) cooldown.startCooldown(waitSeconds);
@@ -615,10 +628,11 @@ function AdminTotpVerifyForm({
           return;
         }
       }
-      setError('This code didn’t work. Enter a new code from your authenticator app.');
+      setError(invalidCodeMessage ?? 'This code didn’t work. Enter a new code from your authenticator app.');
       inputRef.current?.focus();
     } finally {
       setVerifying(false);
+      onVerifyingChange?.(false);
     }
   }
 
@@ -642,7 +656,7 @@ function AdminTotpVerifyForm({
       </p>
       <div className="admin-actions">
         <button type="submit" className="admin-btn" disabled={verifying || cooldown.remainingSeconds > 0}>
-          {submitLabel}
+          {verifying && verifyingLabel ? verifyingLabel : submitLabel}
         </button>
         <button
           type="button"
@@ -693,20 +707,36 @@ export function AdminStepUpForm({
   onVerified,
   onCancel,
   onRevoked,
+  onAuthorityLost,
+  onVerifyingChange,
+  submitLabel = 'Verify to continue',
+  verifyingLabel,
+  invalidCodeMessage,
+  autoFocusInput = true,
 }: {
   request: AdminRequest;
   onVerified: () => void;
   onCancel: () => void;
   onRevoked: () => void;
+  onAuthorityLost?: (err: AdminProblem) => void;
+  onVerifyingChange?: (verifying: boolean) => void;
+  submitLabel?: string;
+  verifyingLabel?: string;
+  invalidCodeMessage?: string;
+  autoFocusInput?: boolean;
 }) {
   return (
     <AdminTotpVerifyForm
       id="admin-stepup-otp"
-      submitLabel="Verify to continue"
-      autoFocusInput
+      submitLabel={submitLabel}
+      verifyingLabel={verifyingLabel}
+      invalidCodeMessage={invalidCodeMessage}
+      autoFocusInput={autoFocusInput}
       request={request}
       onVerified={onVerified}
       onRevoked={onRevoked}
+      onAuthorityLost={onAuthorityLost}
+      onVerifyingChange={onVerifyingChange}
       secondaryLabel="Cancel"
       onSecondary={onCancel}
       disableSecondaryWhileVerifying

@@ -1,7 +1,8 @@
 """Dedicated FastAPI M09 administration entry, invitation, and TOTP MFA routes."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, FastAPI, Header, Query, Request, Response
@@ -20,9 +21,10 @@ from fixture.admin_metrics import (
     Health, HealthWindow, admin_metrics_tx, get_release_readiness, get_service_health,
 )
 from fixture.admin_support import (
-    SupportAccount, SupportLookup, SupportMessage, SupportMessageStatus,
-    _dispatch_clerk_support_message, finalize_support_message, lookup_supported_account,
-    prepare_support_message,
+    SupportAccount, SupportLifecycle, SupportLookup, SupportMessage, SupportMessageStatus,
+    _dispatch_clerk_support_message, commit_account_lifecycle, fail_account_lifecycle,
+    finalize_support_message, lookup_supported_account, prepare_account_lifecycle,
+    prepare_support_message, sync_clerk_lifecycle,
 )
 
 
@@ -38,6 +40,7 @@ def register_admin_routes(
     *,
     settings,
     admin_engines: AdminEngines | None,
+    on_lifecycle_change: Callable[[UUID, str, Literal["suspend", "reinstate"]], None] | None = None,
 ) -> None:
     @app.exception_handler(AdminProblem)
     async def admin_problem_handler(request: Request, error: AdminProblem):
@@ -360,6 +363,74 @@ def register_admin_routes(
                     succeeded=succeeded,
                 )
         return SupportMessageStatus(state="accepted")
+
+    @router.put(
+        "/support/accounts/{account_id}/status",
+        operation_id="changeAccountLifecycle",
+        response_model=SupportAccount,
+    )
+    def put_account_lifecycle(
+        account_id: UUID,
+        payload: SupportLifecycle,
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        denied_action = "admin_support_suspend" if payload.action == "suspend" else "admin_support_reinstate"
+        with admin_auth_tx(engines.auth) as conn:
+            actor = require_admin_context(
+                conn,
+                identity,
+                required_permissions=("accountSupport", "suspension"),
+                require_fresh_mfa=True,
+                request_id=request.state.request_id,
+                audit_denied_action=denied_action,
+            )
+            clerk_subject, cached_account = prepare_account_lifecycle(
+                conn,
+                actor,
+                account_id=account_id,
+                payload=payload,
+                idempotency_key=idempotency_key,
+                request_id=request.state.request_id,
+            )
+        if cached_account is not None:
+            return cached_account
+        assert clerk_subject is not None
+        try:
+            provider_revision = sync_clerk_lifecycle(
+                request.app.state.clerk,
+                secret_key=settings.secret_key,
+                clerk_subject=clerk_subject,
+                action=payload.action,
+            )
+        except AdminProblem as err:
+            with admin_auth_tx(engines.auth) as conn:
+                fail_account_lifecycle(
+                    conn,
+                    actor,
+                    account_id=account_id,
+                    action=payload.action,
+                    reason_code="not_found" if err.status == 404 else payload.reasonCode,
+                    idempotency_key=idempotency_key,
+                    request_id=request.state.request_id,
+                )
+            raise
+        with admin_auth_tx(engines.auth) as conn:
+            updated_account, subject = commit_account_lifecycle(
+                conn,
+                actor,
+                account_id=account_id,
+                payload=payload,
+                provider_revision=provider_revision,
+                idempotency_key=idempotency_key,
+                request_id=request.state.request_id,
+            )
+        if on_lifecycle_change is not None:
+            on_lifecycle_change(account_id, subject, payload.action)
+        return updated_account
 
     @router.post("/adoption", operation_id="resolveAdoption", response_model=Adoption)
     def post_resolve_adoption(

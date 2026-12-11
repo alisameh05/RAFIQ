@@ -150,6 +150,32 @@ export type SupportMessageStatus = {
   state: 'accepted';
 };
 
+export type SupportLifecycleAction = 'suspend' | 'reinstate';
+
+export type SupportLifecycleReasonOption = {
+  code: string;
+  label: string;
+};
+
+export const APPROVED_LIFECYCLE_REASONS: Record<SupportLifecycleAction, readonly SupportLifecycleReasonOption[]> = {
+  suspend: [
+    { code: 'controlledUseEligibility', label: 'Controlled-use conditions or eligibility breach' },
+    { code: 'safetyBoundaryViolation', label: 'Supervised or safety operating boundary breach' },
+    { code: 'accountSecurityRisk', label: 'Account security or unauthorized access risk' },
+    { code: 'misuseOrAbuse', label: 'Service misuse or policy violation' },
+  ],
+  reinstate: [
+    { code: 'eligibilityVerified', label: 'Controlled-use eligibility confirmed' },
+    { code: 'securityResolved', label: 'Security review completed and cleared' },
+    { code: 'administrativeCorrection', label: 'Administrative review or restriction lifted' },
+  ],
+};
+
+export type SupportLifecycleRequest = {
+  action: SupportLifecycleAction;
+  reasonCode: string;
+};
+
 export class AdminProblem extends Error {
   constructor(
     readonly code: string,

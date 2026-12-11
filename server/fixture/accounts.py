@@ -26,6 +26,7 @@ from fixture.account_lifecycle import (
 )
 from fixture.admin_auth import AdminInviteInput, AdminInviteRedeem, EnrollmentVerify, SecondFactor
 from fixture.admin_routes import AdminEngines, register_admin_routes
+from fixture.admin_support import SupportLifecycle, SupportLookup, SupportMessage
 from fixture.analytics import analytics_status
 from fixture.analytics_jobs import AnalyticsStart, MAX_START_BYTES, read_analysis, start_analysis
 from fixture.dashboard import dashboard
@@ -452,6 +453,9 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 | set(AdminInviteRedeem.model_fields)
                 | set(EnrollmentVerify.model_fields)
                 | set(SecondFactor.model_fields)
+                | set(SupportLookup.model_fields)
+                | set(SupportMessage.model_fields)
+                | set(SupportLifecycle.model_fields)
             )
             title = "Check the administration request"
         elif profile:
@@ -1348,10 +1352,16 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                     raise unavailable() from None
         return Response(status_code=200)
 
+    def handle_admin_lifecycle_change(account_id: UUID, clerk_subject: str, action: Literal["suspend", "reinstate"]) -> None:
+        if action == "suspend":
+            chat_store.clear_owner(owner_id=account_id)
+            chat_store.clear_subject(subject=clerk_subject)
+
     register_admin_routes(
         app,
         settings=settings,
         admin_engines=admin_engines,
+        on_lifecycle_change=handle_admin_lifecycle_change,
     )
 
     return app
