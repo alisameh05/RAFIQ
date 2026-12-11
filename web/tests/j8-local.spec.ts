@@ -700,7 +700,7 @@ test('NFR-04 accessibility floor across A01-A09 and P07: reduced motion, OTP foc
   await checkAllViewportsAndZoom(ranaPage);
 
   // A05 Release Readiness reflow & immediate reduced-motion detail expansion (A05-C02)
-  await ranaPage.getByRole('navigation', { name: 'Administration' }).getByRole('link', { name: 'Release Readiness' }).click();
+  await ranaPage.getByRole('link', { name: 'Release Readiness', exact: true }).click();
   await expect(ranaPage).toHaveURL(/\/admin\/release-readiness$/);
   await ranaPage.getByRole('button', { name: 'Evidence details for emergency-email' }).click();
   const readinessDetail = ranaPage.locator('.admin-readiness-detail');

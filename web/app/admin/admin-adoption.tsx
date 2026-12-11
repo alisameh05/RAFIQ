@@ -276,7 +276,7 @@ export function AdminAdoptionPanel({
     const seq = ++requestSeqRef.current;
     const controller = new AbortController();
 
-    request<Adoption>('/api/v1/admin/adoption', controller.signal, 'POST', {
+    request<Adoption>('/adoption', controller.signal, 'POST', {
       timeZone,
       range,
     })
