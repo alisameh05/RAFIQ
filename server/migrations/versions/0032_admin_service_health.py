@@ -2,8 +2,8 @@
 
 from alembic import op
 
-revision = "0031_admin_service_health"
-down_revision = "0030_admin_adoption"
+revision = "0032_admin_service_health"
+down_revision = "0031_admin_account_support"
 
 
 def upgrade():

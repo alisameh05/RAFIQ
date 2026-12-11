@@ -19,11 +19,17 @@ from fixture.admin_auth import (
 from fixture.admin_metrics import (
     Health, HealthWindow, admin_metrics_tx, get_release_readiness, get_service_health,
 )
+from fixture.admin_support import (
+    SupportAccount, SupportLookup, SupportMessage, SupportMessageStatus,
+    _dispatch_clerk_support_message, finalize_support_message, lookup_supported_account,
+    prepare_support_message,
+)
 
 
 @dataclass(frozen=True)
 class AdminEngines:
     auth: Engine
+    support: Engine | None = None
     metrics: Engine | None = None
 
 
@@ -265,6 +271,95 @@ def register_admin_routes(
                 for gate in readiness.gates
             ]
         }
+
+    def require_support_engine():
+        engines = require_engines()
+        if engines.support is None:
+            raise AdminProblem(503, "admin_unavailable", "Account support service is unavailable")
+        return engines
+
+    @router.post("/support/accounts/lookup", operation_id="lookupSupportedAccount", response_model=SupportAccount)
+    def post_lookup_supported_account(
+        payload: SupportLookup,
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_support_engine()
+        with admin_auth_tx(engines.auth) as conn:
+            actor = require_admin_context(
+                conn,
+                identity,
+                required_permissions=("accountSupport",),
+                request_id=request.state.request_id,
+                audit_denied_action="admin_support_lookup",
+            )
+            return lookup_supported_account(
+                conn,
+                engines.support,
+                actor,
+                payload,
+                request_id=request.state.request_id,
+            )
+
+    @router.post(
+        "/support/accounts/{account_id}/messages",
+        operation_id="sendSupportMessage",
+        response_model=SupportMessageStatus,
+        status_code=202,
+    )
+    def post_send_support_message(
+        account_id: UUID,
+        payload: SupportMessage,
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_support_engine()
+        with admin_auth_tx(engines.auth) as conn:
+            actor = require_admin_context(
+                conn,
+                identity,
+                required_permissions=("accountSupport",),
+                request_id=request.state.request_id,
+                audit_denied_action="admin_support_message",
+            )
+            registered_email, already_accepted = prepare_support_message(
+                conn,
+                engines.support,
+                actor,
+                account_id=account_id,
+                kind=payload.kind,
+                idempotency_key=idempotency_key,
+                request_id=request.state.request_id,
+            )
+        if already_accepted:
+            return SupportMessageStatus(state="accepted")
+        assert registered_email is not None
+        assert idempotency_key is not None
+        succeeded = False
+        try:
+            _dispatch_clerk_support_message(
+                request.app.state.clerk,
+                secret_key=settings.secret_key,
+                registered_email=registered_email,
+                kind=payload.kind,
+                idempotency_key=idempotency_key,
+            )
+            succeeded = True
+        finally:
+            with admin_auth_tx(engines.auth) as conn:
+                finalize_support_message(
+                    conn,
+                    actor,
+                    account_id=account_id,
+                    kind=payload.kind,
+                    idempotency_key=idempotency_key,
+                    request_id=request.state.request_id,
+                    succeeded=succeeded,
+                )
+        return SupportMessageStatus(state="accepted")
 
     @router.post("/adoption", operation_id="resolveAdoption", response_model=Adoption)
     def post_resolve_adoption(

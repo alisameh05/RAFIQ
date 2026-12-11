@@ -25,7 +25,7 @@ from fixture.database import ADMIN_METRICS_SCHEMA_REVISION, database_role, engin
 WEB = "https://entry.example"
 ISSUER = "https://identity.example"
 ADMIN = "/api/v1/admin"
-MIGRATION_FILE = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0031_admin_service_health.py"
+MIGRATION_FILE = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0032_admin_service_health.py"
 
 
 def _create_sqlite_metrics_engine():
@@ -41,7 +41,7 @@ def _create_sqlite_metrics_engine():
     sqlite_conn.execute("ATTACH DATABASE ':memory:' AS rafiq_fixture")
     sqlite_conn.executescript("""
         CREATE TABLE rafiq_fixture.alembic_version (version_num text NOT NULL);
-        INSERT INTO rafiq_fixture.alembic_version (version_num) VALUES ('0031_admin_service_health');
+        INSERT INTO rafiq_fixture.alembic_version (version_num) VALUES ('0032_admin_service_health');
 
         CREATE TABLE rafiq_fixture.admin_principals (
             id text PRIMARY KEY,
@@ -407,7 +407,7 @@ def test_migration_0030_provisions_readonly_metrics_role():
         assert "driver_accounts" not in sql
     assert database_role("local-fixture", "admin_metrics") == "rafiq_admin_metrics"
     assert database_role("hosted-validation", "admin_metrics") == "rafiq_validation_admin_metrics"
-    assert ADMIN_METRICS_SCHEMA_REVISION == "0031_admin_service_health"
+    assert ADMIN_METRICS_SCHEMA_REVISION == "0032_admin_service_health"
 
     if os.environ.get("RAFIQ_ADMIN_METRICS_DATABASE_URL") and os.environ.get("RAFIQ_MIGRATE_DATABASE_URL"):
         from sqlalchemy.exc import ProgrammingError

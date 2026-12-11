@@ -35,6 +35,7 @@ services:
       RAFIQ_MODE: local-fixture
       RAFIQ_API_DATABASE_URL: ${RAFIQ_API_DATABASE_URL:?use .env.fixture.example}
       RAFIQ_ADMIN_AUTH_DATABASE_URL: ${RAFIQ_ADMIN_AUTH_DATABASE_URL:-}
+      RAFIQ_ADMIN_SUPPORT_DATABASE_URL: ${RAFIQ_ADMIN_SUPPORT_DATABASE_URL:-}
       RAFIQ_ADMIN_METRICS_DATABASE_URL: ${RAFIQ_ADMIN_METRICS_DATABASE_URL:-}
       RAFIQ_ADMIN_MFA_KEY: ${RAFIQ_ADMIN_MFA_KEY:-}
     ports: ["127.0.0.1:8000:8000"]
@@ -86,6 +87,7 @@ services:
       RAFIQ_MIGRATE_DATABASE_URL: ${RAFIQ_MIGRATE_DATABASE_URL:?use .env.fixture.example}
       RAFIQ_CALLBACK_DATABASE_URL: postgresql+psycopg://rafiq_callback:local-callback-only@db/rafiq
       RAFIQ_ADMIN_AUTH_DATABASE_URL: ${RAFIQ_ADMIN_AUTH_DATABASE_URL:-postgresql+psycopg://rafiq_admin_auth:local-admin-auth-only@db:5432/rafiq}
+      RAFIQ_ADMIN_SUPPORT_DATABASE_URL: ${RAFIQ_ADMIN_SUPPORT_DATABASE_URL:-postgresql+psycopg://rafiq_admin_support:local-admin-support-only@db:5432/rafiq}
       RAFIQ_ADMIN_METRICS_DATABASE_URL: ${RAFIQ_ADMIN_METRICS_DATABASE_URL:-postgresql+psycopg://rafiq_admin_metrics:local-admin-metrics-only@db:5432/rafiq}
       RAFIQ_ADMIN_MFA_KEY: ${RAFIQ_ADMIN_MFA_KEY:-local-admin-mfa-encryption-key-only}
     command: ["python", "-m", "pytest", "-p", "no:cacheprovider", "tests"]

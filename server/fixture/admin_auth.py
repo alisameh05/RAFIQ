@@ -348,6 +348,9 @@ def _clear_rate_limit(connection: Connection, bucket: str) -> None:
     connection.execute(text("DELETE FROM rafiq_fixture.admin_rate_limits WHERE bucket_key = :bucket"), {"bucket": bucket})
 
 
+enforce_rate_limit = _enforce_rate_limit
+
+
 def verified_admin_clerk(
     authorization: str | None,
     *,
