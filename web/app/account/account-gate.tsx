@@ -19,7 +19,7 @@ import { ExperimentStudio } from './experiment-studio';
 import { WhatIfSources } from './what-if-sources';
 import { forgetPendingReplay, reconcilePendingReplay } from './what-if-pending';
 import { parseRecordingConsent, RecordingRevisionConflict, type RecordingChange } from './recording-consent';
-import { clearPrivateStores, clearPrivateStoreForOwner } from './private-store';
+import { clearPrivateMemory, clearPrivateStores, clearPrivateStoreForOwner } from './private-store';
 import { clearLocalClips } from './clip-private-store';
 import { PrivacySettings } from './privacy-settings';
 import { ConnectionsSettings } from './connections-settings';
@@ -65,6 +65,7 @@ type GateProps = {
   whatIfRunId?: string;
   benchmarkReleaseId?: string;
   chatProvider?: string;
+  defaultSupportContact?: string;
 };
 
 function isAnalysisEntry(view: View) {
@@ -136,7 +137,7 @@ export function AccountGate(props: GateProps) {
 }
 
 function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId, identityManagementEnabled,
-  appleOrigin, appleLinkResult, monitoringFixture = false, fromReadiness, whatIfSourceId, whatIfRunId, benchmarkReleaseId, chatProvider }: GateProps & {
+  appleOrigin, appleLinkResult, monitoringFixture = false, fromReadiness, whatIfSourceId, whatIfRunId, benchmarkReleaseId, chatProvider, defaultSupportContact }: GateProps & {
   userId: string;
   sessionId: string;
 }) {
@@ -145,6 +146,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const router = useRouter();
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<View>('checking');
+  const activeViewRef = useRef<View>('checking');
+  activeViewRef.current = view;
   const [verified, setVerified] = useState(false);
   const [profile, setProfile] = useState<ProfileAccount | null>(null);
   const [profileDraft, setProfileDraft] = useState<{ accountId: string; value: string } | null>(null);
@@ -365,7 +368,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     if (view === 'readiness' || view === 'session') window.dispatchEvent(new Event('rafiq:camera-cleanup'));
     requestScope.current?.abort();
     window.clearTimeout(linkExpiryTimer.current);
-    if (panel.current && view !== next) panel.current.hidden = true;
+    if (panel.current && activeViewRef.current !== next) panel.current.hidden = true;
     if (next === 'signIn' || next === 'verification' || next === 'restricted'
       || next === 'signingOut' || next === 'signOutFailed' || next === 'accountDeleted') {
       clearHistoryReturn();
@@ -402,11 +405,14 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         clearPrivateView('verification');
         notifyPrivateAccess({ type: 'authorityExpired', sessionId });
         return true;
-      case 'account_restricted':
+      case 'account_restricted': {
+        const contact = error.supportContact ?? defaultSupportContact;
         sessionStorage.removeItem(returnKey);
-        clearPrivateView('restricted', error.supportContact);
-        notifyPrivateAccess({ type: 'restricted', userId, sessionId, supportContact: error.supportContact });
+        clearPrivateMemory(currentAccount.current ?? undefined);
+        clearPrivateView('restricted', contact);
+        notifyPrivateAccess({ type: 'restricted', userId, sessionId, supportContact: contact });
         return true;
+      }
       case 'controlled_use_required':
         clearHistoryReturn();
         clearClipOrigin();
@@ -759,6 +765,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     if (!signal || signal.aborted || !accountId) return;
     if (view === 'privacy' && confirmingAccountDeletion.current) return;
     if (view === 'session' && endingSession.current) return;
+    if (view === 'session' && typeof navigator !== 'undefined' && navigator.onLine === false) return;
     try {
       if (isSettingsEntry(view)) {
         await recheckSettings(view, accountId, signal);
@@ -769,7 +776,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     } catch (error) {
       if (view === 'privacy' && confirmingAccountDeletion.current) return;
       if (view === 'session' && endingSession.current) return;
-      if (!signal.aborted && !showAccessProblem(error)) clearPrivateView('unavailable');
+      if (signal.aborted || showAccessProblem(error)) return;
+      if (view === 'session' && !(error instanceof GateProblem)) return;
+      clearPrivateView('unavailable');
     }
   });
 
@@ -778,7 +787,15 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       && view !== 'detail' && !isSettingsEntry(view)) return;
     // Bound the lifetime of a visible view while Clerk and resource state can change remotely.
     const timer = window.setInterval(() => void recheckDestination(), destinationRecheckInterval);
-    return () => window.clearInterval(timer);
+    if (view !== 'session') {
+      return () => window.clearInterval(timer);
+    }
+    const onOnline = () => void recheckDestination();
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+    };
   }, [view]);
 
   async function accept() {
@@ -889,7 +906,17 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       </> : view === 'session' && id ? <LiveSession sessionId={id} accountId={currentAccount.current ?? ''}
         boundDeviceId={contextDeviceId} fixture={monitoringFixture} supervised={supervision === 'supervised'}
         syntheticDispatch={syntheticDispatch}
-        request={request as GateRequest} headingRef={heading}
+        request={(async (path, signal, method, body, options) => {
+          try {
+            return await request(path, signal, method, body, options);
+          } catch (error) {
+            if (error instanceof GateProblem && error.code === 'account_restricted') {
+              showAccessProblem(error);
+            }
+            throw error;
+          }
+        }) as GateRequest}
+        headingRef={heading}
         onEndingChange={(active) => { endingSession.current = active; }}
         onEnded={(sessionId) => window.location.assign(sessionHref('summary', sessionId))} />
         : <>

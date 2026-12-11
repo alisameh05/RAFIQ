@@ -1030,6 +1030,72 @@
   gap: 0.5rem;
 }
 
+.admin-btn-danger {
+  background: var(--error);
+  border-color: var(--error);
+  color: #0e100f;
+}
+
+.admin-support-lifecycle-block {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--stroke);
+}
+
+.admin-support-reason-summary {
+  margin: 0 0 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.admin-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  overflow-y: auto;
+  background: rgba(14, 16, 15, 0.78);
+}
+
+.admin-modal {
+  width: 100%;
+  max-width: 34rem;
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+.admin-modal h2:focus {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.admin-modal-target {
+  margin-bottom: 0.75rem;
+}
+
+.admin-modal-step {
+  margin-top: 0.75rem;
+}
+
+.admin-modal select {
+  width: 100%;
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--stroke);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.admin-modal select[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
 @media (max-width: 64rem) {
   .admin-health-cards,
   .admin-health-charts {

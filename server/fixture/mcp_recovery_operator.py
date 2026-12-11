@@ -101,8 +101,19 @@ def suspend_driver(database, driver, *, now=None):
     now = time() if now is None else now
     with transaction(database, write=True) as db:
         if restrict_driver(db, driver):
-            record_withdrawal(db, "suspension", driver, "", now)
+            record_withdrawal(db, "suspension", driver, str(uuid4()), now)
             dispose_exports(db, now)
+
+
+def reinstate_driver(database, driver, *, now=None):
+    now = time() if now is None else now
+    with transaction(database, write=True) as db:
+        changed = db.execute(
+            "UPDATE report_accounts SET active=1 WHERE driver=? AND active=0",
+            (driver,),
+        ).rowcount
+        if changed:
+            record_withdrawal(db, "reinstatement", driver, str(uuid4()), now)
 
 
 def replay_withdrawal(db, event):
@@ -111,6 +122,8 @@ def replay_withdrawal(db, event):
         remove_source(db, driver, reference)
     elif event["kind"] == "suspension":
         restrict_driver(db, driver)
+    elif event["kind"] == "reinstatement":
+        db.execute("UPDATE report_accounts SET active=1 WHERE driver=?", (driver,))
     elif event["kind"] == "browser-session":
         db.execute("DELETE FROM sessions WHERE id=? AND driver=?", (reference, driver))
     elif event["kind"] == "refresh-token":

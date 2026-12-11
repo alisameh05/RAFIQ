@@ -23,6 +23,8 @@ AUDIT_ACTIONS: dict[str, str] = {
     "admin_staff_revoke": "Revoke staff access",
     "admin_support_lookup": "Look up driver account",
     "admin_support_message": "Send driver support message",
+    "admin_support_suspend": "Suspend driver account",
+    "admin_support_reinstate": "Reinstate driver account",
     "admin_adoption_read": "Read adoption aggregates",
     "admin_access_denied": "Access denied",
 }

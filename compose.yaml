@@ -38,6 +38,7 @@ services:
       RAFIQ_ADMIN_SUPPORT_DATABASE_URL: ${RAFIQ_ADMIN_SUPPORT_DATABASE_URL:-}
       RAFIQ_ADMIN_METRICS_DATABASE_URL: ${RAFIQ_ADMIN_METRICS_DATABASE_URL:-}
       RAFIQ_ADMIN_MFA_KEY: ${RAFIQ_ADMIN_MFA_KEY:-}
+      RAFIQ_SUPPORT_CONTACT: ${RAFIQ_SUPPORT_CONTACT:-support@example.net}
     ports: ["127.0.0.1:8000:8000"]
     init: true
     read_only: true
@@ -90,6 +91,7 @@ services:
       RAFIQ_ADMIN_SUPPORT_DATABASE_URL: ${RAFIQ_ADMIN_SUPPORT_DATABASE_URL:-postgresql+psycopg://rafiq_admin_support:local-admin-support-only@db:5432/rafiq}
       RAFIQ_ADMIN_METRICS_DATABASE_URL: ${RAFIQ_ADMIN_METRICS_DATABASE_URL:-postgresql+psycopg://rafiq_admin_metrics:local-admin-metrics-only@db:5432/rafiq}
       RAFIQ_ADMIN_MFA_KEY: ${RAFIQ_ADMIN_MFA_KEY:-local-admin-mfa-encryption-key-only}
+      RAFIQ_SUPPORT_CONTACT: ${RAFIQ_SUPPORT_CONTACT:-support@example.net}
     command: ["python", "-m", "pytest", "-p", "no:cacheprovider", "tests"]
 
   renderer:
@@ -103,6 +105,8 @@ services:
 
   web:
     build: ./web
+    environment:
+      RAFIQ_SUPPORT_CONTACT: ${RAFIQ_SUPPORT_CONTACT:-support@example.net}
     ports: ["127.0.0.1:3000:3000"]
     init: true
     depends_on:

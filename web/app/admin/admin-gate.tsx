@@ -897,6 +897,11 @@ function AdminSignedInGate({
       {activeRouteSection === 'support' && (
         <AdminSupportPanel
           request={adminRequest}
+          canSuspend={
+            entry.role === 'owner'
+            || (entry.permissions.includes('accountSupport') && entry.permissions.includes('suspension'))
+          }
+          onRefreshAuthority={() => setRefreshTick((n) => n + 1)}
           onRevoked={handleRevoked}
           onAuthorityLost={handleAuthorityLost}
         />
