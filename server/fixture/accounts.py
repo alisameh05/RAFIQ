@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -298,13 +298,13 @@ def account_access(engine: Engine, identity: DriverIdentity, settings: AccountSe
                 SELECT id, restricted, display_name, accepted_version FROM rafiq_fixture.driver_accounts
                 WHERE clerk_subject = :subject
             """), {"subject": subject}).mappings().one()
+            if row["restricted"]:
+                raise restricted(settings)
             if revision in ADOPTION_SCHEMA_REVISIONS:
                 created_at = datetime.now(timezone.utc)
                 record_adoption_signup(connection, row["id"], created_at)
                 if getattr(identity, "email_verified", False) is True:
                     record_adoption_verification(connection, row["id"], created_at)
-            if row["restricted"]:
-                raise restricted(settings)
             # Publishers take the exclusive form of this lock before changing the version.
             connection.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": PUBLICATION_LOCK})
             publication = connection.execute(text("""
