@@ -770,13 +770,6 @@ def audit_env(monkeypatch):
                 CASCADE
             """))
             conn.execute(text("UPDATE rafiq_fixture.lifecycle_recovery SET closed = false, replayed_through = 0 WHERE singleton"))
-            conn.execute(text("""
-                INSERT INTO rafiq_fixture.controlled_use_publication
-                    (singleton, version, conditions)
-                VALUES
-                    (true, 'controlled-use-1', '{}'::jsonb)
-                ON CONFLICT (singleton) DO NOTHING
-            """))
     else:
         compat, raw_conn = _create_sqlite_audit_engine()
         engines = {
