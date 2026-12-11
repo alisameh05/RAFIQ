@@ -29,7 +29,7 @@ from fixture.database import engine_for
 from fixture.lifecycle_operator import begin_recovery, reopen_reads, replay_batch
 from fixture.mcp_local import create_app as create_mcp_app
 from test_accounts import ACCOUNT, accounts, published_conditions  # noqa: F401
-from test_clips import CLIPS, clip_registration, enable_recording, padded_webm, register_incident
+from test_clips import CLIPS, admitted_session, clip_registration, enable_recording, padded_webm, register_incident
 from test_sessions import SESSIONS, admitted_driver, start_body
 from test_sync import DEVICE_KEYS, registration
 
@@ -144,22 +144,15 @@ def test_j8_negative_isolation_http_and_postgres_roles(accounts, published_condi
         )
 
         # Seed Nour's private data: session, device key, clip, emergency contact + precise location
-        device_id = uuid4()
-        assert client.put(DEVICE_KEYS, headers=nour_headers, json=registration(device_id, raw_key=b"9" * 32)).status_code == 200
         consent = enable_recording(client, nour_headers, behaviors=["drowsiness"])
-        nour_sid = str(uuid4())
-        started = datetime.now(UTC) - timedelta(minutes=5)
-        body = start_body(device=device_id, startedAt=started.isoformat())
-        body["readiness"]["recordingDecision"] = "granted"
-        body["consentRevision"] = consent["revision"]
-        assert client.put(f"{SESSIONS}/{nour_sid}", headers=nour_headers, json=body).status_code == 201
+        nour_sid = admitted_session(client, nour_headers, consent=consent["revision"])
         inc_id = str(uuid4())
         register_incident(client, nour_headers, nour_sid, inc_id)
         clip_id = str(uuid4())
         assert client.put(
             f"{CLIPS}/{clip_id}",
             headers=nour_headers,
-            json=clip_registration(inc_id, consent["revision"], capturedAt=started.isoformat()),
+            json=clip_registration(inc_id, consent["revision"]),
         ).status_code == 201
         assert client.put(
             f"{CLIPS}/{clip_id}/content",
@@ -677,7 +670,16 @@ def test_j8_operator_cli_drills_subprocess(accounts, published_conditions, tmp_p
             assert resumed.status_code == 403
             assert resumed.json()["code"] == "account_restricted"
             assert mcp.post("/mcp", headers=mcp_rpc_headers, json=mcp_rpc_body).status_code == 401
+            assert mcp.get("/api/v1/connections/mcp").status_code == 401
+            mcp_recovery.reinstate_driver(mcp_db, "driver-a", now=now_epoch())
+            assert mcp.post(
+                "/sign-in",
+                data={"driver": "driver-a", "continue": "/account/connections"},
+                headers={"Origin": mcp_origin},
+                follow_redirects=False,
+            ).status_code == 303
             assert mcp.get("/api/v1/connections/mcp").json()["grants"] == []
+            assert mcp.post("/mcp", headers=mcp_rpc_headers, json=mcp_rpc_body).status_code == 401
     finally:
         _clean_admin_tables(migrate_engine)
         migrate_engine.dispose()

@@ -306,7 +306,8 @@ def _j8_restore_drill(client, engine, state: dict, nour_headers: dict[str, str],
             },
         },
     )
-    grants = mcp_client.get("/api/v1/connections/mcp").json().get("grants", [])
+    grants_resp = mcp_client.get("/api/v1/connections/mcp")
+    grants = grants_resp.json().get("grants", []) if grants_resp.status_code == 200 else []
     return {
         "accountStatus": account_res.status_code,
         "accountCode": account_res.json().get("code"),
@@ -1323,7 +1324,8 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                         },
                     },
                 )
-                grants = mcp_client.get("/api/v1/connections/mcp").json().get("grants", [])
+                grants_resp = mcp_client.get("/api/v1/connections/mcp")
+                grants = grants_resp.json().get("grants", []) if grants_resp.status_code == 200 else []
                 self.send_content(200, json.dumps({"toolStatus": tool_resp.status_code, "grants": grants}).encode())
                 return
             if self.path == "/fixture/j8/audit-check":
