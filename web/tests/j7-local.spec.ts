@@ -479,9 +479,12 @@ test('J7 local journey verifies unqualified baseline, signup/MCP independence, D
   await expect(consentHeading).toBeVisible();
   await page.getByRole('button', { name: 'Allow sharing' }).click();
   await page.locator('.chat-stage').getByRole('link', { name: 'Back to Connections' }).click();
+  await expect(page).toHaveURL(/\/account\/connections$/);
+  await expect(mcpSection.locator('dd[data-state="ready"]')).toHaveCount(2);
   const mcpRevokeResp = await request.post(durableApi + '/fixture/j7/mcp-revoke');
   expect(mcpRevokeResp.status()).toBe(200);
   await page.reload();
+  await expect(page).toHaveURL(/\/account\/connections$/);
   await expect(mcpSection.locator('dd[data-state="ready"]')).toHaveCount(1);
   await expect(chatgptCard).toContainText('Connected');
   await expect(chatgptCard).toContainText('On');
