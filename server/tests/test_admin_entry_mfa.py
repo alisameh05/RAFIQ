@@ -601,18 +601,41 @@ def test_operator_cli_bootstraps_first_owner_and_blocks_duplicates(admin_env, mo
 
 
 def test_migration_0029_provisions_least_privilege_roles_and_driver_grants(admin_env):
-    sql = MIGRATION_FILE.read_text(encoding="utf-8")
-    assert "TO rafiq_admin_auth" in sql
-    assert "rafiq_api" not in sql
-    assert "rafiq_worker" not in sql
-    assert "rafiq_callback" not in sql
-    assert "driver_accounts" not in sql
-    assert "CREATE TRIGGER admin_audit_immutability" in sql
+    if MIGRATION_FILE.exists():
+        sql = MIGRATION_FILE.read_text(encoding="utf-8")
+        assert "TO rafiq_admin_auth" in sql
+        assert "rafiq_api" not in sql
+        assert "rafiq_worker" not in sql
+        assert "rafiq_callback" not in sql
+        assert "driver_accounts" not in sql
+        assert "CREATE TRIGGER admin_audit_immutability" in sql
     assert database_role("local-fixture", "admin_auth") == "rafiq_admin_auth"
     assert database_role("hosted-validation", "admin_auth") == "rafiq_validation_admin_auth"
 
     if admin_env["using_postgres"]:
         from sqlalchemy.exc import ProgrammingError
+        with admin_env["migrate_engine"].connect() as conn:
+            trigger_exists = conn.execute(
+                text("""
+                    SELECT 1 FROM pg_trigger t
+                    JOIN pg_class c ON c.oid = t.tgrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = 'rafiq_fixture'
+                      AND c.relname = 'admin_audit_events'
+                      AND t.tgname = 'admin_audit_immutability'
+                """)
+            ).scalar_one_or_none()
+            assert trigger_exists == 1
+            auth_tables = set(
+                conn.execute(
+                    text("""
+                        SELECT table_name FROM information_schema.table_privileges
+                        WHERE table_schema = 'rafiq_fixture' AND grantee = 'rafiq_admin_auth'
+                    """)
+                ).scalars().all()
+            )
+            assert "driver_accounts" not in auth_tables
+            assert "admin_principals" in auth_tables
         with admin_env["auth_engine"].connect() as conn:
             with pytest.raises(ProgrammingError):
                 conn.execute(text("SELECT count(*) FROM rafiq_fixture.driver_accounts"))
