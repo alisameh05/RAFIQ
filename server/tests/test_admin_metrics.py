@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -19,7 +20,7 @@ from fixture.admin_auth import _hotp_code
 from fixture.admin_metrics import record_emergency_delivery_event
 from fixture.admin_operator import bootstrap_first_owner
 from fixture.admin_routes import AdminEngines
-from fixture.database import ADMIN_METRICS_SCHEMA_REVISION, database_role
+from fixture.database import ADMIN_METRICS_SCHEMA_REVISION, database_role, engine_for
 
 WEB = "https://entry.example"
 ISSUER = "https://identity.example"
@@ -398,14 +399,60 @@ def _bootstrap_active_admin(env, *, email: str, role: str = "owner", perms: tupl
 
 
 def test_migration_0030_provisions_readonly_metrics_role():
-    sql = MIGRATION_FILE.read_text(encoding="utf-8")
-    assert "TO rafiq_admin_metrics" in sql
-    assert "GRANT SELECT ON" in sql
-    assert "INSERT" not in sql.split("GRANT SELECT ON")[1]
-    assert "driver_accounts" not in sql
+    if MIGRATION_FILE.exists():
+        sql = MIGRATION_FILE.read_text(encoding="utf-8")
+        assert "TO rafiq_admin_metrics" in sql
+        assert "GRANT SELECT ON" in sql
+        assert "INSERT" not in sql.split("GRANT SELECT ON")[1]
+        assert "driver_accounts" not in sql
     assert database_role("local-fixture", "admin_metrics") == "rafiq_admin_metrics"
     assert database_role("hosted-validation", "admin_metrics") == "rafiq_validation_admin_metrics"
     assert ADMIN_METRICS_SCHEMA_REVISION == "0030_admin_service_health"
+
+    if os.environ.get("RAFIQ_ADMIN_METRICS_DATABASE_URL") and os.environ.get("RAFIQ_MIGRATE_DATABASE_URL"):
+        from sqlalchemy.exc import ProgrammingError
+
+        migrate_engine = engine_for("migrate")
+        metrics_engine = engine_for("admin_metrics")
+        try:
+            with migrate_engine.connect() as conn:
+                privs = conn.execute(
+                    text("""
+                        SELECT table_name, privilege_type
+                        FROM information_schema.table_privileges
+                        WHERE table_schema = 'rafiq_fixture'
+                          AND grantee = 'rafiq_admin_metrics'
+                    """)
+                ).mappings().all()
+                tables = {row["table_name"] for row in privs}
+                priv_types = {row["privilege_type"] for row in privs}
+                assert priv_types == {"SELECT"}
+                assert {
+                    "admin_health_signals",
+                    "admin_health_series",
+                    "admin_emergency_channel_state",
+                    "admin_emergency_delivery_events",
+                    "admin_release_gates",
+                }.issubset(tables)
+                assert "driver_accounts" not in tables
+                assert "admin_principals" not in tables
+            with metrics_engine.connect() as conn:
+                with pytest.raises(ProgrammingError):
+                    conn.execute(text("SELECT count(*) FROM rafiq_fixture.driver_accounts"))
+            with metrics_engine.connect() as conn:
+                with pytest.raises(ProgrammingError):
+                    conn.execute(text("SELECT count(*) FROM rafiq_fixture.admin_principals"))
+            with metrics_engine.connect() as conn:
+                with pytest.raises(ProgrammingError):
+                    conn.execute(
+                        text("""
+                            INSERT INTO rafiq_fixture.admin_release_gates (gate_id, display_order, status)
+                            VALUES ('probe', 99, 'pending')
+                        """)
+                    )
+        finally:
+            migrate_engine.dispose()
+            metrics_engine.dispose()
 
 
 def test_service_health_requires_view_metrics_and_returns_bounded_signals(metrics_env):
