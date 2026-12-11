@@ -211,14 +211,17 @@ def _setup_j8_mcp(j8_stack: ExitStack) -> tuple[str, Path, TestClient, str]:
         follow_redirects=False,
     )
     assert auth_resp.status_code == 303
+    ticket = auth_resp.headers["location"]
     approved = mcp_client.post(
-        auth_resp.headers["location"],
+        ticket,
         data={"decision": "allow", "scope": ["driving:read", "reports:author"], "attempt": "0"},
         headers={"Origin": mcp_origin},
         follow_redirects=False,
     )
     assert approved.status_code == 303
-    code = parse_qs(urlsplit(approved.headers["location"]).query)["code"][0]
+    handoff = mcp_client.get(ticket + "/return", follow_redirects=False)
+    assert handoff.status_code == 303
+    code = parse_qs(urlsplit(handoff.headers["location"]).query)["code"][0]
     token_resp = mcp_client.post(
         "/oauth/token",
         data={
@@ -285,8 +288,23 @@ def _j8_restore_drill(client, engine, state: dict, nour_headers: dict[str, str],
     users_map[nour_sub]["banned"] = previous_banned
     mcp_tool_res = mcp_client.post(
         "/mcp",
-        headers={"Authorization": f"Bearer {access_token}"},
-        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_sessions", "arguments": {}}},
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Mcp-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "list_sessions",
+            "Accept": "application/json, text/event-stream",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
+                "name": "list_sessions",
+                "arguments": {},
+            },
+        },
     )
     grants = mcp_client.get("/api/v1/connections/mcp").json().get("grants", [])
     return {
@@ -1287,8 +1305,23 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                 access_token = j8_state["mcpAccessToken"]
                 tool_resp = mcp_client.post(
                     "/mcp",
-                    headers={"Authorization": f"Bearer {access_token}"},
-                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_sessions", "arguments": {}}},
+                    headers={
+                        "Authorization": f"Bearer {access_token}",
+                        "Mcp-Protocol-Version": "2026-07-28",
+                        "Mcp-Method": "tools/call",
+                        "Mcp-Name": "list_sessions",
+                        "Accept": "application/json, text/event-stream",
+                    },
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
+                            "name": "list_sessions",
+                            "arguments": {},
+                        },
+                    },
                 )
                 grants = mcp_client.get("/api/v1/connections/mcp").json().get("grants", [])
                 self.send_content(200, json.dumps({"toolStatus": tool_resp.status_code, "grants": grants}).encode())

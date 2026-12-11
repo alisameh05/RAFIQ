@@ -153,7 +153,8 @@ def test_j8_negative_isolation_http_and_postgres_roles(accounts, published_condi
         body["readiness"]["recordingDecision"] = "granted"
         body["consentRevision"] = consent["revision"]
         assert client.put(f"{SESSIONS}/{nour_sid}", headers=nour_headers, json=body).status_code == 201
-        inc_id = register_incident(client, nour_headers, nour_sid)
+        inc_id = str(uuid4())
+        register_incident(client, nour_headers, nour_sid, inc_id)
         clip_id = str(uuid4())
         assert client.put(
             f"{CLIPS}/{clip_id}",
@@ -599,13 +600,18 @@ def test_j8_operator_cli_drills_subprocess(accounts, published_conditions, tmp_p
                 },
                 follow_redirects=False,
             )
+            assert auth_resp.status_code == 303
+            ticket = auth_resp.headers["location"]
             approved = mcp.post(
-                auth_resp.headers["location"],
+                ticket,
                 data={"decision": "allow", "scope": ["driving:read"], "attempt": "0"},
                 headers={"Origin": mcp_origin},
                 follow_redirects=False,
             )
-            code = parse_qs(urlsplit(approved.headers["location"]).query)["code"][0]
+            assert approved.status_code == 303
+            handoff = mcp.get(ticket + "/return", follow_redirects=False)
+            assert handoff.status_code == 303
+            code = parse_qs(urlsplit(handoff.headers["location"]).query)["code"][0]
             mcp_token = mcp.post(
                 "/oauth/token",
                 data={
@@ -629,11 +635,24 @@ def test_j8_operator_cli_drills_subprocess(accounts, published_conditions, tmp_p
             ).status_code == 200
             mcp_recovery.suspend_driver(mcp_db, "driver-a", now=now_epoch())
             assert client.get(ACCOUNT, headers=nour_headers).status_code == 403
-            assert mcp.post(
-                "/mcp",
-                headers={"Authorization": f"Bearer {mcp_token}"},
-                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_sessions", "arguments": {}}},
-            ).status_code == 401
+            mcp_rpc_headers = {
+                "Authorization": f"Bearer {mcp_token}",
+                "Mcp-Protocol-Version": "2026-07-28",
+                "Mcp-Method": "tools/call",
+                "Mcp-Name": "list_sessions",
+                "Accept": "application/json, text/event-stream",
+            }
+            mcp_rpc_body = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
+                    "name": "list_sessions",
+                    "arguments": {},
+                },
+            }
+            assert mcp.post("/mcp", headers=mcp_rpc_headers, json=mcp_rpc_body).status_code == 401
 
             # Simulate Clerk ban flag lagging behind while verifying PostgreSQL + MCP restore-replay
             client.app.state.synthetic_users[nour_sub]["banned"] = False
@@ -657,11 +676,7 @@ def test_j8_operator_cli_drills_subprocess(accounts, published_conditions, tmp_p
             resumed = client.get(ACCOUNT, headers=nour_headers)
             assert resumed.status_code == 403
             assert resumed.json()["code"] == "account_restricted"
-            assert mcp.post(
-                "/mcp",
-                headers={"Authorization": f"Bearer {mcp_token}"},
-                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_sessions", "arguments": {}}},
-            ).status_code == 401
+            assert mcp.post("/mcp", headers=mcp_rpc_headers, json=mcp_rpc_body).status_code == 401
             assert mcp.get("/api/v1/connections/mcp").json()["grants"] == []
     finally:
         _clean_admin_tables(migrate_engine)
