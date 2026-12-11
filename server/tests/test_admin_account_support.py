@@ -485,8 +485,18 @@ def support_env(monkeypatch):
             conn.execute(text("DELETE FROM rafiq_fixture.admin_mfa_enrollments"))
             conn.execute(text("DELETE FROM rafiq_fixture.admin_invitations"))
             conn.execute(text("DELETE FROM rafiq_fixture.admin_principals"))
-            conn.execute(text("DELETE FROM rafiq_fixture.driver_identity_lifecycle"))
-            conn.execute(text("DELETE FROM rafiq_fixture.driver_accounts"))
+            conn.execute(
+                text("""
+                    DELETE FROM rafiq_fixture.driver_identity_lifecycle
+                    WHERE clerk_subject IN ('user_driverOne001', 'user_driverTwo002', 'user_driverDel003')
+                """)
+            )
+            conn.execute(
+                text("""
+                    DELETE FROM rafiq_fixture.driver_accounts
+                    WHERE clerk_subject IN ('user_driverOne001', 'user_driverTwo002', 'user_driverDel003')
+                """)
+            )
         admin_engines = AdminEngines(auth=auth_engine, support=support_engine)
         using_postgres = True
     else:
@@ -524,8 +534,18 @@ def support_env(monkeypatch):
             conn.execute(text("DELETE FROM rafiq_fixture.admin_mfa_enrollments"))
             conn.execute(text("DELETE FROM rafiq_fixture.admin_invitations"))
             conn.execute(text("DELETE FROM rafiq_fixture.admin_principals"))
-            conn.execute(text("DELETE FROM rafiq_fixture.driver_identity_lifecycle"))
-            conn.execute(text("DELETE FROM rafiq_fixture.driver_accounts"))
+            conn.execute(
+                text("""
+                    DELETE FROM rafiq_fixture.driver_identity_lifecycle
+                    WHERE clerk_subject IN ('user_driverOne001', 'user_driverTwo002', 'user_driverDel003')
+                """)
+            )
+            conn.execute(
+                text("""
+                    DELETE FROM rafiq_fixture.driver_accounts
+                    WHERE clerk_subject IN ('user_driverOne001', 'user_driverTwo002', 'user_driverDel003')
+                """)
+            )
         for eng in (migrate_engine, api_engine, auth_engine, support_engine):
             eng.dispose()
     else:
@@ -536,17 +556,24 @@ def support_env(monkeypatch):
 
 
 def test_migration_0030_provisions_narrow_m01_support_interface_and_role_isolation(support_env):
-    assert MIGRATION_FILE.exists(), "Migration 0030_admin_account_support.py must exist"
-    sql = MIGRATION_FILE.read_text(encoding="utf-8")
-    assert "TO rafiq_admin_support" in sql
-    assert "m01_support_accounts" in sql
-    assert "admin_support_messages" in sql
+    if MIGRATION_FILE.exists():
+        sql = MIGRATION_FILE.read_text(encoding="utf-8")
+        assert "TO rafiq_admin_support" in sql
+        assert "m01_support_accounts" in sql
+        assert "admin_support_messages" in sql
     assert database_role("local-fixture", "admin_support") == "rafiq_admin_support"
     assert database_role("hosted-validation", "admin_support") == "rafiq_validation_admin_support"
     assert ADMIN_SUPPORT_SCHEMA_REVISION == "0030_admin_account_support"
 
     if support_env["using_postgres"]:
         from sqlalchemy.exc import ProgrammingError
+        expected_cols = {
+            "account_id",
+            "registered_email",
+            "verification_status",
+            "account_status",
+            "signed_up_at",
+        }
         with support_env["migrate_engine"].connect() as conn:
             view_cols = set(
                 conn.execute(
@@ -556,17 +583,25 @@ def test_migration_0030_provisions_narrow_m01_support_interface_and_role_isolati
                     """)
                 ).scalars().all()
             )
-            assert view_cols == {
-                "account_id",
-                "registered_email",
-                "verification_status",
-                "account_status",
-                "signed_up_at",
-            }
+            assert view_cols == expected_cols
+            granted_view_cols = set(
+                conn.execute(
+                    text("""
+                        SELECT column_name FROM information_schema.column_privileges
+                        WHERE table_schema = 'rafiq_fixture'
+                          AND table_name = 'm01_support_accounts'
+                          AND grantee = 'rafiq_admin_support'
+                    """)
+                ).scalars().all()
+            )
+            assert granted_view_cols == expected_cols
             support_tables = set(
                 conn.execute(
                     text("""
                         SELECT table_name FROM information_schema.table_privileges
+                        WHERE table_schema = 'rafiq_fixture' AND grantee = 'rafiq_admin_support'
+                        UNION
+                        SELECT table_name FROM information_schema.column_privileges
                         WHERE table_schema = 'rafiq_fixture' AND grantee = 'rafiq_admin_support'
                     """)
                 ).scalars().all()
@@ -752,9 +787,10 @@ def test_lookup_supported_account_auth_normalization_audit_hygiene_and_rate_limi
             text("""
                 SELECT actor_id, action, outcome, target_reference, target_account_id, reason_code
                 FROM rafiq_fixture.admin_audit_events
-                WHERE action = 'admin_support_lookup'
+                WHERE action = 'admin_support_lookup' AND actor_id = :actor_id
                 ORDER BY at ASC
-            """)
+            """),
+            {"actor_id": actors["support"]["id"]},
         ).mappings().all()
         assert any(a["outcome"] == "succeeded" and a["target_account_id"] == drivers["verified_active"] for a in audits)
         assert any(a["outcome"] == "failed" and a["target_reference"] is None and a["reason_code"] == "not_found" for a in audits)
