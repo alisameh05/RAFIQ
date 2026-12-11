@@ -93,7 +93,10 @@ def upgrade():
         AS $$
         DECLARE
             acct record;
-            life record;
+            v_life_state text;
+            v_provider_rev bigint := 0;
+            v_restriction_rev bigint := 0;
+            v_fresh_after bigint := 0;
             current_status text;
             next_provider bigint;
             next_restriction bigint;
@@ -117,12 +120,19 @@ def upgrade():
 
             PERFORM pg_advisory_xact_lock(hashtextextended(acct.clerk_subject, 6140));
 
-            SELECT l.state, l.provider_revision, l.restriction_revision, l.fresh_session_after
-            INTO life
+            SELECT l.state, COALESCE(l.provider_revision, 0), COALESCE(l.restriction_revision, 0), COALESCE(l.fresh_session_after, 0)
+            INTO v_life_state, v_provider_rev, v_restriction_rev, v_fresh_after
             FROM rafiq_fixture.driver_identity_lifecycle AS l
             WHERE l.clerk_subject = acct.clerk_subject;
 
-            IF (life IS NOT NULL AND life.state = 'deleted') OR EXISTS (
+            IF NOT FOUND THEN
+                v_life_state := NULL;
+                v_provider_rev := 0;
+                v_restriction_rev := 0;
+                v_fresh_after := 0;
+            END IF;
+
+            IF v_life_state = 'deleted' OR EXISTS (
                 SELECT 1 FROM rafiq_fixture.lifecycle_events AS e
                 WHERE e.kind = 'account' AND e.reference = acct.clerk_subject AND e.reason = 'deleted'
             ) THEN
@@ -131,7 +141,7 @@ def upgrade():
             END IF;
 
             current_status := CASE
-                WHEN acct.restricted OR (life IS NOT NULL AND life.state = 'restricted') THEN 'restricted'
+                WHEN acct.restricted OR v_life_state = 'restricted' THEN 'restricted'
                 ELSE 'active'
             END;
 
@@ -148,11 +158,11 @@ def upgrade():
                 RETURN;
             END IF;
 
-            next_provider := GREATEST(COALESCE(life.provider_revision, 0), COALESCE(p_provider_revision, 0));
+            next_provider := GREATEST(v_provider_rev, COALESCE(p_provider_revision, 0));
 
             IF p_action = 'suspend' THEN
-                next_restriction := GREATEST(COALESCE(life.restriction_revision, 0), next_provider);
-                next_cutoff := GREATEST(COALESCE(life.fresh_session_after, 0), next_provider, COALESCE(p_fresh_session_after, 0));
+                next_restriction := GREATEST(v_restriction_rev, next_provider);
+                next_cutoff := GREATEST(v_fresh_after, next_provider, COALESCE(p_fresh_session_after, 0));
 
                 UPDATE rafiq_fixture.driver_accounts
                 SET restricted = true
@@ -175,8 +185,8 @@ def upgrade():
 
                 current_status := 'restricted';
             ELSE
-                next_restriction := COALESCE(life.restriction_revision, 0);
-                next_cutoff := GREATEST(COALESCE(life.fresh_session_after, 0), next_provider, COALESCE(p_fresh_session_after, 0));
+                next_restriction := v_restriction_rev;
+                next_cutoff := GREATEST(v_fresh_after, next_provider, COALESCE(p_fresh_session_after, 0));
 
                 UPDATE rafiq_fixture.driver_accounts
                 SET restricted = false
