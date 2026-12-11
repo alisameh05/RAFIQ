@@ -24,7 +24,7 @@ from fixture.database import ADMIN_METRICS_SCHEMA_REVISION, database_role
 WEB = "https://entry.example"
 ISSUER = "https://identity.example"
 ADMIN = "/api/v1/admin"
-MIGRATION_FILE = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0030_admin_service_health_readiness.py"
+MIGRATION_FILE = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0030_admin_service_health.py"
 
 
 def _create_sqlite_metrics_engine():
@@ -40,7 +40,7 @@ def _create_sqlite_metrics_engine():
     sqlite_conn.execute("ATTACH DATABASE ':memory:' AS rafiq_fixture")
     sqlite_conn.executescript("""
         CREATE TABLE rafiq_fixture.alembic_version (version_num text NOT NULL);
-        INSERT INTO rafiq_fixture.alembic_version (version_num) VALUES ('0030_admin_service_health_readiness');
+        INSERT INTO rafiq_fixture.alembic_version (version_num) VALUES ('0030_admin_service_health');
 
         CREATE TABLE rafiq_fixture.admin_principals (
             id text PRIMARY KEY,
@@ -405,7 +405,7 @@ def test_migration_0030_provisions_readonly_metrics_role():
     assert "driver_accounts" not in sql
     assert database_role("local-fixture", "admin_metrics") == "rafiq_admin_metrics"
     assert database_role("hosted-validation", "admin_metrics") == "rafiq_validation_admin_metrics"
-    assert ADMIN_METRICS_SCHEMA_REVISION == "0030_admin_service_health_readiness"
+    assert ADMIN_METRICS_SCHEMA_REVISION == "0030_admin_service_health"
 
 
 def test_service_health_requires_view_metrics_and_returns_bounded_signals(metrics_env):

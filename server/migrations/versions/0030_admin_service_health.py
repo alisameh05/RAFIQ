@@ -2,7 +2,7 @@
 
 from alembic import op
 
-revision = "0030_admin_service_health_readiness"
+revision = "0030_admin_service_health"
 down_revision = "0029_admin_workspace"
 
 
