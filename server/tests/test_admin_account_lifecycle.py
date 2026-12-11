@@ -1206,7 +1206,17 @@ def test_postgres_cross_layer_suspension_and_lifecycle_operator_restore_drill(li
         client.get(ACCOUNT, headers=driver_headers),
         client.get(f"/api/v1/sessions/{session_id}", headers=driver_headers),
         client.put(f"/api/v1/sessions/{session_id}/sync", headers=driver_headers, json={"keyId": key_id, "items": []}),
-        client.post("/api/v1/device-keys/unwrap", headers=driver_headers, json={"keyId": key_id, "deviceId": device_id}),
+        client.post(
+            "/api/v1/device-keys/unwrap",
+            headers=driver_headers,
+            json={
+                "keyId": key_id,
+                "deviceId": device_id,
+                "keyVersion": "wrap-1",
+                "algorithm": "aes-kw-fixture",
+                "wrappedKey": wrapped,
+            },
+        ),
         client.get(f"/api/v1/clips/{uuid4()}/content", headers={**driver_headers, "Range": "bytes=0-10"}),
     ):
         assert call.status_code == 403
