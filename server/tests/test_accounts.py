@@ -1,8 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import base64
-import json
 from datetime import datetime, timezone
+import json
+import os
 from time import time
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from svix.webhooks import Webhook
 
 from fixture.account_lifecycle import ClerkCallback
 from fixture.accounts import AccountSettings, create_account_app
+from fixture.admin_routes import AdminEngines
 from fixture.database import engine_for
 from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
 
@@ -100,6 +102,7 @@ def accounts(request, synthetic_recipient, resend_inbox, chat_adapter):
     def running_app():
         engine = engine_for("api")
         callback_engine = engine_for("callback")
+        admin_auth_engine = engine_for("admin_auth") if os.environ.get("RAFIQ_ADMIN_AUTH_DATABASE_URL") else None
         try:
             with httpx.Client(transport=httpx.MockTransport(clerk), base_url="https://api.clerk.com/v1/") as provider:
                 callback = ClerkCallback(callback_engine, CLERK_INSTANCE, SIGNING_SECRET)
@@ -108,7 +111,8 @@ def accounts(request, synthetic_recipient, resend_inbox, chat_adapter):
                 with TestClient(create_account_app(settings, engine, provider, callback=callback,
                                                    synthetic_recipient=synthetic_recipient,
                                                    synthetic_receipts=receipts, resend_channel=resend,
-                                                   chat_adapter=chat_adapter)) as client:
+                                                   chat_adapter=chat_adapter,
+                                                   admin_engines=AdminEngines(auth=admin_auth_engine) if admin_auth_engine else None)) as client:
                     client.app.state.synthetic_users = users
                     client.app.state.synthetic_sessions = subjects
                     client.app.state.fresh_account_app = running_app
@@ -116,6 +120,8 @@ def accounts(request, synthetic_recipient, resend_inbox, chat_adapter):
         finally:
             engine.dispose()
             callback_engine.dispose()
+            if admin_auth_engine is not None:
+                admin_auth_engine.dispose()
 
     with running_app() as (client, engine):
         yield client, session, engine
@@ -367,9 +373,19 @@ def test_a_linked_subject_keeps_its_driver_workspace_and_signed_provider_claims_
         _, linked = session(subject=subject, claims=claims)
         assert client.get(ACCOUNT, headers=linked).json() == profile
         assert client.get(path, headers=linked).json()["accountId"] == original["accountId"]
-        assert client.get("/api/v1/admin/entry", headers=linked).status_code == 404
+        admin_entry = client.get("/api/v1/admin/entry", headers=linked)
+        assert admin_entry.status_code == 200
+        assert admin_entry.json() == {"state": "invitationRequired", "adminId": None, "role": None, "permissions": []}
 
     _, other = session(claims={"role": "staff", "email": relay, "oauth_provider": "apple"})
+    other_admin = client.get("/api/v1/admin/entry", headers=other)
+    assert other_admin.status_code == 200
+    assert other_admin.json() == {"state": "invitationRequired", "adminId": None, "role": None, "permissions": []}
+    assert client.post(
+        "/api/v1/admin/invitations",
+        headers=other,
+        json={"registeredEmail": "newstaff@example.net", "permissions": ["accountSupport"]},
+    ).status_code == 403
     account = client.get(ACCOUNT, headers=other).json()
     assert account["registeredEmail"] == original["registeredEmail"]
     assert account["accountId"] != original["accountId"]

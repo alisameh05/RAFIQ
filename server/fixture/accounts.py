@@ -24,6 +24,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from fixture.account_lifecycle import (
     SUBJECT, ClerkCallback, LifecycleUnavailable, identity_lifecycle, lock_identity, valid_revision,
 )
+from fixture.admin_auth import AdminInviteInput, AdminInviteRedeem, EnrollmentVerify, SecondFactor
+from fixture.admin_routes import AdminEngines, register_admin_routes
 from fixture.analytics import analytics_status
 from fixture.analytics_jobs import AnalyticsStart, MAX_START_BYTES, read_analysis, start_analysis
 from fixture.dashboard import dashboard
@@ -331,7 +333,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                        synthetic_recipient: emergency_dispatch.SyntheticRecipient | None = None,
                        synthetic_receipts: SyntheticReceipts | None = None,
                        resend_channel: ResendChannel | None = None,
-                       chat_adapter: ChatProviderAdapter | None = None):
+                       chat_adapter: ChatProviderAdapter | None = None,
+                       admin_engines: AdminEngines | None = None):
     dispatch_fixture = synthetic_recipient if settings.local_fixture else None
     dispatch_revisions = (RESEND_SCHEMA_REVISIONS if resend_channel is not None
                           else EMERGENCY_OUTCOMES_SCHEMA_REVISIONS)
@@ -429,6 +432,14 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 | set(ChatSend.model_fields)
             )
             title = "Check the chat request"
+        elif request.url.path.startswith("/api/v1/admin/"):
+            allowed_fields = (
+                set(AdminInviteInput.model_fields)
+                | set(AdminInviteRedeem.model_fields)
+                | set(EnrollmentVerify.model_fields)
+                | set(SecondFactor.model_fields)
+            )
+            title = "Check the administration request"
         elif profile:
             allowed_fields = {"displayName"}
             title = "Check the display name"
@@ -1321,6 +1332,12 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                     raise unavailable() from None
         return Response(status_code=200)
 
+    register_admin_routes(
+        app,
+        settings=settings,
+        admin_engines=admin_engines,
+    )
+
     return app
 
 
@@ -1338,4 +1355,10 @@ def from_environment():
         if item.strip() in PROVIDERS
     }
     chat_adapter = LocalTestChatAdapter(qualified_providers=qualified) if settings.local_fixture else None
-    return create_account_app(settings, engine_for("api"), callback=callback, chat_adapter=chat_adapter)
+    admin_engines = (
+        AdminEngines(auth=engine_for("admin_auth"))
+        if os.environ.get("RAFIQ_ADMIN_AUTH_DATABASE_URL")
+        else None
+    )
+    return create_account_app(settings, engine_for("api"), callback=callback, chat_adapter=chat_adapter,
+                              admin_engines=admin_engines)

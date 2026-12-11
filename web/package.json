@@ -19,14 +19,17 @@
   "dependencies": {
     "@clerk/nextjs": "7.10.6",
     "@mediapipe/tasks-vision": "1.2.3",
+    "motion": "15.0.2",
     "next": "16.4.6",
     "onnxruntime-web": "1.31.1",
+    "qrcode": "1.5.4",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
     "@types/node": "24.19.2",
+    "@types/qrcode": "1.5.6",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "eslint": "9.39.5",
