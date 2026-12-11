@@ -252,7 +252,21 @@ def test_j8_negative_isolation_http_and_postgres_roles(accounts, published_condi
         mcp_app = create_mcp_app("http://127.0.0.1:8765", tmp_path / "iso_mcp.sqlite3")
         from fastapi.testclient import TestClient as McpClient
         with McpClient(mcp_app, base_url="http://127.0.0.1:8765") as mcp:
-            assert mcp.post("/mcp", headers=rana_headers, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 401
+            assert mcp.post(
+                "/mcp",
+                headers={
+                    **rana_headers,
+                    "Mcp-Protocol-Version": "2026-07-28",
+                    "Mcp-Method": "tools/list",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/list",
+                    "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}},
+                },
+            ).status_code == 401
             assert mcp.get("/api/v1/reports", headers=rana_headers).status_code == 401
             assert mcp.get("/api/v1/connections/mcp", headers=rana_headers).status_code == 401
             oauth_auth = mcp.get(
