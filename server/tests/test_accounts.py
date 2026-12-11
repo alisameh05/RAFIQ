@@ -61,15 +61,17 @@ def accounts(request, synthetic_recipient, resend_inbox, chat_adapter):
     if mode is not None:
         environment["RAFIQ_MODE"] = mode
     settings = AccountSettings.from_environment(environment)
-    subjects, users = {}, {}
+    subjects, users, support_messages = {}, {}, []
 
-    def session(*, verified=True, status="active", banned=False, claims=None, subject=None, created_at=None):
+    def session(*, verified=True, status="active", banned=False, claims=None, subject=None, created_at=None,
+                email="driver@example.net"):
         subject = subject or f"user_{uuid4().hex}"
         sid = f"sess_{uuid4().hex}"
         now = int(time())
         subjects[sid] = (subject, status, created_at if created_at is not None else now * 1000)
         users.setdefault(subject, {
-            "id": subject, "verified": verified, "banned": banned, "locked": False, "updated_at": now * 1000,
+            "id": subject, "verified": verified, "banned": banned, "locked": False,
+            "updated_at": now * 1000, "email": email,
         })
         token = jwt.encode({
             "iss": ISSUER, "azp": WEB, "sub": subject, "sid": sid,
@@ -79,21 +81,43 @@ def accounts(request, synthetic_recipient, resend_inbox, chat_adapter):
 
     def clerk(request):
         assert request.headers["authorization"] == "Bearer sk_test_synthetic"
-        identifier = request.url.path.rsplit("/", 1)[1]
-        if request.url.path.startswith("/v1/sessions/"):
-            subject, status, created_at = subjects[identifier]
+        path = request.url.path.lstrip("/")
+        if path.startswith("v1/"):
+            path = path[3:]
+        if request.method == "POST" and path == "identity_lifecycle/messages":
+            payload = json.loads(request.content.decode("utf-8"))
+            support_messages.append({
+                **payload,
+                "idempotency_key": request.headers.get("idempotency-key"),
+            })
+            return httpx.Response(202, json={"state": "accepted"})
+        if request.method == "POST" and path.startswith("users/") and path.endswith(("/ban", "/unban")):
+            sub = path.split("/")[1]
+            user = users.get(sub)
+            if user is None:
+                return httpx.Response(404)
+            user["banned"] = path.endswith("/ban")
+            user["updated_at"] = int(time() * 1000) + 1
+            return httpx.Response(200, json={**user})
+        identifier = path.rsplit("/", 1)[1]
+        if path.startswith("sessions/"):
+            entry = subjects.get(identifier)
+            if entry is None:
+                return httpx.Response(404)
+            subject, status, created_at = entry
             return httpx.Response(200, json={
                 "id": identifier, "user_id": subject, "status": status, "created_at": created_at,
             })
         user = users.get(identifier)
         if user is None:
             return httpx.Response(404)
+        email = user.get("email", "driver@example.net")
         return httpx.Response(200, json={
             **user, "primary_email_address_id": "idn_primary",
             "email_addresses": [
                 {"id": "idn_secondary", "email_address": "secondary@example.net",
                  "verification": {"status": "verified"}},
-                {"id": "idn_primary", "email_address": "driver@example.net",
+                {"id": "idn_primary", "email_address": email,
                  "verification": {"status": "verified" if user["verified"] else "unverified"}},
             ],
         })
@@ -103,25 +127,50 @@ def accounts(request, synthetic_recipient, resend_inbox, chat_adapter):
         engine = engine_for("api")
         callback_engine = engine_for("callback")
         admin_auth_engine = engine_for("admin_auth") if os.environ.get("RAFIQ_ADMIN_AUTH_DATABASE_URL") else None
+        admin_support_engine = (
+            engine_for("admin_support") if os.environ.get("RAFIQ_ADMIN_SUPPORT_DATABASE_URL") else None
+        )
+        admin_metrics_engine = (
+            engine_for("admin_metrics") if os.environ.get("RAFIQ_ADMIN_METRICS_DATABASE_URL") else None
+        )
+        lifecycle_hooks = []
+
+        def dispatch_lifecycle_hook(account_id, clerk_subject, action):
+            for hook in list(lifecycle_hooks):
+                hook(account_id, clerk_subject, action)
+
         try:
             with httpx.Client(transport=httpx.MockTransport(clerk), base_url="https://api.clerk.com/v1/") as provider:
                 callback = ClerkCallback(callback_engine, CLERK_INSTANCE, SIGNING_SECRET)
                 receipts = SyntheticReceipts(callback_engine, EMERGENCY_PROVIDER_ACCOUNT, EMERGENCY_SIGNING_SECRET)
                 resend = ResendChannel(resend_inbox.alert, callback_engine, RESEND_TEST_SECRET) if resend_inbox else None
+                admin_engines = (
+                    AdminEngines(
+                        auth=admin_auth_engine,
+                        support=admin_support_engine,
+                        metrics=admin_metrics_engine,
+                    )
+                    if admin_auth_engine
+                    else None
+                )
                 with TestClient(create_account_app(settings, engine, provider, callback=callback,
                                                    synthetic_recipient=synthetic_recipient,
                                                    synthetic_receipts=receipts, resend_channel=resend,
                                                    chat_adapter=chat_adapter,
-                                                   admin_engines=AdminEngines(auth=admin_auth_engine) if admin_auth_engine else None)) as client:
+                                                   admin_engines=admin_engines,
+                                                   on_admin_lifecycle_change=dispatch_lifecycle_hook)) as client:
                     client.app.state.synthetic_users = users
                     client.app.state.synthetic_sessions = subjects
+                    client.app.state.synthetic_support_messages = support_messages
+                    client.app.state.admin_lifecycle_hooks = lifecycle_hooks
                     client.app.state.fresh_account_app = running_app
                     yield client, engine
         finally:
             engine.dispose()
             callback_engine.dispose()
-            if admin_auth_engine is not None:
-                admin_auth_engine.dispose()
+            for eng in (admin_auth_engine, admin_support_engine, admin_metrics_engine):
+                if eng is not None:
+                    eng.dispose()
 
     with running_app() as (client, engine):
         yield client, session, engine

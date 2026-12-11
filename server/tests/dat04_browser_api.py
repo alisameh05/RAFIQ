@@ -13,7 +13,7 @@ from os import environ, getenv, urandom
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
@@ -23,6 +23,17 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from fixture import mcp_recovery
+from fixture.admin_metrics import record_emergency_delivery_event
+from fixture.admin_operator import bootstrap_first_owner
+from fixture.adoption import (
+    AdoptionRequest,
+    purge_expired_adoption_facts,
+    record_adoption_session_completion,
+    record_adoption_signup,
+    record_adoption_verification,
+    resolve_adoption_from_db,
+)
 from fixture.analytics import ValidatedAnalytics
 from fixture.benchmark_publication import read_benchmark
 from fixture.chat_adapters import (
@@ -169,6 +180,121 @@ class SendController:
 
     def __post_init__(self) -> None:
         self.release.set()
+
+
+def _setup_j8_mcp(j8_stack: ExitStack) -> tuple[str, Path, TestClient, str]:
+    mcp_dir = j8_stack.enter_context(TemporaryDirectory())
+    mcp_origin = "http://127.0.0.1:8765"
+    mcp_db = Path(mcp_dir) / "j8_mcp.sqlite3"
+    mcp_app = create_mcp_app(mcp_origin, mcp_db)
+    mcp_client = j8_stack.enter_context(TestClient(mcp_app, base_url=mcp_origin))
+    assert mcp_client.post(
+        "/sign-in",
+        data={"driver": "driver-a", "continue": "/account/connections"},
+        headers={"Origin": mcp_origin},
+        follow_redirects=False,
+    ).status_code == 303
+    verifier = "j8-valid-pkce-verifier-for-reference-client-01"
+    challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
+    auth_resp = mcp_client.get(
+        "/oauth/authorize",
+        params={
+            "client_id": "https://reference-client.example/metadata.json",
+            "redirect_uri": "http://127.0.0.1:8766/callback",
+            "response_type": "code",
+            "state": "j8-mcp-state",
+            "code_challenge_method": "S256",
+            "code_challenge": challenge,
+            "resource": mcp_origin + "/mcp",
+            "scope": "driving:read reports:author",
+        },
+        follow_redirects=False,
+    )
+    assert auth_resp.status_code == 303
+    approved = mcp_client.post(
+        auth_resp.headers["location"],
+        data={"decision": "allow", "scope": ["driving:read", "reports:author"], "attempt": "0"},
+        headers={"Origin": mcp_origin},
+        follow_redirects=False,
+    )
+    assert approved.status_code == 303
+    code = parse_qs(urlsplit(approved.headers["location"]).query)["code"][0]
+    token_resp = mcp_client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "code_verifier": verifier,
+            "client_id": "https://reference-client.example/metadata.json",
+            "redirect_uri": "http://127.0.0.1:8766/callback",
+            "resource": mcp_origin + "/mcp",
+        },
+    )
+    assert token_resp.status_code == 200, token_resp.text
+    access_token = token_resp.json()["access_token"]
+    return mcp_origin, mcp_db, mcp_client, access_token
+
+
+def _j8_restore_drill(client, engine, state: dict, nour_headers: dict[str, str], users_map: dict):
+    mcp_db = state["mcpDb"]
+    mcp_client = state["mcpClient"]
+    access_token = state["mcpAccessToken"]
+    mcp_backup_stem = state["mcpBackupStem"]
+    snapshot = state["snapshot"]
+    nour = state["fixture"]["nour"]
+    nour_owner = nour["ownerId"]
+    nour_sub = nour["subject"]
+
+    mcp_recovery.close_reads(mcp_db)
+    try:
+        mcp_recovery.restore_backup(mcp_db, mcp_backup_stem, now=time())
+        while mcp_recovery.replay_batch(mcp_db):
+            pass
+    finally:
+        mcp_recovery.reopen_reads(mcp_db, now=time())
+
+    # Isolate PostgreSQL recovery + replay enforcement even if Clerk banned flag temporarily lags behind
+    previous_banned = users_map[nour_sub]["banned"]
+    users_map[nour_sub]["banned"] = False
+    begin_recovery(engine)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("SELECT set_config('rafiq.lifecycle_replay', 'on', true)"))
+            conn.execute(text("DELETE FROM rafiq_fixture.chat_link_states WHERE driver_id = :id"), {"id": nour_owner})
+            conn.execute(text("DELETE FROM rafiq_fixture.chat_connections WHERE driver_id = :id"), {"id": nour_owner})
+            conn.execute(text("DELETE FROM rafiq_fixture.driver_identity_lifecycle WHERE clerk_subject = :sub"), {"sub": nour_sub})
+            conn.execute(text("UPDATE rafiq_fixture.driver_accounts SET restricted = false WHERE id = :id"), {"id": nour_owner})
+            for row in snapshot["chat_connections"]:
+                conn.execute(text("""
+                    INSERT INTO rafiq_fixture.chat_connections
+                    SELECT * FROM json_populate_record(NULL::rafiq_fixture.chat_connections, CAST(:row AS json))
+                    ON CONFLICT DO NOTHING
+                """), {"row": json.dumps(row)})
+            for row in snapshot["chat_link_states"]:
+                conn.execute(text("""
+                    INSERT INTO rafiq_fixture.chat_link_states
+                    SELECT * FROM json_populate_record(NULL::rafiq_fixture.chat_link_states, CAST(:row AS json))
+                    ON CONFLICT DO NOTHING
+                """), {"row": json.dumps(row)})
+    finally:
+        while replay_batch(engine, limit=100):
+            pass
+        reopen_reads(engine)
+
+    account_res = client.get("/api/v1/account", headers=nour_headers)
+    users_map[nour_sub]["banned"] = previous_banned
+    mcp_tool_res = mcp_client.post(
+        "/mcp",
+        headers={"Authorization": f"Bearer {access_token}"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_sessions", "arguments": {}}},
+    )
+    grants = mcp_client.get("/api/v1/connections/mcp").json().get("grants", [])
+    return {
+        "accountStatus": account_res.status_code,
+        "accountCode": account_res.json().get("code"),
+        "mcpToolStatus": mcp_tool_res.status_code,
+        "mcpGrants": grants,
+    }
 
 
 def _setup_j7_mcp(j7_stack: ExitStack) -> tuple[str, TestClient, TestClient]:
@@ -396,6 +522,9 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
     j7_stack = ExitStack()
     j7_send_lock = Lock()
     j7_send_ctrl = SendController()
+    j8_lock = Lock()
+    j8_state: dict[str, object] = {}
+    j8_stack = ExitStack()
     benchmark_mode = "approved"
     withheld_dir = TemporaryDirectory()
     withheld_registry = Path(withheld_dir.name) / "benchmark_releases.json"
@@ -854,6 +983,258 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                 j7_send_ctrl.held = False
         return None
 
+    def j8_credentials(subject: str | None = None, *, email: str = "driver.j8@example.net",
+                       verified: bool = True, created_at: int | None = None):
+        return identity(
+            subject=subject,
+            email=email,
+            verified=verified,
+            created_at=created_at,
+            claims={"exp": int(datetime.now(timezone.utc).timestamp()) + 1800},
+        )
+
+    def setup_j8():
+        with j8_lock:
+            if j8_state:
+                return j8_state["fixture"]
+
+            with published_conditions.begin() as conn:
+                conn.execute(text("""
+                    TRUNCATE rafiq_fixture.admin_support_lifecycle_ops,
+                             rafiq_fixture.admin_support_messages,
+                             rafiq_fixture.admin_rate_limits,
+                             rafiq_fixture.admin_recovery_codes,
+                             rafiq_fixture.admin_session_mfa,
+                             rafiq_fixture.admin_mfa_enrollments,
+                             rafiq_fixture.admin_invitations,
+                             rafiq_fixture.admin_principals,
+                             rafiq_fixture.admin_health_series,
+                             rafiq_fixture.admin_health_signals,
+                             rafiq_fixture.admin_emergency_delivery_events,
+                             rafiq_fixture.admin_emergency_callback_dedup,
+                             rafiq_fixture.admin_emergency_channel_state,
+                             rafiq_fixture.admin_release_gates,
+                             rafiq_fixture.adoption_completion_facts,
+                             rafiq_fixture.adoption_facts,
+                             rafiq_fixture.adoption_published_buckets,
+                             rafiq_fixture.adoption_jobs,
+                             rafiq_fixture.adoption_publication_revisions
+                    CASCADE
+                """))
+
+            # 1. Principals & drivers
+            rana_sub, rana_headers = j8_credentials(email="rana.j8@example.net")
+            rana_id = bootstrap_first_owner(
+                published_conditions, clerk_subject=rana_sub, email="rana.j8@example.net",
+            )
+            omar_sub, omar_headers = j8_credentials(email="omar.j8@example.net")
+            wrong_sub, wrong_headers = j8_credentials(email="wrong.j8@example.net")
+            nour_sub, nour_init_headers = j8_credentials(
+                email="nour.j8@example.net",
+                created_at=int(time() * 1000) - 60000,
+            )
+            nour_headers, nour_owner = admitted_driver(client, lambda: (nour_sub, nour_init_headers))
+            assert client.patch("/api/v1/account", headers=nour_headers, json={
+                "displayName": "Nour J8 Driver",
+            }).status_code == 200
+            assert client.put(f"/api/v1/emergency/contacts/{uuid4()}", headers=nour_headers, json={
+                "name": "Nour Emergency Contact", "email": "nour-contact.j8@example.net",
+            }).status_code == 201
+            nour_device = uuid4()
+            assert client.put(
+                DEVICE_KEYS,
+                headers=nour_headers,
+                json=registration(nour_device, raw_key=b"8" * 32),
+            ).status_code == 200
+            nour_sid = admitted_session(client, nour_headers, recording=False)
+
+            # Seed an unverified driver account row for verification-message testing
+            unverified_id = uuid4()
+            unverified_sub = f"user_unverified_{unverified_id.hex[:12]}"
+            with published_conditions.begin() as conn:
+                conn.execute(text("""
+                    INSERT INTO rafiq_fixture.driver_accounts
+                        (id, clerk_subject, registered_email, email_verified, accepted_version, created_at)
+                    VALUES (:id, :sub, 'unverified.j8@example.net', false, 'controlled-use-1', clock_timestamp() - interval '2 days')
+                """), {"id": unverified_id, "sub": unverified_sub})
+
+            # Seed Nour's active ChatGPT M08 connection + consent + MCP OAuth grants
+            chat_adapter.qualified_providers = {"chatgpt"}
+            chat_adapter.outage_providers.clear()
+            chat_adapter.allowance_exhausted_providers.clear()
+            chat_adapter.timeout_providers.clear()
+            chat_adapter.dependency_error_providers.clear()
+            chat_adapter.on_send = None
+            link_start = client.post("/api/v1/connections/chat/chatgpt/link", headers=nour_headers)
+            assert link_start.status_code == 200
+            link_state = parse_qs(urlsplit(link_start.json()["authorizationUrl"]).query)["state"][0]
+            assert client.post(
+                "/api/v1/connections/chat/chatgpt/link/completion",
+                headers=nour_headers,
+                json={"state": link_state, "outcome": "completed", "externalAccountKey": "nour-j8-acct"},
+            ).status_code == 200
+            assert client.put(
+                "/api/v1/connections/chat/chatgpt/consent",
+                headers=nour_headers,
+                json={"decision": "grant", "disclosureVersion": chat_adapter.disclosure_version},
+            ).status_code == 200
+
+            mcp_origin, mcp_db, mcp_client, mcp_access_token = _setup_j8_mcp(j8_stack)
+            mcp_backup = mcp_recovery.create_backup(mcp_db, now=time())
+
+            def _on_j8_lifecycle(account_id: UUID, _subject: str, action: str) -> None:
+                if str(account_id) == str(nour_owner):
+                    if action == "suspend":
+                        mcp_recovery.suspend_driver(mcp_db, "driver-a", now=time())
+                    elif action == "reinstate":
+                        mcp_recovery.reinstate_driver(mcp_db, "driver-a", now=time())
+
+            client.app.state.admin_lifecycle_hooks.append(_on_j8_lifecycle)
+
+            with published_conditions.begin() as conn:
+                j8_snapshot = {
+                    "chat_connections": conn.execute(text("""
+                        SELECT row_to_json(record) FROM rafiq_fixture.chat_connections record WHERE driver_id = :id
+                    """), {"id": nour_owner}).scalars().all(),
+                    "chat_link_states": conn.execute(text("""
+                        SELECT row_to_json(record) FROM rafiq_fixture.chat_link_states record WHERE driver_id = :id
+                    """), {"id": nour_owner}).scalars().all(),
+                }
+
+            # 2. Seed M10 Service Health signals + Release Readiness gates
+            now_utc = datetime.now(timezone.utc)
+            fresh = (now_utc - timedelta(minutes=2)).isoformat()
+            stale = (now_utc - timedelta(minutes=25)).isoformat()
+            with published_conditions.begin() as conn:
+                conn.execute(text("""
+                    INSERT INTO rafiq_fixture.admin_health_signals
+                        (signal, last_sample_at, as_of, reading_status, reading_value, reading_unit,
+                         reading_denominator, reading_sample_size, source_outage_confirmed)
+                    VALUES
+                        ('frontendAvailability', :fresh, :fresh, 'available', 99.95, '%', 2000, 2000, false),
+                        ('apiAvailability', :stale, :stale, 'available', 99.8, '%', 1000, 1000, false),
+                        ('workerAvailability', :fresh, :fresh, 'available', 0.0, '%', 120, 120, true),
+                        ('apiErrorRate', :fresh, :fresh, 'available', 0.0, '%', 500, 500, false),
+                        ('apiLatencyP95', :fresh, :fresh, 'available', 112.0, 'ms', NULL, 500, false),
+                        ('queueDepth', :fresh, :fresh, 'available', 0.0, 'jobs', NULL, 1, false),
+                        ('oldestPendingJob', :fresh, :fresh, 'available', 0.0, 'seconds', NULL, 1, false),
+                        ('reportQueueDepth', :fresh, :fresh, 'available', 1.0, 'jobs', NULL, 1, false),
+                        ('uploadOutcomes', :fresh, :fresh, 'available', 100.0, '%', 40, 40, false),
+                        ('syncOutcomes', :fresh, :fresh, 'available', 100.0, '%', 50, 50, false),
+                        ('storageUsed', :fresh, :fresh, 'available', 120.0, 'MB', NULL, 1, false),
+                        ('storageLimit', :fresh, :fresh, 'available', 500.0, 'MB', NULL, 1, false),
+                        ('backupLag', :fresh, :fresh, 'available', 90.0, 'seconds', NULL, 1, false),
+                        ('purgeOverdue', :fresh, :fresh, 'available', 0.0, 'items', NULL, 1, false)
+                """), {"fresh": fresh, "stale": stale})
+                conn.execute(text("""
+                    INSERT INTO rafiq_fixture.admin_health_series
+                        (signal, bucket_at, reading_status, reading_value, reading_unit, reading_denominator, reading_sample_size)
+                    VALUES
+                        ('apiLatencyP95', :b1, 'available', 135.0, 'ms', NULL, 200),
+                        ('apiLatencyP95', :b2, 'available', 118.0, 'ms', NULL, 250),
+                        ('apiLatencyP95', :b3, 'available', 112.0, 'ms', NULL, 500),
+                        ('apiAvailability', :b1, 'available', 100.0, '%', 200, 200),
+                        ('apiAvailability', :b2, 'unavailable', NULL, '%', NULL, NULL),
+                        ('apiAvailability', :b3, 'available', 99.8, '%', 1000, 1000)
+                """), {
+                    "b1": (now_utc - timedelta(minutes=45)).isoformat(),
+                    "b2": (now_utc - timedelta(minutes=30)).isoformat(),
+                    "b3": (now_utc - timedelta(minutes=15)).isoformat(),
+                })
+                conn.execute(text("""
+                    INSERT INTO rafiq_fixture.admin_emergency_channel_state
+                        (channel, qualification, telemetry_complete, last_sample_at)
+                    VALUES ('email', 'notQualified', true, :fresh)
+                """), {"fresh": fresh})
+                conn.execute(text("""
+                    INSERT INTO rafiq_fixture.admin_release_gates
+                        (gate_id, display_order, status, last_verified_at, evidence_reference, supporting_detail)
+                    VALUES
+                        ('public-launch', 1, 'pending', NULL, NULL, NULL),
+                        ('emergency-email', 2, 'passed', :fresh, 'https://evidence.example.test/j8-email', 'Synthetic email dispatch receipt verified'),
+                        ('optional-chat-chatgpt', 3, 'pending', NULL, NULL, 'Awaiting hosted OpenAI qualification'),
+                        ('admin-isolation', 4, 'passed', :fresh, 'https://evidence.example.test/j8-admin', 'PostgreSQL role isolation and audit retention verified')
+                """), {"fresh": fresh})
+
+            # 3. Seed R-validated Adoption fixtures:
+            # - old_day (>90d ago): 10 drivers published & purged -> "Exact total unavailable"
+            # - good_day (-15d): 10 full-funnel + 10 signup-only -> available aggregates (20 / 10 / 10)
+            # - small_day (-10d): 9 drivers (<10) -> "Hidden to protect participant privacy"
+            today_utc = now_utc.date()
+            old_day = today_utc - timedelta(days=100)
+            good_day = today_utc - timedelta(days=15)
+            small_day = today_utc - timedelta(days=10)
+            dt_old = datetime(old_day.year, old_day.month, old_day.day, 12, 0, tzinfo=timezone.utc)
+            dt_good = datetime(good_day.year, good_day.month, good_day.day, 12, 0, tzinfo=timezone.utc)
+            dt_small = datetime(small_day.year, small_day.month, small_day.day, 12, 0, tzinfo=timezone.utc)
+
+            with published_conditions.begin() as conn:
+                for _ in range(10):
+                    d = uuid4()
+                    record_adoption_signup(conn, d, dt_old)
+                    record_adoption_verification(conn, d, dt_old + timedelta(minutes=5))
+                    record_adoption_session_completion(conn, d, uuid4(), dt_old + timedelta(hours=1))
+                resolve_adoption_from_db(
+                    conn,
+                    AdoptionRequest.model_validate({
+                        "timeZone": "UTC",
+                        "range": {"kind": "custom", "from": old_day.isoformat(), "through": old_day.isoformat()},
+                    }),
+                    now=dt_old + timedelta(days=8),
+                )
+                purge_expired_adoption_facts(conn, now=now_utc)
+
+                for _ in range(10):
+                    d = uuid4()
+                    record_adoption_signup(conn, d, dt_good)
+                    record_adoption_verification(conn, d, dt_good + timedelta(hours=1))
+                    record_adoption_session_completion(conn, d, uuid4(), dt_good + timedelta(hours=2))
+                for _ in range(10):
+                    record_adoption_signup(conn, uuid4(), dt_good + timedelta(minutes=30))
+
+                for _ in range(9):
+                    d = uuid4()
+                    record_adoption_signup(conn, d, dt_small)
+                    record_adoption_verification(conn, d, dt_small + timedelta(minutes=15))
+                    record_adoption_session_completion(conn, d, uuid4(), dt_small + timedelta(hours=1))
+
+            credentials_by_driver["j8-rana"] = rana_headers
+            credentials_by_driver["j8-omar"] = omar_headers
+            credentials_by_driver["j8-wrong"] = wrong_headers
+            credentials_by_driver["j8-nour"] = nour_headers
+
+            j8_fixture = {
+                "rana": {"adminId": str(rana_id), "subject": rana_sub, "email": "rana.j8@example.net"},
+                "omar": {"subject": omar_sub, "email": "omar.j8@example.net"},
+                "wrong": {"subject": wrong_sub, "email": "wrong.j8@example.net"},
+                "nour": {
+                    "ownerId": nour_owner,
+                    "subject": nour_sub,
+                    "email": "nour.j8@example.net",
+                    "sessionId": nour_sid,
+                },
+                "unverified": {"ownerId": str(unverified_id), "email": "unverified.j8@example.net"},
+                "dates": {
+                    "oldDay": old_day.isoformat(),
+                    "goodDay": good_day.isoformat(),
+                    "smallDay": small_day.isoformat(),
+                },
+                "mcpOrigin": mcp_origin,
+            }
+            j8_state["fixture"] = j8_fixture
+            j8_state["mcpOrigin"] = mcp_origin
+            j8_state["mcpDb"] = mcp_db
+            j8_state["mcpClient"] = mcp_client
+            j8_state["mcpAccessToken"] = mcp_access_token
+            j8_state["mcpBackupStem"] = mcp_backup.stem
+            j8_state["snapshot"] = j8_snapshot
+            client.app.state.synthetic_support_messages.clear()
+            log_capture.clear()
+            return j8_fixture
+
+    j8_mcp_actors = ("j8-nour", "j8-nour-reauth")
+    j8_driver_actors = (*j8_mcp_actors, "j8-wrong")
+
     class FixtureHandler(BaseHTTPRequestHandler):
         def send_content(self, status, content, headers=None):
             self.send_response(status)
@@ -875,7 +1256,7 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                 return
             headers = dict(credentials_by_driver[driver])
             headers["Content-Type"] = "application/json"
-            for name in ("Range", "Idempotency-Key"):
+            for name in ("Range", "Idempotency-Key", "If-Match"):
                 if self.headers.get(name):
                     headers[name] = self.headers[name]
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -896,6 +1277,57 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                 with j7_send_lock:
                     held = j7_send_ctrl.held
                 self.send_content(200, json.dumps({"held": held}).encode())
+                return
+            if self.path == "/fixture/j8":
+                self.send_content(200, json.dumps(setup_j8()).encode())
+                return
+            if self.path == "/fixture/j8/mcp-status":
+                setup_j8()
+                mcp_client = j8_state["mcpClient"]
+                access_token = j8_state["mcpAccessToken"]
+                tool_resp = mcp_client.post(
+                    "/mcp",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_sessions", "arguments": {}}},
+                )
+                grants = mcp_client.get("/api/v1/connections/mcp").json().get("grants", [])
+                self.send_content(200, json.dumps({"toolStatus": tool_resp.status_code, "grants": grants}).encode())
+                return
+            if self.path == "/fixture/j8/audit-check":
+                setup_j8()
+                with published_conditions.begin() as conn:
+                    audit_rows = [
+                        {
+                            "action": row["action"],
+                            "outcome": row["outcome"],
+                            "targetReference": row["target_reference"],
+                            "reasonCode": row["reason_code"],
+                        }
+                        for row in conn.execute(text("""
+                            SELECT action, outcome, target_reference, reason_code
+                            FROM rafiq_fixture.admin_audit_events
+                            ORDER BY seq ASC
+                        """)).mappings().all()
+                    ]
+                self.send_content(200, json.dumps({
+                    "supportMessages": list(client.app.state.synthetic_support_messages),
+                    "auditRows": audit_rows,
+                    "logs": log_capture.lines(),
+                }).encode())
+                return
+            if self.path.startswith("/api/v1/connections/mcp") and (
+                self.headers.get("X-RAFIQ-Fixture-Driver") in j8_mcp_actors
+            ) and j8_state:
+                driver = self.headers.get("X-RAFIQ-Fixture-Driver")
+                if driver not in credentials_by_driver:
+                    self.send_content(401, b"{}")
+                    return
+                auth_check = client.get("/api/v1/account", headers=credentials_by_driver[driver])
+                if auth_check.status_code != 200:
+                    self.send_content(auth_check.status_code, auth_check.content, auth_check.headers)
+                    return
+                resp = j8_state["mcpClient"].get(self.path)
+                self.send_content(resp.status_code, resp.content, resp.headers)
                 return
             if self.path.startswith("/api/v1/connections/mcp") and j7_state:
                 driver = self.headers.get("X-RAFIQ-Fixture-Driver")
@@ -997,6 +1429,66 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                     "chatConnectionRows": rows,
                 }).encode())
                 return
+            if self.path == "/fixture/j8/reset":
+                with j8_lock:
+                    j8_state.clear()
+                    client.app.state.admin_lifecycle_hooks.clear()
+                    j8_stack.close()
+                self.send_content(200, json.dumps(setup_j8()).encode())
+                return
+            if self.path == "/fixture/j8/health-qualify-email":
+                setup_j8()
+                now_utc = datetime.now(timezone.utc)
+                with published_conditions.begin() as conn:
+                    conn.execute(text("""
+                        UPDATE rafiq_fixture.admin_emergency_channel_state
+                        SET qualification = 'qualified', telemetry_complete = true, last_sample_at = :fresh
+                        WHERE channel = 'email'
+                    """), {"fresh": (now_utc - timedelta(minutes=1)).isoformat()})
+                    delivery_events = [
+                        ("j8-ev-p", uuid4(), 10, "pending", 10),
+                        ("j8-ev-a", uuid4(), 8, "accepted", 7),
+                        ("j8-ev-d", uuid4(), 12, "delivered", 9),
+                        ("j8-ev-f", uuid4(), 14, "failed", 13),
+                        ("j8-ev-u", uuid4(), 25, "accepted", 20),
+                    ]
+                    for event_id, attempt_id, created_min, state_val, occurred_min in delivery_events:
+                        record_emergency_delivery_event(
+                            conn, channel="email", event_id=event_id, attempt_id=attempt_id,
+                            created_at=now_utc - timedelta(minutes=created_min), state=state_val,
+                            occurred_at=now_utc - timedelta(minutes=occurred_min),
+                        )
+                    # Duplicate callback must not double count
+                    _, dup_attempt_id, dup_created_min, dup_state, dup_occurred_min = delivery_events[1]
+                    record_emergency_delivery_event(
+                        conn, channel="email", event_id="j8-ev-a", attempt_id=dup_attempt_id,
+                        created_at=now_utc - timedelta(minutes=dup_created_min), state=dup_state,
+                        occurred_at=now_utc - timedelta(minutes=dup_occurred_min),
+                    )
+                self.send_content(204, b"")
+                return
+            if self.path == "/fixture/j8/reauth-nour":
+                setup_j8()
+                nour = j8_state["fixture"]["nour"]
+                _, reauth_headers = j8_credentials(
+                    subject=nour["subject"],
+                    email=nour["email"],
+                    created_at=int(time() * 1000) + 5000,
+                )
+                credentials_by_driver["j8-nour-reauth"] = reauth_headers
+                self.send_content(200, json.dumps({"ok": True}).encode())
+                return
+            if self.path == "/fixture/j8/restore-drill":
+                setup_j8()
+                res = _j8_restore_drill(
+                    client,
+                    published_conditions,
+                    j8_state,
+                    credentials_by_driver["j8-nour"],
+                    client.app.state.synthetic_users,
+                )
+                self.send_content(200, json.dumps(res).encode())
+                return
             if self.path == "/fixture/j7/restore-drill":
                 setup_j7()
                 reinstated = _j7_restore_drill(
@@ -1012,6 +1504,9 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             self.relay()
 
         def do_DELETE(self):
+            self.relay()
+
+        def do_PATCH(self):
             self.relay()
 
         def do_PUT(self):
@@ -1139,12 +1634,18 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                     """), {"ref": j7a["sessionExpire"], "actor": j7a["subject"], "owner": j7a["ownerId"]})
                 self.send_content(204, b"")
                 return
-            if self.path.startswith("/api/v1/emergency/") or (
+            if self.path.startswith("/api/v1/emergency/") or self.path.startswith("/api/v1/admin/") or (
                 self.headers.get("X-RAFIQ-Fixture-Driver") in ("supervision-a", "dispatch-a", "outcomes-a")
                 and self.path.startswith((SESSIONS + "/", DEVICE_KEYS))
             ) or (
                 self.headers.get("X-RAFIQ-Fixture-Driver") in ("j7-a", "j7-a-reauth", "j7-b", "j7-signup")
                 and self.path.startswith(("/api/v1/connections/chat/", "/api/v1/account/"))
+            ) or (
+                self.headers.get("X-RAFIQ-Fixture-Driver") in j8_driver_actors
+                and self.path.startswith((
+                    SESSIONS + "/", DEVICE_KEYS, CLIPS + "/", "/api/v1/connections/chat/",
+                    "/api/v1/account", "/api/v1/recording-consent",
+                ))
             ):
                 self.relay()
                 return
@@ -1174,3 +1675,4 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
         root_logger.removeHandler(log_capture)
         root_logger.setLevel(previous_log_level)
         j7_stack.close()
+        j8_stack.close()

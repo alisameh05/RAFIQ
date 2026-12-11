@@ -249,7 +249,7 @@ test('A06 Adoption renders cards, funnel, disconnected charts, table parity, cus
   await page.getByLabel('From').fill('2026-11-10');
   await page.getByLabel('Through').fill('2026-11-01');
   await page.getByRole('button', { name: 'Apply' }).click();
-  await expect(page.getByRole('alert')).toContainText('From date must be on or before Through date.');
+  await expect(page.locator('.entry-error[role="alert"]')).toContainText('From date must be on or before Through date.');
   await page.keyboard.press('Escape');
   await expect(customBtn).toBeFocused();
 
