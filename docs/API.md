@@ -179,6 +179,7 @@ The browser clears decrypted views and active keys across tabs on sign-out, acco
 | M09 | `POST /api/v1/admin/support/accounts/{accountId}/messages` | `sendSupportMessage` |
 | M09 | `PUT /api/v1/admin/support/accounts/{accountId}/status` | `changeAccountLifecycle` |
 | M09 | `GET /api/v1/admin/audit` | `listAdminAudit` |
+| M09 | `GET /api/v1/admin/audit/options` | `getAdminAuditOptions` |
 
 </details>
 
@@ -3119,6 +3120,27 @@ paths:
         "422": {"$ref":"#/components/responses/Http422"}
         "429": {"$ref":"#/components/responses/Http429"}
         "500": {"$ref":"#/components/responses/Http500"}
+  "/api/v1/admin/audit/options":
+    get:
+      operationId: "getAdminAuditOptions"
+      tags: ["M09"]
+      description: "Return authorized opaque audit actor projections (including historical/revoked actors) and the recognized audit action catalog for A09 filtering."
+      x-authority: "Owner"
+      security: [{"adminSession":[]}]
+      responses:
+        "200":
+          description: "Successful response."
+          headers:
+            X-Request-Id: {"$ref":"#/components/headers/RequestId"}
+            Cache-Control: {"$ref":"#/components/headers/CachePrivate"}
+          content:
+            "application/json":
+              schema: {"$ref":"#/components/schemas/AuditOptions"}
+              example: {"actors":[{"actorId":"8e3a6200-4d85-4abd-a790-000000000014","role":"owner","state":"active"}],"actions":[{"action":"admin_support_lookup","label":"Look up driver account"}]}
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "429": {"$ref":"#/components/responses/Http429"}
+        "500": {"$ref":"#/components/responses/Http500"}
 components:
   securitySchemes:
     driverSession:
@@ -5647,6 +5669,42 @@ components:
       additionalProperties: false
       required: ["items","nextCursor"]
       properties: {"items":{"type":"array","items":{"$ref":"#/components/schemas/AuditEvent"}},"nextCursor":{"anyOf":[{"type":"string","minLength":1,"maxLength":512},{"type":"null"}]}}
+    AuditActorOption:
+      type: "object"
+      additionalProperties: false
+      required: ["actorId","role","state"]
+      properties:
+        actorId:
+          type: "string"
+          format: "uuid"
+        role:
+          anyOf: [{"type":"string","enum":["owner","staff"]},{"type":"null"}]
+        state:
+          anyOf: [{"type":"string","enum":["active","enrollmentRequired","revoked"]},{"type":"null"}]
+    AuditActionOption:
+      type: "object"
+      additionalProperties: false
+      required: ["action","label"]
+      properties:
+        action:
+          type: "string"
+          minLength: 1
+          maxLength: 80
+        label:
+          type: "string"
+          minLength: 1
+          maxLength: 120
+    AuditOptions:
+      type: "object"
+      additionalProperties: false
+      required: ["actors","actions"]
+      properties:
+        actors:
+          type: "array"
+          items: {"$ref":"#/components/schemas/AuditActorOption"}
+        actions:
+          type: "array"
+          items: {"$ref":"#/components/schemas/AuditActionOption"}
     ChatLinkCompletion:
       type: "object"
       additionalProperties: false

@@ -690,7 +690,19 @@ def verify_admin_enrollment(
     if principal["state"] != "enrollmentRequired":
         raise AdminProblem(409, "enrollment_not_required", "Authenticator enrollment is already complete")
 
-    _enforce_rate_limit(connection, f"mfa-enroll:{principal['id']}", now=current)
+    try:
+        _enforce_rate_limit(connection, f"mfa-enroll:{principal['id']}", now=current)
+    except AdminProblem as err:
+        if err.status == 429:
+            record_audit_event(
+                connection,
+                actor_id=principal["id"],
+                action="admin_mfa_enroll_verify",
+                outcome="failed",
+                request_id=request_id,
+                reason_code="rate_limited",
+            )
+        raise
 
     enrollment = connection.execute(
         text("""
@@ -702,10 +714,34 @@ def verify_admin_enrollment(
         {"eid": enrollment_id, "admin_id": principal["id"]},
     ).mappings().one_or_none()
     if enrollment is None or enrollment["superseded_at"] is not None:
+        record_audit_event(
+            connection,
+            actor_id=principal["id"],
+            action="admin_mfa_enroll_verify",
+            outcome="failed",
+            request_id=request_id,
+            reason_code="enrollment_unavailable",
+        )
         raise AdminProblem(409, "enrollment_unavailable", "Start authenticator setup again", committed_outcome=True)
     if enrollment["consumed_at"] is not None:
+        record_audit_event(
+            connection,
+            actor_id=principal["id"],
+            action="admin_mfa_enroll_verify",
+            outcome="failed",
+            request_id=request_id,
+            reason_code="enrollment_already_completed",
+        )
         raise AdminProblem(409, "enrollment_already_completed", "Enrollment already completed", committed_outcome=True)
     if enrollment["expires_at"] <= current:
+        record_audit_event(
+            connection,
+            actor_id=principal["id"],
+            action="admin_mfa_enroll_verify",
+            outcome="failed",
+            request_id=request_id,
+            reason_code="enrollment_expired",
+        )
         raise AdminProblem(410, "enrollment_expired", "Setup expired. Start setup again.", committed_outcome=True)
 
     secret_b32 = decrypt_totp_secret(bytes(enrollment["totp_secret_encrypted"]), admin_mfa_key=admin_mfa_key)
@@ -808,7 +844,19 @@ def verify_admin_totp(
     if principal["state"] == "enrollmentRequired" or principal["totp_secret_encrypted"] is None:
         raise AdminProblem(409, "enrollment_required", "Set up your authenticator first")
 
-    _enforce_rate_limit(connection, f"mfa-verify:{principal['id']}", now=current)
+    try:
+        _enforce_rate_limit(connection, f"mfa-verify:{principal['id']}", now=current)
+    except AdminProblem as err:
+        if err.status == 429:
+            record_audit_event(
+                connection,
+                actor_id=principal["id"],
+                action="admin_mfa_verify",
+                outcome="failed",
+                request_id=request_id,
+                reason_code="rate_limited",
+            )
+        raise
 
     secret_b32 = decrypt_totp_secret(bytes(principal["totp_secret_encrypted"]), admin_mfa_key=admin_mfa_key)
     step = verify_totp_code(secret_b32, code, now=current, last_step=principal["last_totp_step"])
@@ -879,9 +927,37 @@ def require_admin_context(
     if principal is None:
         raise AdminProblem(403, "staff_access_required", "Staff access required")
     if principal["state"] == "revoked":
-        raise AdminProblem(403, "staff_access_revoked", "Staff access has been removed")
+        if request_id:
+            record_audit_event(
+                connection,
+                actor_id=principal["id"],
+                action=audit_denied_action or "admin_access_denied",
+                outcome="denied",
+                request_id=request_id,
+                reason_code="staff_access_revoked",
+            )
+        raise AdminProblem(
+            403,
+            "staff_access_revoked",
+            "Staff access has been removed",
+            committed_outcome=bool(request_id),
+        )
     if principal["state"] != "active":
-        raise AdminProblem(403, "mfa_enrollment_required", "Complete authenticator setup to continue")
+        if request_id:
+            record_audit_event(
+                connection,
+                actor_id=principal["id"],
+                action=audit_denied_action or "admin_access_denied",
+                outcome="denied",
+                request_id=request_id,
+                reason_code="mfa_enrollment_required",
+            )
+        raise AdminProblem(
+            403,
+            "mfa_enrollment_required",
+            "Complete authenticator setup to continue",
+            committed_outcome=bool(request_id),
+        )
 
     mfa = connection.execute(
         text("""
@@ -892,7 +968,21 @@ def require_admin_context(
         {"admin_id": principal["id"], "sid": identity.session_id},
     ).mappings().one_or_none()
     if mfa is None:
-        raise AdminProblem(403, "mfa_required", "Authenticator verification is required for this session")
+        if request_id:
+            record_audit_event(
+                connection,
+                actor_id=principal["id"],
+                action=audit_denied_action or "admin_access_denied",
+                outcome="denied",
+                request_id=request_id,
+                reason_code="mfa_required",
+            )
+        raise AdminProblem(
+            403,
+            "mfa_required",
+            "Authenticator verification is required for this session",
+            committed_outcome=bool(request_id),
+        )
 
     eff = effective_permissions(principal)
     if owner_only and principal["role"] != "owner":
@@ -903,6 +993,7 @@ def require_admin_context(
                 action=audit_denied_action or "admin_access_denied",
                 outcome="denied",
                 request_id=request_id,
+                reason_code="owner_required",
             )
         raise AdminProblem(403, "owner_required", "Owner access is required", committed_outcome=bool(request_id))
 
@@ -915,6 +1006,7 @@ def require_admin_context(
                 action=audit_denied_action or "admin_access_denied",
                 outcome="denied",
                 request_id=request_id,
+                reason_code="insufficient_admin_permissions",
             )
         raise AdminProblem(
             403,
@@ -925,7 +1017,21 @@ def require_admin_context(
 
     is_fresh = mfa["fresh_verified_at"] + FRESH_MFA_LIFETIME > current
     if require_fresh_mfa and not is_fresh:
-        raise AdminProblem(403, "fresh_mfa_required", "Fresh authenticator verification is required")
+        if request_id:
+            record_audit_event(
+                connection,
+                actor_id=principal["id"],
+                action=audit_denied_action or "admin_access_denied",
+                outcome="denied",
+                request_id=request_id,
+                reason_code="fresh_mfa_required",
+            )
+        raise AdminProblem(
+            403,
+            "fresh_mfa_required",
+            "Fresh authenticator verification is required",
+            committed_outcome=bool(request_id),
+        )
 
     return AdminContext(
         admin_id=principal["id"],
@@ -955,7 +1061,20 @@ def create_admin_invite(
         {"email": payload.registeredEmail},
     ).mappings().one_or_none()
     if existing is not None:
-        raise AdminProblem(409, "admin_already_exists", "An administrator with that email already exists")
+        record_audit_event(
+            connection,
+            actor_id=actor.admin_id,
+            action="admin_invite_create",
+            outcome="failed",
+            request_id=request_id,
+            reason_code="admin_already_exists",
+        )
+        raise AdminProblem(
+            409,
+            "admin_already_exists",
+            "An administrator with that email already exists",
+            committed_outcome=True,
+        )
 
     raw_token = "invite_" + secrets.token_urlsafe(24)
     expires_at = current + INVITE_LIFETIME
@@ -1056,7 +1175,20 @@ def recover_admin_mfa(
     if principal["state"] == "enrollmentRequired":
         raise AdminProblem(409, "enrollment_required", "Set up your authenticator to continue")
 
-    _enforce_rate_limit(connection, f"mfa-recover:{principal['id']}", now=current)
+    try:
+        _enforce_rate_limit(connection, f"mfa-recover:{principal['id']}", now=current)
+    except AdminProblem as err:
+        if err.status == 429:
+            record_audit_event(
+                connection,
+                actor_id=principal["id"],
+                action="admin_mfa_recover",
+                outcome="failed",
+                request_id=request_id,
+                target_reference=f"admin:{principal['id']}",
+                reason_code="rate_limited",
+            )
+        raise
 
     digest = _recovery_code_digest(principal["id"], code)
     recovery_row = connection.execute(
@@ -1242,23 +1374,52 @@ def put_staff_access(
         {"admin_id": target_admin_id},
     ).mappings().one_or_none()
     if principal is None:
-        raise AdminProblem(404, "resource_unavailable", "Administrator not found")
+        record_audit_event(
+            connection,
+            actor_id=actor.admin_id,
+            action="admin_staff_access_update",
+            outcome="failed",
+            request_id=request_id,
+            target_reference=f"admin:{target_admin_id}",
+            reason_code="resource_unavailable",
+        )
+        raise AdminProblem(404, "resource_unavailable", "Administrator not found", committed_outcome=True)
 
     version_check = expected_version if expected_version is not None else payload.expectedVersion
     if version_check is not None and int(principal["version"]) != version_check:
+        record_audit_event(
+            connection,
+            actor_id=actor.admin_id,
+            action="admin_staff_access_update",
+            outcome="failed",
+            request_id=request_id,
+            target_reference=f"admin:{target_admin_id}",
+            reason_code="staff_access_conflict",
+        )
         raise AdminProblem(
             409,
             "staff_access_conflict",
             "Permissions changed while you were editing",
             extra={"current": _staff_principal_from_row(principal).model_dump(mode="json")},
+            committed_outcome=True,
         )
 
     if payload.role == "owner" and payload.enabled:
         if principal["state"] != "active" or principal["mfa_enrolled_at"] is None:
+            record_audit_event(
+                connection,
+                actor_id=actor.admin_id,
+                action="admin_staff_access_update",
+                outcome="failed",
+                request_id=request_id,
+                target_reference=f"admin:{target_admin_id}",
+                reason_code="owner_mfa_required",
+            )
             raise AdminProblem(
                 409,
                 "owner_mfa_required",
                 "Only an active, MFA-enrolled administrator can be appointed Owner",
+                committed_outcome=True,
             )
 
     removing_active_owner = (
@@ -1267,7 +1428,16 @@ def put_staff_access(
         and (not payload.enabled or payload.role != "owner")
     )
     if removing_active_owner and _count_other_active_owners(connection, target_admin_id) == 0:
-        raise AdminProblem(409, "last_owner_required", "At least one active Owner is required")
+        record_audit_event(
+            connection,
+            actor_id=actor.admin_id,
+            action="admin_staff_access_update",
+            outcome="failed",
+            request_id=request_id,
+            target_reference=f"admin:{target_admin_id}",
+            reason_code="last_owner_required",
+        )
+        raise AdminProblem(409, "last_owner_required", "At least one active Owner is required", committed_outcome=True)
 
     if not payload.enabled:
         next_state: StaffState = "revoked"
@@ -1329,7 +1499,21 @@ def reset_staff_mfa(
 ) -> None:
     current = now or datetime.now(timezone.utc)
     if target_admin_id == actor.admin_id:
-        raise AdminProblem(409, "cannot_reset_own_mfa", "Use recovery or another Owner to reset your own authenticator")
+        record_audit_event(
+            connection,
+            actor_id=actor.admin_id,
+            action="admin_staff_mfa_reset",
+            outcome="failed",
+            request_id=request_id,
+            target_reference=f"admin:{target_admin_id}",
+            reason_code="cannot_reset_own_mfa",
+        )
+        raise AdminProblem(
+            409,
+            "cannot_reset_own_mfa",
+            "Use recovery or another Owner to reset your own authenticator",
+            committed_outcome=True,
+        )
 
     connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ADMIN_STAFF_MUTATION_LOCK})
 
@@ -1343,13 +1527,40 @@ def reset_staff_mfa(
         {"admin_id": target_admin_id},
     ).mappings().one_or_none()
     if principal is None:
-        raise AdminProblem(404, "resource_unavailable", "Administrator unavailable")
+        record_audit_event(
+            connection,
+            actor_id=actor.admin_id,
+            action="admin_staff_mfa_reset",
+            outcome="failed",
+            request_id=request_id,
+            target_reference=f"admin:{target_admin_id}",
+            reason_code="resource_unavailable",
+        )
+        raise AdminProblem(404, "resource_unavailable", "Administrator unavailable", committed_outcome=True)
     if principal["state"] == "revoked":
-        raise AdminProblem(409, "target_unavailable", "Administrator unavailable")
+        record_audit_event(
+            connection,
+            actor_id=actor.admin_id,
+            action="admin_staff_mfa_reset",
+            outcome="failed",
+            request_id=request_id,
+            target_reference=f"admin:{target_admin_id}",
+            reason_code="target_unavailable",
+        )
+        raise AdminProblem(409, "target_unavailable", "Administrator unavailable", committed_outcome=True)
 
     if principal["role"] == "owner" and principal["state"] == "active":
         if _count_other_active_owners(connection, target_admin_id) == 0:
-            raise AdminProblem(409, "last_owner_required", "At least one active Owner is required")
+            record_audit_event(
+                connection,
+                actor_id=actor.admin_id,
+                action="admin_staff_mfa_reset",
+                outcome="failed",
+                request_id=request_id,
+                target_reference=f"admin:{target_admin_id}",
+                reason_code="last_owner_required",
+            )
+            raise AdminProblem(409, "last_owner_required", "At least one active Owner is required", committed_outcome=True)
 
     connection.execute(
         text("DELETE FROM rafiq_fixture.admin_recovery_codes WHERE admin_id = :admin_id"),

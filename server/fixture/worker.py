@@ -13,10 +13,12 @@ from tempfile import gettempdir
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from fixture.admin_audit import purge_expired_admin_audit
 from fixture.analytics_worker import claim_analysis, process_analysis_claim
 from fixture.database import (
-    ANALYTICS_SCHEMA_REVISIONS, FIXTURE_SCHEMA_REVISIONS, OVERVIEW_SCHEMA_REVISIONS, STUDY_SCHEMA_REVISIONS,
-    WHAT_IF_SCHEMA_REVISIONS, engine_for, schema_revision,
+    ADMIN_AUDIT_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, FIXTURE_SCHEMA_REVISIONS,
+    OVERVIEW_SCHEMA_REVISIONS, STUDY_SCHEMA_REVISIONS, WHAT_IF_SCHEMA_REVISIONS, engine_for,
+    schema_revision,
 )
 from fixture.overview_worker import claim_overview, process_overview_claim
 from fixture.result import SYNTHETIC_SAMPLES, MeanResult
@@ -67,8 +69,12 @@ def calculate(samples: list[int]) -> MeanResult:
     return result
 
 
+AUDIT_PURGE_INTERVAL_SECONDS = 60.0
+
+
 def claim_loop(engine, is_stopping: Callable[[], bool]):
     backoff = 0
+    last_audit_purge = 0.0
     while not is_stopping():
         try:
             with engine.begin() as connection:
@@ -77,6 +83,9 @@ def claim_loop(engine, is_stopping: Callable[[], bool]):
                     raise FixtureSchemaUnavailable
                 if is_stopping():
                     return
+                if revision in ADMIN_AUDIT_SCHEMA_REVISIONS and time.monotonic() - last_audit_purge >= AUDIT_PURGE_INTERVAL_SECONDS:
+                    purge_expired_admin_audit(connection, limit=500)
+                    last_audit_purge = time.monotonic()
                 job = connection.execute(CLAIM, {"lease_seconds": LEASE_SECONDS}).mappings().first()
                 analytics_claim = study_claim = overview_claim = replay_claim = None
                 if (job is None and revision in ANALYTICS_SCHEMA_REVISIONS

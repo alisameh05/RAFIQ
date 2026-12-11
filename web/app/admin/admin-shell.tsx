@@ -38,6 +38,7 @@ export function AdminWorkspaceShell({
     { section: 'adoption', label: 'Adoption', href: '/admin/adoption' },
     { section: 'support', label: 'Account Support', href: '/admin/support' },
     { section: 'staff', label: 'Staff Access', href: '/admin/staff' },
+    { section: 'audit', label: 'Audit', href: '/admin/audit' },
   ];
   const navItems = candidates.filter((item) => canAccessAdminSection(entry, item.section));
 

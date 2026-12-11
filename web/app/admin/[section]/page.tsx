@@ -12,6 +12,7 @@ function parseAdminSection(value: string): AdminRouteSection | undefined {
     case 'adoption':
     case 'support':
     case 'staff':
+    case 'audit':
     case 'recovery':
       return value;
     default:
