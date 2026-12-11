@@ -295,11 +295,11 @@ def account_access(engine: Engine, identity: DriverIdentity, settings: AccountSe
                 ON CONFLICT (clerk_subject) DO NOTHING
             """), {"subject": subject})
             row = connection.execute(text("""
-                SELECT id, restricted, display_name, accepted_version, created_at FROM rafiq_fixture.driver_accounts
+                SELECT id, restricted, display_name, accepted_version FROM rafiq_fixture.driver_accounts
                 WHERE clerk_subject = :subject
             """), {"subject": subject}).mappings().one()
             if revision in ADOPTION_SCHEMA_REVISIONS:
-                created_at = row["created_at"] or datetime.now(timezone.utc)
+                created_at = datetime.now(timezone.utc)
                 record_adoption_signup(connection, row["id"], created_at)
                 if getattr(identity, "email_verified", False) is True:
                     record_adoption_verification(connection, row["id"], created_at)
