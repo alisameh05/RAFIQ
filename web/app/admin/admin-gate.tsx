@@ -21,6 +21,7 @@ import {
   type AdminSection,
   type AdminSessionContext,
 } from './admin-contract';
+import { AdminAdoptionPanel } from './admin-adoption';
 import { AdminServiceHealthPanel } from './admin-health';
 import { AdminChallengeFlow, AdminEnrollmentFlow, AdminRecoveryFlow } from './admin-mfa';
 import { AdminReleaseReadinessPanel } from './admin-readiness';
@@ -880,6 +881,13 @@ function AdminSignedInGate({
       )}
       {activeRouteSection === 'release-readiness' && (
         <AdminReleaseReadinessPanel
+          request={adminRequest}
+          onRevoked={handleRevoked}
+          onAuthorityLost={handleAuthorityLost}
+        />
+      )}
+      {activeRouteSection === 'adoption' && (
+        <AdminAdoptionPanel
           request={adminRequest}
           onRevoked={handleRevoked}
           onAuthorityLost={handleAuthorityLost}

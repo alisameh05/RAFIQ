@@ -9,6 +9,7 @@ function parseAdminSection(value: string): AdminRouteSection | undefined {
   switch (value) {
     case 'health':
     case 'release-readiness':
+    case 'adoption':
     case 'support':
     case 'staff':
     case 'recovery':

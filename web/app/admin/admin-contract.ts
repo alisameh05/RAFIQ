@@ -7,7 +7,7 @@ export type AdminEntryState =
   | 'active'
   | 'accessRevoked';
 
-export type AdminSection = 'health' | 'support' | 'staff';
+export type AdminSection = 'health' | 'adoption' | 'support' | 'staff';
 export type AdminRouteSection = AdminSection | 'release-readiness' | 'recovery';
 
 export type HealthWindow = '1h' | '24h' | '7d' | '30d';
@@ -160,6 +160,7 @@ export type AdminRequest = <T = Record<string, unknown>>(
 
 export const adminSectionTitles: Record<AdminSection, string> = {
   health: 'Service Health',
+  adoption: 'Adoption',
   support: 'Account Support',
   staff: 'Staff Access',
 };
@@ -202,10 +203,62 @@ export function firstPermittedAdminSection(entry: AdminEntry): AdminSection | nu
 export function canAccessAdminSection(entry: AdminEntry, section: AdminSection | 'release-readiness'): boolean {
   if (entry.state !== 'active') return false;
   if (entry.role === 'owner') return true;
-  if (section === 'health' || section === 'release-readiness') return entry.permissions.includes('viewMetrics');
+  if (section === 'health' || section === 'release-readiness' || section === 'adoption') return entry.permissions.includes('viewMetrics');
   if (section === 'support') return entry.permissions.includes('accountSupport');
   return false;
 }
+
+export type AdoptionRange =
+  | { kind: 'last7Days' }
+  | { kind: 'last30Days' }
+  | { kind: 'allHistory' }
+  | { kind: 'custom'; from: string; through: string };
+
+export type AdoptionRequest = {
+  timeZone: string;
+  range: AdoptionRange;
+};
+
+export type AdoptionMetric = {
+  status: 'available' | 'unavailable' | 'suppressed' | 'incomplete';
+  value: number | null;
+  unit: string;
+  denominator: number | null;
+  sampleSize: number | null;
+  reason: string | null;
+};
+
+export type AdoptionCards = {
+  signups: AdoptionMetric;
+  verified: AdoptionMetric;
+  firstSession: AdoptionMetric;
+  activeDrivers: AdoptionMetric;
+  completedSessions: AdoptionMetric;
+};
+
+export type AdoptionFunnel = {
+  verificationConversion: AdoptionMetric;
+  firstSessionConversion: AdoptionMetric;
+};
+
+export type AdoptionPoint = {
+  from: string;
+  through: string;
+  activeDrivers: AdoptionMetric;
+  completedSessions: AdoptionMetric;
+};
+
+export type Adoption = {
+  timeZone: string;
+  from: string | null;
+  through: string | null;
+  publicationRevision: string | null;
+  coverageThrough: string | null;
+  cohortComplete: boolean;
+  cards: AdoptionCards;
+  funnel: AdoptionFunnel;
+  trend: AdoptionPoint[];
+};
 
 export function parseRetryAfterSeconds(header: string | null): { retryAt: number; seconds: number } {
   if (!header) return { retryAt: 0, seconds: 0 };
