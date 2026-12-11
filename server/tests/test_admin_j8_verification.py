@@ -284,8 +284,9 @@ def test_j8_negative_isolation_http_and_postgres_roles(accounts, published_condi
                 headers=rana_headers,
                 follow_redirects=False,
             )
-            assert oauth_auth.status_code == 303
-            assert "/sign-in" in oauth_auth.headers["location"]
+            assert oauth_auth.status_code == 200
+            assert 'action="/sign-in"' in oauth_auth.text
+            assert "code=" not in oauth_auth.text
             assert mcp.post(
                 "/oauth/token",
                 data={"grant_type": "authorization_code", "code": "invalid", "client_id": "https://reference-client.example/metadata.json", "redirect_uri": "http://127.0.0.1:8766/callback", "resource": "http://127.0.0.1:8765/mcp", "code_verifier": "x" * 43},
