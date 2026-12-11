@@ -260,7 +260,7 @@ async function submitStepUpModal(
   verifyButtonName: string,
   commitButtonName: string,
 ) {
-  await dialog.locator('#admin-step-up-otp').fill(await nextTotpCode(page, tracker));
+  await dialog.locator('#admin-stepup-otp').fill(await nextTotpCode(page, tracker));
   await dialog.getByRole('button', { name: verifyButtonName }).click();
   await expect(dialog.getByText('Identity verified')).toBeVisible();
   const commitBtn = dialog.getByRole('button', { name: commitButtonName });
@@ -317,7 +317,7 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
   const wrongCtx = await openActorContext(browser, 'j8-wrong');
   await wrongCtx.page.setViewportSize({ width: 1440, height: 900 });
   await wrongCtx.page.goto(`${origin}/admin`);
-  await expect(wrongCtx.page.getByRole('heading', { level: 1, name: 'No admin access' })).toBeVisible();
+  await expect(wrongCtx.page.getByRole('heading', { level: 1, name: 'Staff access required' })).toBeVisible();
   await expect(wrongCtx.page.getByRole('navigation', { name: 'Administration' })).toHaveCount(0);
 
   // 2. Owner Rana opens /admin -> A02 3-step TOTP enrollment -> lands on A04 Service Health.
@@ -421,7 +421,7 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
   await inviteDialog.getByRole('button', { name: 'Review invitation' }).click();
 
   // Step-up does NOT auto-commit
-  await submitStepUpModal(inviteDialog, ranaPage, ranaTotp, 'Verify', 'Create invitation');
+  await submitStepUpModal(inviteDialog, ranaPage, ranaTotp, 'Verify to continue', 'Create invitation');
 
   await expect(inviteDialog.getByRole('heading', { level: 2, name: 'Invitation created' })).toBeVisible();
   const invitePath = (await inviteDialog.locator('code').textContent())?.trim() ?? '';
@@ -430,14 +430,16 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
 
   // 6. Wrong driver cannot redeem Omar's invite; Omar redeems, enrolls on A02, lands on A07
   await wrongCtx.page.goto(`${origin}${invitePath}`);
-  await expect(wrongCtx.page.getByRole('heading', { level: 1, name: 'Wrong account for this invitation' })).toBeVisible();
+  await expect(
+    wrongCtx.page.getByRole('heading', { level: 2, name: 'Use the account that received this invitation' }),
+  ).toBeVisible();
   await wrongCtx.context.close();
 
   const omarCtx = await openActorContext(browser, 'j8-omar');
   const omarPage = omarCtx.page;
   await omarPage.setViewportSize({ width: 1440, height: 900 });
   await omarPage.goto(`${origin}${invitePath}`);
-  await expect(omarPage.getByRole('heading', { level: 1, name: 'Accept staff invitation' })).toBeVisible();
+  await expect(omarPage.getByRole('heading', { level: 1, name: 'Staff invitation' })).toBeVisible();
   await omarPage.getByRole('button', { name: 'Accept invitation' }).click();
   const { tracker: omarTotp, recoveryCodes: omarRecoveryCodes } = await completeA02Enrollment(omarPage);
 
@@ -457,21 +459,22 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
 
   await lookupInput.fill(`  ${j8.nour.email.toUpperCase()}  `);
   await omarPage.getByRole('button', { name: 'Find account' }).click();
-  const matchedRegion = omarPage.getByRole('region', { name: 'Matched account' });
+  const matchedRegion = omarPage.getByRole('region', { name: 'Account record' });
   await expect(matchedRegion).toContainText(j8.nour.ownerId);
   await expect(matchedRegion).toContainText(j8.nour.email);
   await expect(matchedRegion).toContainText('Verified');
   await expect(matchedRegion).toContainText('Active');
   await expect(matchedRegion.locator('dt')).toHaveCount(5);
 
-  await omarPage.getByRole('button', { name: 'Send recovery email' }).click();
-  await expect(omarPage.getByText('Recovery email requested.')).toBeVisible();
+  await omarPage.getByRole('button', { name: 'Request recovery email' }).click();
+  await expect(omarPage.getByText('Recovery email request accepted')).toBeVisible();
 
   // Hit per-target rate limit (max 3 within window -> 4th attempt shows 429 retry message)
   for (let i = 0; i < 3; i += 1) {
-    await omarPage.getByRole('button', { name: 'Send recovery email' }).click();
+    await omarPage.getByRole('button', { name: 'Find account' }).click();
+    await omarPage.getByRole('button', { name: 'Request recovery email' }).click();
   }
-  await expect(omarPage.getByText(/Too many support email requests|Retry in/i)).toBeVisible();
+  await expect(omarPage.getByText(/Too many message requests\. Try again later/i)).toBeVisible();
 
   // 8. Nour starts monitoring offline (with active chat + MCP), Omar suspends Nour -> P07, offline warnings stay live,
   //    MCP/chat cleared, restore-drill keeps suspension, Rana denied driver data, Omar reinstates -> fresh sign-in & MCP consent
@@ -622,7 +625,7 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
   await omarRow.getByRole('button', { name: /Manage access/ }).click();
   await ranaPage.getByRole('button', { name: 'Reset authenticator' }).click();
   const resetDialog = ranaPage.getByRole('dialog');
-  await submitStepUpModal(resetDialog, ranaPage, ranaTotp, 'Verify', 'Reset authenticator');
+  await submitStepUpModal(resetDialog, ranaPage, ranaTotp, 'Verify to continue', 'Reset authenticator');
   await expect(ranaPage.getByText('Enrollment required')).toBeVisible();
 
   // Omar's open session was invalidated by Owner reset -> reload lands on A02 enrollment; re-enroll, open a 2nd tab, then get revoked live!
@@ -631,28 +634,28 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
   await expect(omarPage).toHaveURL(/\/admin\/support$/);
   await omarPage.getByLabel('Registered email or account ID').fill(j8.nour.email);
   await omarPage.getByRole('button', { name: 'Find account' }).click();
-  await expect(omarPage.getByRole('region', { name: 'Matched account' })).toBeVisible();
+  await expect(omarPage.getByRole('region', { name: 'Account record' })).toBeVisible();
 
   const omarTab2 = await omarCtx.context.newPage();
   await connectActorPage(omarTab2, 'j8-omar');
   await omarTab2.goto(`${origin}/admin/support`);
   await omarTab2.getByLabel('Registered email or account ID').fill(j8.nour.email);
   await omarTab2.getByRole('button', { name: 'Find account' }).click();
-  await expect(omarTab2.getByRole('region', { name: 'Matched account' })).toBeVisible();
+  await expect(omarTab2.getByRole('region', { name: 'Account record' })).toBeVisible();
 
   // Rana revokes Omar while both of Omar's A07 tabs hold matched account state
   await ranaPage.locator('tr', { hasText: /Staff/ }).first().getByRole('button', { name: /Manage access/ }).click();
   await ranaPage.getByRole('button', { name: 'Revoke admin access' }).click();
   const revokeDialog = ranaPage.getByRole('dialog');
-  await submitStepUpModal(revokeDialog, ranaPage, ranaTotp, 'Verify', 'Revoke admin access');
+  await submitStepUpModal(revokeDialog, ranaPage, ranaTotp, 'Verify to continue', 'Revoke admin access');
   await expect(ranaPage.getByText('Access revoked')).toBeVisible();
 
   // First Omar tab hits 403 staff_access_revoked -> BroadcastChannel immediately tears down omarTab2 with zero clicks in omarTab2!
   await omarPage.getByRole('button', { name: 'Find account' }).click();
-  await expect(omarPage.getByRole('heading', { level: 1, name: 'Admin access revoked' })).toBeVisible();
-  await expect(omarPage.getByRole('region', { name: 'Matched account' })).toHaveCount(0);
-  await expect(omarTab2.getByRole('heading', { level: 1, name: 'Admin access revoked' })).toBeVisible();
-  await expect(omarTab2.getByRole('region', { name: 'Matched account' })).toHaveCount(0);
+  await expect(omarPage.getByRole('heading', { level: 1, name: 'Staff access has been removed' })).toBeVisible();
+  await expect(omarPage.getByRole('region', { name: 'Account record' })).toHaveCount(0);
+  await expect(omarTab2.getByRole('heading', { level: 1, name: 'Staff access has been removed' })).toBeVisible();
+  await expect(omarTab2.getByRole('region', { name: 'Account record' })).toHaveCount(0);
 
   await omarTab2.close();
   await omarCtx.context.close();
@@ -697,7 +700,7 @@ test('NFR-04 accessibility floor across A01-A09 and P07: reduced motion, OTP foc
   await checkAllViewportsAndZoom(ranaPage);
 
   // A05 Release Readiness reflow & immediate reduced-motion detail expansion (A05-C02)
-  await ranaPage.getByRole('link', { name: 'Release Readiness' }).click();
+  await ranaPage.getByRole('navigation', { name: 'Administration' }).getByRole('link', { name: 'Release Readiness' }).click();
   await expect(ranaPage).toHaveURL(/\/admin\/release-readiness$/);
   await ranaPage.getByRole('button', { name: 'Evidence details for emergency-email' }).click();
   const readinessDetail = ranaPage.locator('.admin-readiness-detail');
@@ -725,8 +728,8 @@ test('NFR-04 accessibility floor across A01-A09 and P07: reduced motion, OTP foc
   await inviteDialog.getByLabel('Account support').check();
   await inviteDialog.getByLabel('Suspension').check();
   await inviteDialog.getByRole('button', { name: 'Review invitation' }).click();
-  await inviteDialog.locator('#admin-step-up-otp').fill(await nextTotpCode(ranaPage, ranaTotp));
-  await inviteDialog.getByRole('button', { name: 'Verify' }).click();
+  await inviteDialog.locator('#admin-stepup-otp').fill(await nextTotpCode(ranaPage, ranaTotp));
+  await inviteDialog.getByRole('button', { name: 'Verify to continue' }).click();
   const verifiedIcon = inviteDialog.locator('.admin-verified-icon');
   expect(await verifiedIcon.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
   expect(await verifiedIcon.evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
@@ -749,7 +752,7 @@ test('NFR-04 accessibility floor across A01-A09 and P07: reduced motion, OTP foc
   const omarCtx = await openActorContext(browser, 'j8-omar', { reducedMotion: 'reduce' });
   const omarPage = omarCtx.page;
   await omarPage.goto(`${origin}${invitePath}`);
-  await expect(omarPage.getByRole('heading', { level: 1, name: 'Accept staff invitation' })).toBeVisible();
+  await expect(omarPage.getByRole('heading', { level: 1, name: 'Staff invitation' })).toBeVisible();
   const cueGlyph = omarPage.locator('.admin-cue-glyph');
   expect(await cueGlyph.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
   expect(await cueGlyph.evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
@@ -771,7 +774,7 @@ test('NFR-04 accessibility floor across A01-A09 and P07: reduced motion, OTP foc
   await suspDlg.getByLabel('Reason').selectOption('controlledUseEligibility');
   await suspDlg.getByRole('button', { name: 'Continue to verification' }).click();
   await submitStepUpModal(suspDlg, omarPage, omarTotp, 'Verify to continue', 'Suspend account');
-  await expect(omarPage.getByRole('region', { name: 'Matched account' })).toContainText('Restricted');
+  await expect(omarPage.getByRole('region', { name: 'Account record' })).toContainText('Restricted');
 
   const nourP07Ctx = await openActorContext(browser, 'j8-nour', { reducedMotion: 'reduce' });
   await nourP07Ctx.page.goto(`${origin}/account`);
@@ -787,17 +790,17 @@ test('NFR-04 accessibility floor across A01-A09 and P07: reduced motion, OTP foc
   await omarPage.goto(`${origin}/admin/support`);
   await omarPage.getByLabel('Registered email or account ID').fill(j8.nour.email);
   await omarPage.getByRole('button', { name: 'Find account' }).click();
-  await expect(omarPage.getByRole('region', { name: 'Matched account' })).toBeVisible();
+  await expect(omarPage.getByRole('region', { name: 'Account record' })).toBeVisible();
 
   await ranaPage.getByRole('navigation', { name: 'Administration' }).getByRole('link', { name: 'Staff Access' }).click();
   await ranaPage.locator('tr', { hasText: /Staff/ }).first().getByRole('button', { name: /Manage access/ }).click();
   await ranaPage.getByRole('button', { name: 'Revoke admin access' }).click();
   const revokeDlg = ranaPage.getByRole('dialog');
-  await submitStepUpModal(revokeDlg, ranaPage, ranaTotp, 'Verify', 'Revoke admin access');
+  await submitStepUpModal(revokeDlg, ranaPage, ranaTotp, 'Verify to continue', 'Revoke admin access');
 
   await omarPage.getByRole('button', { name: 'Find account' }).click();
-  await expect(omarPage.getByRole('heading', { level: 1, name: 'Admin access revoked' })).toBeVisible();
-  await expect(omarPage.getByRole('region', { name: 'Matched account' })).toHaveCount(0);
+  await expect(omarPage.getByRole('heading', { level: 1, name: 'Staff access has been removed' })).toBeVisible();
+  await expect(omarPage.getByRole('region', { name: 'Account record' })).toHaveCount(0);
 
   await omarCtx.context.close();
   await ranaCtx.context.close();
