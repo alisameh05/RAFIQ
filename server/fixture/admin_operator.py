@@ -7,9 +7,9 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 
 from fixture.account_lifecycle import SUBJECT
-from fixture.admin_audit import record_audit_event
+from fixture.admin_audit import purge_expired_admin_audit, record_audit_event
 from fixture.admin_auth import EMAIL_RE, clear_principal_mfa_and_sessions, normalize_email
-from fixture.database import ADMIN_SCHEMA_REVISIONS, engine_for, schema_revision
+from fixture.database import ADMIN_AUDIT_SCHEMA_REVISIONS, ADMIN_SCHEMA_REVISIONS, engine_for, schema_revision
 
 ADMIN_BOOTSTRAP_LOCK = 91827364
 
@@ -134,6 +134,13 @@ def recover_last_owner_mfa(
         return target["id"]
 
 
+def purge_expired_audit_cli(engine, *, limit: int = 500, now: datetime | None = None) -> int:
+    with engine.begin() as connection:
+        if schema_revision(connection, "migrate") not in ADMIN_AUDIT_SCHEMA_REVISIONS:
+            raise RuntimeError("Audit purge requires the migration principal and 0034+ schema")
+        return purge_expired_admin_audit(connection, limit=limit, now=now)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -149,6 +156,9 @@ def main() -> None:
     recover_target.add_argument("--admin-id", default=None)
     recover.add_argument("--request-id", default=None)
 
+    purge_audit = subparsers.add_parser("purge-audit", help="Purge admin audit events past 90-day retention")
+    purge_audit.add_argument("--limit", type=int, default=500)
+
     args = parser.parse_args()
     engine = engine_for("migrate")
     try:
@@ -163,6 +173,9 @@ def main() -> None:
                 request_id=args.request_id,
             )
             print(f"Recovered last Owner {recovered} into enrollmentRequired")
+        elif args.command == "purge-audit":
+            purged = purge_expired_audit_cli(engine, limit=args.limit)
+            print(f"Purged {purged} expired admin audit records")
     finally:
         engine.dispose()
 

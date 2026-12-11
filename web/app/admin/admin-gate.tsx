@@ -22,6 +22,7 @@ import {
   type AdminSessionContext,
 } from './admin-contract';
 import { AdminAdoptionPanel } from './admin-adoption';
+import { AdminAuditPanel } from './admin-audit';
 import { AdminServiceHealthPanel } from './admin-health';
 import { AdminChallengeFlow, AdminEnrollmentFlow, AdminRecoveryFlow } from './admin-mfa';
 import { AdminReleaseReadinessPanel } from './admin-readiness';
@@ -452,8 +453,12 @@ function AdminSignedInGate({
               : firstPermittedAdminSection(res.data);
           setEntry(res.data);
           if (!firstPermittedAdminSection(res.data)) {
+            scopeRef.current?.abort();
+            scopeRef.current = new AbortController();
             setMode('noPermittedViews');
           } else if (activeSection && !canAccessAdminSection(res.data, activeSection)) {
+            scopeRef.current?.abort();
+            scopeRef.current = new AbortController();
             setMode('sectionDenied');
           }
         }
@@ -466,10 +471,18 @@ function AdminSignedInGate({
 
     const timer = window.setInterval(() => void checkAuthority(), 5000);
     const onFocus = () => void checkAuthority();
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        clearProtectedState('loading');
+        setRefreshTick((n) => n + 1);
+      }
+    };
     window.addEventListener('focus', onFocus);
+    window.addEventListener('pageshow', onPageShow);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('pageshow', onPageShow);
     };
   }, [mode, entry?.state, requestedSection, adminRequest, clearProtectedState, handleRevoked]);
 
@@ -910,6 +923,13 @@ function AdminSignedInGate({
         <AdminStaffAccessPanel
           request={adminRequest}
           currentAdminId={entry.adminId ?? ''}
+          onRevoked={handleRevoked}
+          onAuthorityLost={handleAuthorityLost}
+        />
+      )}
+      {activeRouteSection === 'audit' && (
+        <AdminAuditPanel
+          request={adminRequest}
           onRevoked={handleRevoked}
           onAuthorityLost={handleAuthorityLost}
         />

@@ -1140,3 +1140,241 @@
     color: var(--muted);
   }
 }
+
+/* A09 Audit workspace */
+.admin-audit-root {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.admin-audit-root > p {
+  margin: 0;
+}
+
+.admin-audit-filter-bar {
+  margin: 0;
+}
+
+.admin-audit-filter-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 1rem;
+}
+
+.admin-audit-field {
+  flex: 1 1 12.5rem;
+  min-width: 0;
+}
+
+.admin-audit-field label {
+  margin: 0 0 0.4rem;
+}
+
+.admin-audit-custom-dates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.admin-audit-date-error {
+  grid-column: 1 / -1;
+  margin: 0.25rem 0 0;
+}
+
+.admin-audit-inline-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+  color: var(--error);
+  font-size: 0.9rem;
+}
+
+.admin-audit-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.admin-audit-applied-summary {
+  margin: 0.85rem 0 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.admin-audit-results-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.admin-audit-results-header h2 {
+  margin: 0;
+}
+
+.admin-audit-cues {
+  margin: 0.25rem 0 0;
+  font-size: 0.9375rem;
+}
+
+.admin-audit-page-count {
+  margin: 0;
+  font-size: 0.9375rem;
+}
+
+.admin-audit-table th {
+  white-space: nowrap;
+}
+
+.admin-audit-table td {
+  min-height: 2.75rem;
+}
+
+.admin-audit-ts {
+  white-space: nowrap;
+}
+
+.admin-audit-actor,
+.admin-audit-target {
+  overflow-wrap: anywhere;
+}
+
+.admin-audit-actor code,
+.admin-audit-target code,
+.admin-audit-detail-item code {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.admin-audit-details-btn {
+  min-height: 2.75rem;
+  padding: 0.45rem 0.85rem;
+}
+
+.admin-audit-detail-row td {
+  background: var(--surface);
+  padding: 0.75rem 1rem;
+}
+
+.admin-audit-detail-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+  margin: 0;
+}
+
+.admin-audit-detail-item {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.admin-audit-detail-item dt {
+  font-size: 0.85rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.admin-audit-detail-item dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.admin-audit-skeleton-bar {
+  display: block;
+  height: 1rem;
+  width: 100%;
+  min-width: 5rem;
+  border-radius: 0.25rem;
+  background: var(--stroke);
+}
+
+.admin-audit-skeleton-short {
+  min-width: 3.5rem;
+  max-width: 6rem;
+}
+
+.admin-audit-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+@media (max-width: 64rem) {
+  .admin-audit-field {
+    flex: 1 1 13rem;
+  }
+
+  .admin-audit-ts {
+    white-space: normal;
+  }
+}
+
+@media (max-width: 42rem) {
+  .admin-audit-filter-grid {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .admin-audit-field {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+
+  .admin-audit-custom-dates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-audit-table thead {
+    display: none;
+  }
+
+  .admin-audit-table,
+  .admin-audit-table tbody,
+  .admin-audit-table tr,
+  .admin-audit-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .admin-audit-table tr:not(.admin-audit-detail-row) {
+    border: 1px solid var(--stroke);
+    border-radius: 0.375rem;
+    padding: 0.5rem 0.75rem;
+    margin-bottom: 0.75rem;
+    background: var(--surface);
+  }
+
+  .admin-audit-table tr.admin-audit-detail-row {
+    border: 1px solid var(--stroke);
+    border-top: 0;
+    border-radius: 0 0 0.375rem 0.375rem;
+    padding: 0.5rem 0.75rem;
+    margin-top: -0.75rem;
+    margin-bottom: 0.75rem;
+    background: var(--surface);
+  }
+
+  .admin-audit-table td {
+    border-bottom: none;
+    padding: 0.25rem 0;
+  }
+
+  .admin-audit-table tr:not(.admin-audit-detail-row) td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: 700;
+    color: var(--muted);
+  }
+
+  .admin-audit-detail-row td {
+    padding: 0.25rem 0;
+  }
+}

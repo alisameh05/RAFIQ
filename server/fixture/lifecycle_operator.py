@@ -11,10 +11,12 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from fixture.admin_audit import purge_expired_admin_audit, scrub_admin_audit_driver
 from fixture.adoption import scrub_adoption_driver, scrub_adoption_session
 from fixture.chat_connections import clear_owner_chat_records
 from fixture.data_lifecycle import RECOVERY_LOCK, SESSION_RETENTION
 from fixture.database import (
+    ADMIN_AUDIT_SCHEMA_REVISIONS,
     ADOPTION_SCHEMA_REVISIONS,
     CHAT_CONNECTIONS_SCHEMA_REVISIONS,
     DATA_LIFECYCLE_SCHEMA_REVISIONS, EMAIL_ONLY_EMERGENCY_SCHEMA_REVISIONS,
@@ -88,6 +90,8 @@ def replay_event(connection, event):
             clear_owner_chat_records(connection, event["owner_id"])
         if schema_revision(connection, "migrate") in ADOPTION_SCHEMA_REVISIONS:
             scrub_adoption_driver(connection, event["owner_id"])
+        if schema_revision(connection, "migrate") in ADMIN_AUDIT_SCHEMA_REVISIONS:
+            scrub_admin_audit_driver(connection, event["owner_id"])
     elif kind == "account_restriction":
         connection.execute(text("""
             UPDATE rafiq_fixture.driver_accounts
@@ -263,6 +267,8 @@ def dispose_active(connection, event):
         delete_session_rows(connection, owner, event["reference"])
     elif kind == "account":
         delete_session_rows(connection, owner)
+        if schema_revision(connection, "migrate") in ADMIN_AUDIT_SCHEMA_REVISIONS:
+            scrub_admin_audit_driver(connection, owner)
         for table in ("workspace_links", "device_keys"):
             connection.execute(text(f"DELETE FROM rafiq_fixture.{table} WHERE driver_id = :owner"), {"owner": owner})
         connection.execute(text("""
@@ -305,6 +311,8 @@ def purge_batch(engine, *, limit=100, now=None):
             SELECT count(*) FROM rafiq_fixture.lifecycle_events
             WHERE active_purged_at IS NULL AND deadline <= :now
         """), {"now": now}).scalar_one()
+        if schema_revision(connection, "migrate") in ADMIN_AUDIT_SCHEMA_REVISIONS:
+            summary["auditPurged"] = purge_expired_admin_audit(connection, limit=limit, now=now)
         return summary
 
 

@@ -7,7 +7,7 @@ export type AdminEntryState =
   | 'active'
   | 'accessRevoked';
 
-export type AdminSection = 'health' | 'adoption' | 'support' | 'staff';
+export type AdminSection = 'health' | 'adoption' | 'support' | 'staff' | 'audit';
 export type AdminRouteSection = AdminSection | 'release-readiness' | 'recovery';
 
 export type HealthWindow = '1h' | '24h' | '7d' | '30d';
@@ -203,6 +203,7 @@ export const adminSectionTitles: Record<AdminSection, string> = {
   adoption: 'Adoption',
   support: 'Account Support',
   staff: 'Staff Access',
+  audit: 'Audit',
 };
 
 export const adminPermissionLabels: Record<AdminPermission, string> = {
@@ -298,6 +299,91 @@ export type Adoption = {
   cards: AdoptionCards;
   funnel: AdoptionFunnel;
   trend: AdoptionPoint[];
+};
+
+export type AuditOutcome = 'succeeded' | 'failed' | 'denied';
+
+export type AuditEvent = {
+  actorId: string;
+  action: string;
+  outcome: AuditOutcome;
+  at: string;
+  requestId: string;
+  targetReference: string | null;
+  reasonCode: string | null;
+};
+
+export type AuditPage = {
+  items: AuditEvent[];
+  nextCursor: string | null;
+};
+
+export type AuditActorOption = {
+  actorId: string;
+  role: AdminRole | null;
+  state: 'active' | 'enrollmentRequired' | 'revoked' | null;
+};
+
+export type AuditActionOption = {
+  action: string;
+  label: string;
+};
+
+export type AuditOptions = {
+  actors: AuditActorOption[];
+  actions: AuditActionOption[];
+};
+
+export const DEFAULT_AUDIT_ACTIONS: readonly AuditActionOption[] = [
+  { action: 'admin_bootstrap_owner', label: 'Bootstrap first Owner' },
+  { action: 'admin_invite_create', label: 'Create staff invitation' },
+  { action: 'admin_invite_redeem', label: 'Redeem staff invitation' },
+  { action: 'admin_mfa_enroll_start', label: 'Start authenticator setup' },
+  { action: 'admin_mfa_enroll_verify', label: 'Complete authenticator setup' },
+  { action: 'admin_mfa_verify', label: 'Verify authenticator code' },
+  { action: 'admin_mfa_recover', label: 'Recover admin MFA' },
+  { action: 'admin_staff_mfa_reset', label: 'Reset staff authenticator' },
+  { action: 'admin_operator_mfa_recover', label: 'Recover last Owner MFA via operator CLI' },
+  { action: 'admin_staff_access_update', label: 'Update staff access' },
+  { action: 'admin_staff_revoke', label: 'Revoke staff access' },
+  { action: 'admin_support_lookup', label: 'Look up driver account' },
+  { action: 'admin_support_message', label: 'Send driver support message' },
+  { action: 'admin_support_suspend', label: 'Suspend driver account' },
+  { action: 'admin_support_reinstate', label: 'Reinstate driver account' },
+  { action: 'admin_adoption_read', label: 'Read adoption aggregates' },
+  { action: 'admin_audit_read', label: 'Read audit history' },
+  { action: 'admin_access_denied', label: 'Access denied' },
+];
+
+export const APPROVED_AUDIT_REASON_LABELS: Record<string, string> = {
+  ...Object.fromEntries(APPROVED_LIFECYCLE_REASONS.suspend.map((item) => [item.code, item.label])),
+  ...Object.fromEntries(APPROVED_LIFECYCLE_REASONS.reinstate.map((item) => [item.code, item.label])),
+  verification: 'Verification message requested',
+  recovery: 'Recovery message requested',
+  not_found: 'Target not found',
+  rate_limited: 'Rate limit reached',
+  invalid_recovery_code: 'Recovery code rejected',
+  recovery_code_used: 'Recovery code already used',
+  idempotency_conflict: 'Idempotency key conflict',
+  not_eligible: 'Account not eligible',
+  lifecycle_conflict: 'Account status conflict',
+  invalid_reason_code: 'Reason code rejected',
+  owner_required: 'Owner access required',
+  insufficient_admin_permissions: 'Missing required permission',
+  fresh_mfa_required: 'Fresh authenticator verification required',
+  mfa_required: 'Authenticator verification required',
+  mfa_enrollment_required: 'Authenticator setup required',
+  staff_access_revoked: 'Staff access revoked',
+  staff_access_conflict: 'Staff permissions version conflict',
+  owner_mfa_required: 'Authenticator setup required for Owner role',
+  last_owner_required: 'Last active Owner protected',
+  cannot_reset_own_mfa: 'Cannot reset own authenticator',
+  resource_unavailable: 'Target resource unavailable',
+  target_unavailable: 'Target administrator unavailable',
+  admin_already_exists: 'Administrator already exists',
+  enrollment_expired: 'Authenticator setup expired',
+  enrollment_unavailable: 'Authenticator setup superseded or unavailable',
+  enrollment_already_completed: 'Authenticator setup already completed',
 };
 
 export function parseRetryAfterSeconds(header: string | null): { retryAt: number; seconds: number } {

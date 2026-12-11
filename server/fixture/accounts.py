@@ -52,11 +52,13 @@ from fixture.chat_connections import (
 from fixture.chat_conversations import (
     ChatReply, ChatSend, VolatileChatStore, dispatch_to_provider, finalize_chat_turn, prepare_chat_turn,
 )
+from fixture.admin_audit import scrub_admin_audit_driver
 from fixture.adoption import (
     record_adoption_signup, record_adoption_verification, scrub_adoption_driver,
 )
 from fixture.database import (
-    ACCOUNT_SCHEMA_REVISIONS, ADMIN_SUPPORT_SCHEMA_REVISIONS, ADOPTION_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, CHAT_CONNECTIONS_SCHEMA_REVISIONS,
+    ACCOUNT_SCHEMA_REVISIONS, ADMIN_AUDIT_SCHEMA_REVISIONS, ADMIN_SUPPORT_SCHEMA_REVISIONS,
+    ADOPTION_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, CHAT_CONNECTIONS_SCHEMA_REVISIONS,
     DATA_LIFECYCLE_SCHEMA_REVISIONS,
     EMERGENCY_OUTCOMES_SCHEMA_REVISIONS,
     EMERGENCY_SCHEMA_REVISIONS,
@@ -456,6 +458,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 | set(SupportLookup.model_fields)
                 | set(SupportMessage.model_fields)
                 | set(SupportLifecycle.model_fields)
+                | {"cursor", "limit", "from", "before", "actorId", "action", "outcome"}
             )
             title = "Check the administration request"
         elif profile:
@@ -467,7 +470,12 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         fields = {
             ("/" + entry["loc"][1], "required" if entry["type"] == "missing" else "invalid")
             for entry in errors
-            if len(entry["loc"]) > 1 and entry["loc"][0] == "body" and entry["loc"][1] in allowed_fields
+            if len(entry["loc"]) > 1
+            and (
+                entry["loc"][0] == "body"
+                or (request.url.path.startswith("/api/v1/admin/") and entry["loc"][0] == "query")
+            )
+            and entry["loc"][1] in allowed_fields
         }
         return await account_problem(request, AccountProblem(
             422, "validation_failed", title,
@@ -514,6 +522,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                     clear_owner_chat_records(connection, row["id"])
                 if schema_revision(connection, "api") in ADOPTION_SCHEMA_REVISIONS:
                     scrub_adoption_driver(connection, row["id"])
+                if schema_revision(connection, "api") in ADMIN_AUDIT_SCHEMA_REVISIONS:
+                    scrub_admin_audit_driver(connection, row["id"])
                 chat_store.clear_owner(owner_id=row["id"])
             else:
                 chat_store.clear_subject(subject=identity.subject)

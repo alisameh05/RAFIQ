@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -10,12 +11,16 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.engine import Engine
 
 from fixture.adoption import Adoption, AdoptionRequest, resolve_adoption_from_db
+from fixture.admin_audit import (
+    AuditOptions, AuditOutcome, AuditPage, list_admin_audit, list_admin_audit_options,
+)
 from fixture.admin_auth import (
     AdminEntry, AdminInvite, AdminInviteCheck, AdminInviteInput, AdminInviteRedeem, AdminProblem,
     Enrollment, EnrollmentVerify, RecoveryCodes, RecoveryRedeem, SecondFactor, StaffChange, StaffPage,
-    StaffPrincipal, admin_auth_tx, check_admin_invite, create_admin_invite, get_admin_entry, list_staff,
-    put_staff_access, recover_admin_mfa, redeem_admin_invite, require_admin_context, reset_staff_mfa,
-    start_admin_enrollment, verified_admin_clerk, verify_admin_enrollment, verify_admin_totp,
+    StaffPrincipal, admin_auth_tx, check_admin_invite, create_admin_invite, enforce_rate_limit,
+    get_admin_entry, list_staff, put_staff_access, recover_admin_mfa, redeem_admin_invite,
+    require_admin_context, reset_staff_mfa, start_admin_enrollment, verified_admin_clerk,
+    verify_admin_enrollment, verify_admin_totp,
 )
 from fixture.admin_metrics import (
     Health, HealthWindow, admin_metrics_tx, get_release_readiness, get_service_health,
@@ -452,5 +457,74 @@ def register_admin_routes(
             result = resolve_adoption_from_db(conn, payload)
         response.headers["Cache-Control"] = "private, no-store"
         return result
+
+    @router.get("/audit", operation_id="listAdminAudit", response_model=AuditPage)
+    def get_admin_audit(
+        request: Request,
+        response: Response,
+        cursor: Annotated[str | None, Query(min_length=1, max_length=512)] = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+        from_at: Annotated[datetime | None, Query(alias="from")] = None,
+        before_at: Annotated[datetime | None, Query(alias="before")] = None,
+        actorId: Annotated[UUID | None, Query()] = None,
+        action: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
+        outcome: Annotated[AuditOutcome | None, Query()] = None,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        with admin_auth_tx(engines.auth) as conn:
+            actor = require_admin_context(
+                conn,
+                identity,
+                owner_only=True,
+                request_id=request.state.request_id,
+                audit_denied_action="admin_audit_read",
+            )
+            enforce_rate_limit(
+                conn,
+                f"audit-read:actor:{actor.admin_id}",
+                now=datetime.now(timezone.utc),
+                max_attempts=120,
+            )
+            page = list_admin_audit(
+                conn,
+                actor.admin_id,
+                cursor=cursor,
+                limit=limit,
+                from_at=from_at,
+                before_at=before_at,
+                actor_id=actorId,
+                action=action,
+                outcome=outcome,
+            )
+        response.headers["Cache-Control"] = "private, no-store"
+        return page
+
+    @router.get("/audit/options", operation_id="getAdminAuditOptions", response_model=AuditOptions)
+    def get_admin_audit_options(
+        request: Request,
+        response: Response,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        identity = verify_clerk(request, authorization)
+        engines = require_engines()
+        with admin_auth_tx(engines.auth) as conn:
+            actor = require_admin_context(
+                conn,
+                identity,
+                owner_only=True,
+                request_id=request.state.request_id,
+                audit_denied_action="admin_audit_read",
+            )
+            enforce_rate_limit(
+                conn,
+                f"audit-read:actor:{actor.admin_id}",
+                now=datetime.now(timezone.utc),
+                max_attempts=120,
+            )
+            options = list_admin_audit_options(conn)
+        response.headers["Cache-Control"] = "private, no-store"
+        return options
 
     app.include_router(router)
