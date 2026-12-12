@@ -1,6 +1,6 @@
 """Phase 1 account entry. Clerk owns credentials, verification and session state."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -351,7 +351,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                        synthetic_receipts: SyntheticReceipts | None = None,
                        resend_channel: ResendChannel | None = None,
                        chat_adapter: ChatProviderAdapter | None = None,
-                       admin_engines: AdminEngines | None = None):
+                       admin_engines: AdminEngines | None = None,
+                       on_admin_lifecycle_change: Callable[[UUID, str, Literal["suspend", "reinstate"]], None] | None = None):
     dispatch_fixture = synthetic_recipient if settings.local_fixture else None
     dispatch_revisions = (RESEND_SCHEMA_REVISIONS if resend_channel is not None
                           else EMERGENCY_OUTCOMES_SCHEMA_REVISIONS)
@@ -1366,6 +1367,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         if action == "suspend":
             chat_store.clear_owner(owner_id=account_id)
             chat_store.clear_subject(subject=clerk_subject)
+        if on_admin_lifecycle_change is not None:
+            on_admin_lifecycle_change(account_id, clerk_subject, action)
 
     register_admin_routes(
         app,

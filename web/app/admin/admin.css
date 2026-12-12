@@ -567,6 +567,7 @@
 .admin-support-column {
   max-width: 45rem;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
 }
 
@@ -660,6 +661,7 @@
 .admin-health-root,
 .admin-readiness-root {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
 }
 
@@ -1144,7 +1146,12 @@
 /* A09 Audit workspace */
 .admin-audit-root {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
+}
+
+.admin-audit-results {
+  min-width: 0;
 }
 
 .admin-audit-root > p {
