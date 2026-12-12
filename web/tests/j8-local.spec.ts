@@ -652,7 +652,9 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
   await omarTab2.getByRole('button', { name: 'Find account' }).click();
   await expect(omarTab2.getByRole('region', { name: 'Account record' })).toBeVisible();
 
-  // Rana revokes Omar while both of Omar's A07 tabs hold matched account state
+  // Rana refreshes Staff Access to obtain Omar's updated ETag after re-enrollment, then revokes while both A07 tabs hold matched state
+  await ranaPage.reload();
+  await expect(ranaPage.getByRole('heading', { level: 1, name: 'Staff Access' })).toBeVisible();
   await ranaPage.locator('tr', { hasText: /Staff/ }).first().getByRole('button', { name: /Manage access/ }).click();
   await ranaPage.getByRole('button', { name: 'Revoke admin access' }).click();
   const revokeDialog = ranaPage.getByRole('dialog');
