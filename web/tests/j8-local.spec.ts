@@ -659,7 +659,7 @@ test('J8 full local journey: A01->A02->A04->A05->A06->A08->Staff A07->P07/offlin
   await ranaPage.getByRole('button', { name: 'Revoke admin access' }).click();
   const revokeDialog = ranaPage.getByRole('dialog');
   await submitStepUpModal(revokeDialog, ranaPage, ranaTotp, 'Verify to continue', 'Revoke admin access');
-  await expect(ranaPage.getByText('Access revoked')).toBeVisible();
+  await expect(ranaPage.getByRole('cell', { name: 'Access revoked' })).toBeVisible();
 
   // First Omar tab hits 403 staff_access_revoked -> BroadcastChannel immediately tears down omarTab2 with zero clicks in omarTab2!
   await omarPage.getByRole('button', { name: 'Find account' }).click();
