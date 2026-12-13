@@ -208,7 +208,13 @@ jobs:
       - name: Verify R output, runtime grants and lease fencing
         run: |
           docker compose stop worker
-          docker compose run --build --rm --no-deps worker-test
+          # Mount the reference client read-only so the loopback MCP journey runs instead of skipping.
+          docker compose run --build --rm --no-deps -v "${{ github.workspace }}/ops:/ops:ro" worker-test
+          docker compose run --rm --no-deps -v "${{ github.workspace }}/ops:/ops:ro" worker-test \
+            python -m pytest -v -p no:cacheprovider -rs tests/test_mcp_live_pg.py \
+            -k test_unmodified_reference_client_e2e_over_loopback_tcp \
+            | tee "$RUNNER_TEMP/mcp-live-pg.txt"
+          grep -q 'test_unmodified_reference_client_e2e_over_loopback_tcp PASSED' "$RUNNER_TEMP/mcp-live-pg.txt"
       - name: Verify records, emergency dispatch, and analytics with the authenticated database fixture
         shell: bash
         run: |
