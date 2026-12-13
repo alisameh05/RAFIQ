@@ -2122,6 +2122,55 @@ test('D07 keeps the ready KPI result while an older calculation gains behavior e
   await expect(metrics.getByText('30,000 ms')).toBeVisible();
 });
 
+test('D07 recalculates a ready result that predates confidence distributions', async ({ page }) => {
+  await signInFixture(page, 'd07-confidence-backfill');
+  const record = { ...endedRecord(), analyticsState: 'ready',
+    versions: { catalog: 'fixture-catalog-1', model: 'fixture-model-1', policy: 'fixture-policy-1' } };
+  await summaryFixture(page, record);
+  const statusPath = '/api/v1/sessions/' + record.sessionId + '/analytics';
+  const prior = readyAnalytics(record, [{ code: 'monitoredMs', value: 30000, unit: 'ms', denominator: null }]);
+  const behaviorAnalysis = { breakdown: [{ behavior: 'drowsiness', count: 0, durationMs: 0 }],
+    distribution: { kind: 'individual', sampleSize: 0, samples: [] } };
+  const legacy = { ...prior.result, behaviorAnalysis };
+  const oldJob = randomUUID();
+  const newJob = randomUUID();
+  let starts = 0;
+  let phase: 'legacy' | 'pending' | 'ready' = 'legacy';
+  await page.route(sessionsApi + '/' + record.sessionId + '/analytics', (route) => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    if (route.request().method() === 'POST') {
+      starts += 1;
+      phase = 'pending';
+    }
+    if (phase === 'legacy') return route.fulfill({ json: { ...prior, result: legacy, job: { jobId: oldJob, state: 'ready' }, statusPath } });
+    if (phase === 'pending') return route.fulfill({ json: {
+      state: 'pending', result: null, previousResult: legacy,
+      job: { jobId: newJob, state: 'processing' }, statusPath,
+    } });
+    return route.fulfill({ json: {
+      ...prior, job: { jobId: newJob, state: 'ready' }, statusPath,
+      result: { ...prior.result, behaviorAnalysis: { ...behaviorAnalysis, confidenceDistributions: [
+        { behavior: 'normal', status: 'available', count: 2, min: 0.25, q1: 0.325, median: 0.4, mean: 0.4,
+          q3: 0.475, max: 0.55, bins: [0, 1, 1, 0, 0] },
+        { behavior: 'drowsiness', status: 'available', count: 0, min: null, q1: null, median: null, mean: null,
+          q3: null, max: null, bins: [0, 0, 0, 0, 0] },
+      ] } },
+    } });
+  });
+  await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  const metrics = page.getByRole('region', { name: 'Full-session metrics' });
+  await expect(metrics.getByText('30,000 ms')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Calculate behavior evidence' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Calculate confidence distributions' }).click();
+  expect(starts).toBe(1);
+  await expect(page.getByText('Calculating behavior evidence. Showing the previous validated full-session metrics.')).toBeVisible();
+  await expect(metrics.getByText('30,000 ms')).toBeVisible();
+  phase = 'ready';
+  const table = page.getByRole('table', { name: 'Confidence score distribution statistics' });
+  await expect(table.getByRole('row', { name: /Normal 2 0\.250 0\.325 0\.400 0\.400 0\.475 0\.550 0 1 1 0 0/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Calculate confidence distributions' })).toHaveCount(0);
+});
+
 test('D07 opens the authorized timeline while analytics are loading and rejects a mismatched result', async ({ page }) => {
   await signInFixture(page, 'd07-analytics-scope');
   const record = { ...endedRecord(), analyticsState: 'ready' };

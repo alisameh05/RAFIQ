@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { ConfidenceDistributionsSection } from './confidence-distributions';
 import { behaviorNames, findingReasons, trendNames, type Band, type BehaviorRow,
-  type Overlap, type ReadySnapshot, type TrendMetric } from './overview-contract';
+  type Overlap, type ReadySnapshot, type TimeOfDayBucket, type TrendMetric } from './overview-contract';
 import { coverage, exact, exposure, quantity, ratio, trendValue } from './overview-format';
 import type { Versions } from './session-contract';
 
@@ -155,6 +156,53 @@ function ElapsedRates({ bands }: { bands: Band[] }) {
   </section>;
 }
 
+function clockLabel(hour: number) {
+  return String(hour).padStart(2, '0') + ':00';
+}
+
+function timeOfDayLabel(bucket: TimeOfDayBucket) {
+  return clockLabel(bucket.fromHour) + '–' + clockLabel(bucket.throughHour);
+}
+
+function timeOfDayValue(bucket: TimeOfDayBucket) {
+  if (bucket.incidentRate !== null) return quantity(bucket.incidentRate, 'incidents per monitored hour');
+  return bucket.monitoredMs ? 'Unavailable · No usable observations for the selected behaviors'
+    : 'Unavailable · No monitored exposure';
+}
+
+function timeOfDayEvidence(bucket: TimeOfDayBucket) {
+  return quantity(bucket.monitoredMs / 60_000, 'monitored minutes') + ' · ' + quantity(bucket.monitoredMs, 'ms')
+    + ' · Coverage ' + coverage(bucket) + ' · ' + bucket.sessions + ' contributing sessions'
+    + ' · ' + bucket.observableSessions + ' with usable observations · ' + bucket.incidents + ' recorded incidents';
+}
+
+function TimeOfDayRates({ buckets, timeZone }: { buckets?: TimeOfDayBucket[]; timeZone: string }) {
+  const max = Math.max(0, ...(buckets ?? []).map(bucket => bucket.incidentRate ?? 0));
+  return <section aria-labelledby="overview-time-of-day">
+    <h2 id="overview-time-of-day">Time of day</h2>
+    {!buckets ? <p role="status">Time-of-day patterns are unavailable for this result. Reload the overview to recalculate it.</p> : <>
+      <p>Local clock time in {timeZone}. Monitored time is split where a session crosses a boundary. Each incident counts in the
+        period where it started. Deliberate pauses are excluded.</p>
+      <ol className="overview-bars" aria-label="Time-of-day rates">
+        {buckets.map(bucket => <li key={bucket.fromHour}>
+          <strong>{timeOfDayLabel(bucket)}</strong><span>{timeOfDayValue(bucket)}</span>
+          <Bar value={bucket.incidentRate} max={max} />
+          <small>{timeOfDayEvidence(bucket)}</small>
+        </li>)}
+      </ol>
+      <details><summary>View time-of-day data</summary>
+        <div className="overview-table-scroll" tabIndex={0} role="region" aria-label="Time-of-day data table">
+          <table aria-label="Time-of-day exact values">
+            <thead><tr><th scope="col">Local time</th><th scope="col">Rate</th><th scope="col">Exposure and coverage</th></tr></thead>
+            <tbody>{buckets.map(bucket => <tr key={bucket.fromHour}><th scope="row">{timeOfDayLabel(bucket)}</th>
+              <td>{timeOfDayValue(bucket)}</td><td>{timeOfDayEvidence(bucket)}</td></tr>)}</tbody>
+          </table>
+        </div>
+      </details>
+    </>}
+  </section>;
+}
+
 const findingLabels: Record<TrendMetric, string> = {
   incidentRate: 'Recorded incident rate', warningRate: 'Recorded warning rate', behaviorShare: trendNames.behaviorShare,
 };
@@ -210,6 +258,13 @@ export function OverviewPatterns({ snapshot }: { snapshot: ReadySnapshot }) {
     <BehaviorRanking rows={snapshot.result.behaviors} />
     <BehaviorOverlap snapshot={snapshot} />
     <ElapsedRates bands={snapshot.result.bands} />
+    <TimeOfDayRates buckets={snapshot.result.timeOfDay} timeZone={snapshot.scope.timeZone} />
+    <ConfidenceDistributionsSection
+      distributions={snapshot.result.confidenceDistributions}
+      headingId="overview-confidence"
+      scopeLabel="Selected period · pooled across eligible sessions"
+      tableContainerClassName="overview-table-scroll"
+    />
     <PeriodFindings snapshot={snapshot} />
   </>;
 }

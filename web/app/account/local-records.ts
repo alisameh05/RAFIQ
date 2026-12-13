@@ -1,9 +1,19 @@
 import type { Versions } from './session-contract';
+import type { HeadPoseLabel } from './vision-cues';
 import { BEHAVIOR_CODES, type BehaviorCode } from './vision-frame';
 
 export const LOCAL_ITEM_SCHEMA = 'local-item-1';
 
 export type IntervalStatus = 'usable' | 'observationLoss' | 'deliberatePause';
+export type DatasetBehaviorLabel = 'Normal' | 'Drowsy' | 'Distracted' | 'Using Phone' | 'Eating' | 'Drinking';
+export type DatasetAlertState = 'ON' | 'OFF';
+export type DatasetHeadPose = HeadPoseLabel;
+
+export const DATASET_BEHAVIOR_LABELS: readonly DatasetBehaviorLabel[] = [
+  'Normal', 'Drowsy', 'Distracted', 'Using Phone', 'Eating', 'Drinking',
+];
+export const DATASET_HEAD_POSES: readonly DatasetHeadPose[] = ['Forward', 'Down/Side', 'Left', 'Right'];
+export const DATASET_ALERTS: readonly DatasetAlertState[] = ['ON', 'OFF'];
 
 type Common = {
   itemId: string;
@@ -60,9 +70,19 @@ export type WarningAcknowledgment = Common & {
   atMs: number;
 };
 
+export type DatasetRecord = Common & {
+  kind: 'datasetRecord';
+  atMs: number;
+  behavior: DatasetBehaviorLabel;
+  ear: number | null;
+  headPose: DatasetHeadPose | null;
+  confidence: number;
+  alert: DatasetAlertState;
+};
+
 export type LocalItem =
   | ObservationInterval | Measurement | Detection
-  | Incident | Warning | WarningAcknowledgment;
+  | Incident | Warning | WarningAcknowledgment | DatasetRecord;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CODE = /^[a-z][a-zA-Z0-9]{0,39}$/;
@@ -102,7 +122,8 @@ function isUuidList(value: unknown, minimum: number, maximum: number): value is 
 /** Durable end bound used by the encrypted queue for every item kind. */
 export function endMsOf(item: LocalItem): number | null {
   if (item.kind === 'measurement') return null;
-  return item.kind === 'warning' || item.kind === 'warningAcknowledgment' ? item.atMs : item.endMs;
+  return item.kind === 'warning' || item.kind === 'warningAcknowledgment' || item.kind === 'datasetRecord'
+    ? item.atMs : item.endMs;
 }
 
 function isVersions(value: unknown): value is Versions {
@@ -170,6 +191,21 @@ export function parseLocalItem(value: unknown): LocalItem {
       || !isBound(value.atMs)) fail('Invalid warning acknowledgment');
     return value as unknown as WarningAcknowledgment;
   }
+  if (value.kind === 'datasetRecord') {
+    if (Object.keys(value).length !== 12
+      || !isBound(value.atMs)
+      || typeof value.behavior !== 'string'
+      || !(DATASET_BEHAVIOR_LABELS as readonly string[]).includes(value.behavior)
+      || (value.ear !== null && (typeof value.ear !== 'number' || !Number.isFinite(value.ear)
+        || value.ear < 0 || value.ear > 2))
+      || (value.headPose !== null && (typeof value.headPose !== 'string'
+        || !(DATASET_HEAD_POSES as readonly string[]).includes(value.headPose)))
+      || typeof value.confidence !== 'number' || !Number.isFinite(value.confidence)
+      || value.confidence < 0 || value.confidence > 1
+      || typeof value.alert !== 'string'
+      || !(DATASET_ALERTS as readonly string[]).includes(value.alert)) fail('Invalid dataset record');
+    return value as unknown as DatasetRecord;
+  }
   return fail('Unknown local item kind');
 }
 
@@ -230,4 +266,23 @@ export function makeWarningAcknowledgment(base: ItemBase, warningId: string,
     versions: base.versions, captureTime: new Date().toISOString(), kind: 'warningAcknowledgment',
     warningId, atMs,
   }) as WarningAcknowledgment;
+}
+
+export function makeDatasetRecord(
+  base: ItemBase,
+  fields: {
+    atMs: number;
+    behavior: DatasetBehaviorLabel;
+    ear: number | null;
+    headPose: DatasetHeadPose | null;
+    confidence: number;
+    alert: DatasetAlertState;
+  },
+  id: string = crypto.randomUUID(),
+): DatasetRecord {
+  return parseLocalItem({
+    itemId: id, sessionId: base.sessionId, schemaVersion: LOCAL_ITEM_SCHEMA,
+    versions: base.versions, captureTime: new Date().toISOString(), kind: 'datasetRecord',
+    ...fields,
+  }) as DatasetRecord;
 }

@@ -6,8 +6,9 @@ import { CameraPreview, type CameraReadiness } from './camera-readiness';
 import { EmergencyDispatch, attemptLabel, attemptTime, attemptTimeoutMs, confirmationTimeoutMs, type DispatchStatus } from './emergency-dispatch';
 import { createEmergencyFixture, hasSupervisorAuthorization, type FixtureEmergency } from './emergency-fixture';
 import {
-  makeDetection, makeIncident, makeObservationInterval, makeWarning, makeWarningAcknowledgment,
-  type IntervalStatus, type LocalItem,
+  DATASET_BEHAVIOR_LABELS, makeDatasetRecord, makeDetection, makeIncident, makeObservationInterval,
+  makeWarning, makeWarningAcknowledgment, type DatasetAlertState, type DatasetBehaviorLabel,
+  type DatasetHeadPose, type IntervalStatus, type LocalItem,
 } from './local-records';
 import {
   createIndexedDbPrivateStore, privateStoreCallbacks,
@@ -16,6 +17,7 @@ import {
 import { GateRequest, parseSession, sessionDeviceId, sessionHref, type FinalizationPayload, type SessionRecord } from './session-contract';
 import { deriveCues, syntheticScenarioCues, VisionFrameScheduler, type BehaviorCode, type FrameCues, type SyntheticScenario } from './vision-frame';
 import { deriveLiveHudState } from './live-telemetry';
+import { behaviorLabel, summarizeDriverState } from './vision-cues';
 import { createWarningPolicy, LIVE_OBSERVATION_TIMING, type PolicyEvent, type PolicySnapshot } from './warning-policy';
 import { observeCamera } from './vision-client';
 import { takeVisionHandoff, type VisionHandoff } from './vision-handoff';
@@ -176,6 +178,12 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const liveInterval = useRef<{ atMs: number; status: IntervalStatus; behaviors: BehaviorCode[] }>({
     atMs: 0, status: 'observationLoss', behaviors: [],
   });
+  const lastDatasetSample = useRef<{
+    atMs: number;
+    behavior: DatasetBehaviorLabel;
+    alert: DatasetAlertState;
+    headPose: DatasetHeadPose | null;
+  } | null>(null);
   const lastLiveFrame = useRef<number | null>(null);
   const endingRef = useRef(false);
   const endIntent = useRef<{ endedAt: string; elapsedMs: number; payload?: FinalizationPayload } | null>(null);
@@ -190,6 +198,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const clipCapture = useRef<IncidentClipCapture | null>(null);
   const clipUploadScope = useRef<AbortController | null>(null);
   const clipUploadInFlight = useRef(false);
+  const syncInFlight = useRef<Promise<boolean> | null>(null);
   const clipIncidents = useRef(new Map<string, { behaviors: Set<string>; startMs?: number }>());
   const [recordingWithdrawn, setRecordingWithdrawn] = useState(() => pendingRecordingWithdrawal(accountId));
   const consentRevision = useRef('');
@@ -476,9 +485,6 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       return;
     }
     const cursor = intervalCursor.current;
-    if (cursor.atMs === 0) {
-      cursor.atMs = Math.max(0, nowMs - 1000);
-    }
     if (Math.round(nowMs) <= Math.round(cursor.atMs) || (!force && nowMs - cursor.atMs < 1000)) return;
     const status: IntervalStatus = current.paused
       ? current.pauseReason === 'observationLoss' ? 'observationLoss' : 'deliberatePause'
@@ -493,6 +499,45 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     ));
     cursor.atMs = nowMs;
     cursor.status = status;
+  }
+
+  function enqueueDatasetObservation(current: PolicySnapshot, cues: FrameCues | null, nowMs: number) {
+    const instance = store.current;
+    const session = recordRef.current;
+    if (endingRef.current || !instance || !key.current || !session) return;
+    if (current.paused || !current.viewUsable || !cues?.feedUsable) return;
+    const sessionElapsedMs = Math.max(0, Date.now() - start.current);
+    const atMs = Math.max(0, Math.min(sessionElapsedMs, Math.round(nowMs)));
+    const warningClasses = current.classes.filter((entry) => entry.level > 0);
+    const alert: DatasetAlertState = warningClasses.length > 0 ? 'ON' : 'OFF';
+    let behavior: DatasetBehaviorLabel;
+    if (warningClasses.length > 0) {
+      behavior = behaviorLabel(warningClasses[0].behavior);
+    } else if (cues.telemetry && (DATASET_BEHAVIOR_LABELS as readonly string[]).includes(cues.telemetry.driverState)) {
+      behavior = cues.telemetry.driverState as DatasetBehaviorLabel;
+    } else {
+      const summarized = summarizeDriverState(true, cues.positive).driverState;
+      behavior = summarized === 'Observation Lost' ? 'Normal' : summarized;
+    }
+    const activePositive = current.classes.filter((entry) => entry.positive);
+    const rawConfidence = warningClasses.length > 0
+      ? Math.max(...warningClasses.map((entry) => cues.confidenceByBehavior?.[entry.behavior] ?? cues.confidence))
+      : activePositive.length > 0
+        ? Math.max(...activePositive.map((entry) => cues.confidenceByBehavior?.[entry.behavior] ?? cues.confidence))
+        : cues.confidence;
+    const confidence = Math.max(0, Math.min(1, Number.isFinite(rawConfidence) ? rawConfidence : 0));
+    const rawEar = cues.telemetry?.ear ?? null;
+    const ear = rawEar !== null && Number.isFinite(rawEar) ? Math.max(0, Math.min(2, rawEar)) : null;
+    const headPose = cues.telemetry?.headPose ?? null;
+    const previous = lastDatasetSample.current;
+    if (!previous || behavior !== previous.behavior || alert !== previous.alert
+      || headPose !== previous.headPose || atMs - previous.atMs >= 1_000) {
+      lastDatasetSample.current = { atMs, behavior, alert, headPose };
+      enqueue(makeDatasetRecord(
+        { sessionId, versions: session.versions },
+        { atMs, behavior, ear, headPose, confidence, alert },
+      ));
+    }
   }
 
   function prepareClipCapture(incidentId: string, behaviors: string[], incidentStartMs?: number) {
@@ -607,7 +652,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     }
     showEmergency(next, now);
     if (availability.drowsiness && positive.drowsiness === true && current.viewUsable) {
-      dispatch.current?.observe(capturedAtMs, next.state === 'completed');
+      // EmergencyDispatch measures sample freshness and challenge sequencing on performance.now().
+      dispatch.current?.observe(Math.min(now, monotonicOrigin.current + capturedAtMs), next.state === 'completed');
     }
   }
 
@@ -619,7 +665,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       processing.current = true;
       const frame = {
         frameId: ++frameId.current,
-        capturedAtMs: performance.now(),
+        capturedAtMs: clock(),
         generation: generation.current,
         cues: syntheticScenarioCues(scenario.current),
       };
@@ -634,9 +680,10 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         const latest = results.at(-1);
         if (latest) {
           setLatestCues(latest.cues);
+          enqueueDatasetObservation(current, latest.cues, latest.capturedAtMs);
           evaluateSupervisedEmergency(latest.cues, latest.capturedAtMs, current);
         }
-        enqueueInterval(current, performance.now());
+        enqueueInterval(current, clock());
       }).finally(() => {
         processing.current = false;
       });
@@ -649,9 +696,10 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveFixture, load, cameraClosedForEnd, supervised]);
 
+  // Session time: milliseconds since the server-recorded start, for live and synthetic frames alike.
+  // Observation intervals, events and elapsedMs share this clock so they tile one timeline.
   function clock() {
-    const now = performance.now();
-    return effectiveFixture ? now : Math.max(0, now - monotonicOrigin.current);
+    return Math.max(0, performance.now() - monotonicOrigin.current);
   }
 
   function markMissingFrames(now: number) {
@@ -671,12 +719,13 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     const events = cues.feedUsable ? policy.current.restoreObservation(frame.capturedAtMs) : [];
     events.push(...policy.current.ingest({ ...frame, frameId: ++frameId.current, cues }));
     applyEvents(events);
+    const current = policy.current.snapshot();
     if (events.length === 0) {
-      const current = policy.current.snapshot();
       enqueueInterval(current, frame.capturedAtMs);
       setSnapshot(current);
     }
-    evaluateSupervisedEmergency(cues, frame.capturedAtMs, policy.current.snapshot());
+    enqueueDatasetObservation(current, cues, frame.capturedAtMs);
+    evaluateSupervisedEmergency(cues, frame.capturedAtMs, current);
   });
   const loseObservation = useEffectEvent(() => {
     if (endIntent.current) return;
@@ -778,22 +827,36 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }
 
   async function syncNow(quiet = true, force = false) {
+    if (syncInFlight.current) {
+      if (!force) return syncInFlight.current;
+      await syncInFlight.current;
+    }
     if (!store.current || keyState !== 'ready' || (!force && endingRef.current)) return false;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       if (!quiet) setSyncMessage('Offline. Required records stay encrypted on this device.');
       return false;
     }
+    const run = (async () => {
+      try {
+        const currentStore = store.current;
+        if (!currentStore) return false;
+        const result = await currentStore.flush(accountId, sessionId, deviceId.current, endingRef.current);
+        await refreshCounts();
+        const total = counts.committed + counts.duplicate + result.committed;
+        setSyncMessage(result.remaining === 0
+          ? `${total} required record${total === 1 ? '' : 's'} committed with durable receipts.`
+          : `${result.remaining} required record${result.remaining === 1 ? '' : 's'} waiting for sync.`);
+        return result.remaining === 0;
+      } catch {
+        if (!quiet) setSyncMessage('Sync failed. The encrypted records remain queued for retry.');
+        return false;
+      }
+    })();
+    syncInFlight.current = run;
     try {
-      const result = await store.current.flush(accountId, sessionId, deviceId.current, endingRef.current);
-      await refreshCounts();
-      const total = counts.committed + counts.duplicate + result.committed;
-      setSyncMessage(result.remaining === 0
-        ? `${total} required record${total === 1 ? '' : 's'} committed with durable receipts.`
-        : `${result.remaining} required record${result.remaining === 1 ? '' : 's'} waiting for sync.`);
-      return result.remaining === 0;
-    } catch {
-      if (!quiet) setSyncMessage('Sync failed. The encrypted records remain queued for retry.');
-      return false;
+      return await run;
+    } finally {
+      if (syncInFlight.current === run) syncInFlight.current = null;
     }
   }
 
@@ -882,8 +945,9 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     const controller = endRequest.current = new AbortController();
     try {
       if (!endIntent.current) {
-        const endedAtMs = clock();
-        endIntent.current = { endedAt: new Date().toISOString(), elapsedMs: Math.max(0, Date.now() - start.current) };
+        // The last interval closes at this instant, so the reported elapsed time matches it exactly.
+        const endedAtMs = Math.round(clock());
+        endIntent.current = { endedAt: new Date(start.current + endedAtMs).toISOString(), elapsedMs: endedAtMs };
         if (supervised) showEmergency(emergencyFixture.current.clear('ended'), endedAtMs);
         generation.current += 1;
         scheduler.current.discardGeneration(generation.current);

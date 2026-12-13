@@ -132,7 +132,8 @@ test('returning driver resets a password and signs into the same account again',
   await page.getByRole('button', { name: 'Verify email' }).click();
   const originalId = await originalAccount;
   await page.getByRole('button', { name: 'Sign out' }).click();
-  await page.getByRole('link', { name: 'Sign in', exact: true }).click();
+  // The landing page offers Sign in in both the banner and the entry actions.
+  await page.getByRole('banner').getByRole('link', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Create account' })).toBeVisible();
 

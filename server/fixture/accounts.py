@@ -31,6 +31,7 @@ from fixture.admin_support import SupportLifecycle, SupportLookup, SupportMessag
 from fixture.analytics import analytics_status
 from fixture.analytics_jobs import AnalyticsStart, MAX_START_BYTES, read_analysis, start_analysis
 from fixture.dashboard import dashboard
+from fixture.dataset_export import export_session_csv
 from fixture.personal_overview import PATH as OVERVIEW_PATH, OverviewRequest, overview
 from fixture import benchmark_publication, emergency_dispatch, emergency_dispatch_routes, what_if_routes
 from fixture.study_routes import register as register_study_routes
@@ -1037,18 +1038,29 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         return JSONResponse(value, status_code=202 if started and pending else 200,
                             headers={"Retry-After": "2"} if pending else None)
 
+    @app.get("/api/v1/sessions/{session_id}/export", operation_id="exportSessionDataset")
+    def get_session_export(session_id: str, request: Request,
+                           authorization: Annotated[str | None, Header()] = None):
+        with playback_access(request, authorization) as (connection, owner):
+            name, content = export_session_csv(connection, owner, session_reference(session_id))
+        return Response(content, media_type="text/csv; charset=utf-8", headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        })
+
     @app.get("/api/v1/dashboard", operation_id="getDashboard")
     def get_dashboard(request: Request, authorization: Annotated[str | None, Header()] = None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
         with account_access(engine, identity, settings,
                             supported_revisions=SYNC_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            durable_jobs = settings.local_fixture and schema_revision(connection, "api") in ANALYTICS_SCHEMA_REVISIONS
+            durable_jobs = settings.monitoring_enabled and schema_revision(connection, "api") in ANALYTICS_SCHEMA_REVISIONS
             return dashboard(connection, row["id"], durable_jobs=durable_jobs)
 
     def resolve_overview(request, authorization, overview_request):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
-        if not settings.local_fixture:
+        if not settings.monitoring_enabled:
             raise unavailable()
         with account_access(engine, identity, settings, exclusive=True,
                             supported_revisions=OVERVIEW_SCHEMA_REVISIONS) as (connection, row, conditions):
@@ -1079,7 +1091,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             supported_revisions=SYNC_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             reference = session_reference(session_id)
-            if settings.local_fixture and schema_revision(connection, "api") in ANALYTICS_SCHEMA_REVISIONS:
+            if settings.monitoring_enabled and schema_revision(connection, "api") in ANALYTICS_SCHEMA_REVISIONS:
                 return analytics_response(read_analysis(connection, row["id"], reference))
             return analytics_status(connection, row["id"], reference)
 
@@ -1093,6 +1105,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 yield connection, row["id"]
 
         register_study_routes(app, study_access)
+
+    if settings.monitoring_enabled:
 
         def accept_analysis(request, authorization, session_id, key):
             identity = verified_identity(authorization, settings, request.app.state.clerk)

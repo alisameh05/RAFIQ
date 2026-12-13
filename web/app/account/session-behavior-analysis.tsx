@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { clipBehaviors } from './clip-playback-contract';
+import { ConfidenceDistributionsSection } from './confidence-distributions';
 import type { BehaviorAnalysis } from './evaluation';
 import styles from './session-behavior-analysis.module.css';
 
@@ -78,6 +79,11 @@ export function SessionBehaviorAnalysis({ analysis }: { analysis: BehaviorAnalys
         && <IndividualDurations samples={distribution.samples} />}
       {distribution?.kind === 'binned' && <BinnedDurations bins={distribution.bins} />}
     </section>
+    <ConfidenceDistributionsSection
+      distributions={analysis?.confidenceDistributions}
+      headingId="session-confidence-heading"
+      scopeLabel="Full session"
+    />
   </div>;
 }
 

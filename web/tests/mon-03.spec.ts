@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import {
-  LOCAL_ITEM_SCHEMA, makeDetection, makeMeasurement, makeObservationInterval, parseLocalItem,
+  LOCAL_ITEM_SCHEMA, makeDatasetRecord, makeDetection, makeMeasurement, makeObservationInterval, parseLocalItem,
   type LocalItem,
 } from '../app/account/local-records';
 import { deriveCues, syntheticScenarioCues } from '../app/account/vision-frame';
@@ -73,4 +73,42 @@ test('MON-03 records never carry frames, landmarks or raw detector outputs', () 
   expect(encoded).not.toContain('frame');
   expect(encoded).not.toContain('landmark');
   expect(encoded).not.toContain('image');
+});
+
+test('MON-03 builds and validates structured datasetRecord items with EAR, Head_Pose, and Alert', () => {
+  const normal = makeDatasetRecord(base, {
+    atMs: 500,
+    behavior: 'Normal',
+    ear: 0.312,
+    headPose: 'Forward',
+    confidence: 0.92,
+    alert: 'OFF',
+  });
+  expect(normal).toMatchObject({
+    kind: 'datasetRecord',
+    schemaVersion: LOCAL_ITEM_SCHEMA,
+    atMs: 500,
+    behavior: 'Normal',
+    ear: 0.312,
+    headPose: 'Forward',
+    confidence: 0.92,
+    alert: 'OFF',
+  });
+  expect(parseLocalItem(JSON.parse(JSON.stringify(normal)))).toEqual(normal);
+
+  const drowsy = makeDatasetRecord(base, {
+    atMs: 2500,
+    behavior: 'Drowsy',
+    ear: null,
+    headPose: null,
+    confidence: 0.85,
+    alert: 'ON',
+  });
+  expect(parseLocalItem(JSON.parse(JSON.stringify(drowsy)))).toEqual(drowsy);
+
+  expect(() => parseLocalItem({ ...normal, behavior: 'Unknown' })).toThrow(/Invalid dataset record/);
+  expect(() => parseLocalItem({ ...normal, ear: -0.05 })).toThrow(/Invalid dataset record/);
+  expect(() => parseLocalItem({ ...normal, headPose: 'Back' })).toThrow(/Invalid dataset record/);
+  expect(() => parseLocalItem({ ...normal, confidence: 1.2 })).toThrow(/Invalid dataset record/);
+  expect(() => parseLocalItem({ ...normal, alert: 'YES' })).toThrow(/Invalid dataset record/);
 });

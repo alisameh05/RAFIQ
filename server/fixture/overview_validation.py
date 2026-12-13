@@ -8,6 +8,8 @@ from math import isclose
 from fixture.analytics_worker import EPSILON, require
 
 BANDS = (0, 300_000, 900_000, 1_800_000, 3_600_000)
+DAY_MS = 86_400_000
+TIME_OF_DAY = (0, 21_600_000, 43_200_000, 64_800_000)
 FINDING_METRICS = ("incidentRate", "warningRate", "behaviorShare")
 
 
@@ -121,6 +123,54 @@ def validate_bands(rows, records, behaviors):
                     "observableSessions": observable[start],
                     "coverage": usable[start] / monitored if monitored else None,
                     "incidentRate": incidents[start] / (monitored / 3_600_000) if observable[start] else None}
+        require(set(row) == set(expected) and all(same_number(row[key], value) for key, value in expected.items()))
+
+
+def clock_overlap(start, end, low, high):
+    """Overlap of [start, end) with the local clock window [low, high) on every day it spans."""
+    total = 0
+    day = start // DAY_MS * DAY_MS
+    while day < end:
+        total += max(0, min(end, day + high) - max(start, day + low))
+        day += DAY_MS
+    return total
+
+
+def validate_time_of_day(rows, records, behaviors):
+    require(len(rows) == len(TIME_OF_DAY))
+    bounds = list(zip(TIME_OF_DAY, (*TIME_OF_DAY[1:], DAY_MS), strict=True))
+    exposure, usable, sessions, incidents, observable = (Counter() for _ in range(5))
+    selected = set(behaviors)
+    for record in records:
+        session = record.session
+        local = session["localStartMs"]
+        require(type(local) is int and 0 <= local < DAY_MS)
+        for low, high in bounds:
+            monitored = covered = 0
+            seen = False
+            for interval in session["intervals"]:
+                share = clock_overlap(local + interval["startMs"], local + interval["endMs"], low, high)
+                if interval["state"] != "deliberatePause":
+                    monitored += share
+                if interval["state"] == "usable":
+                    covered += share
+                    seen = seen or bool(share and selected.intersection(interval["observableBehaviors"]))
+            exposure[low] += monitored
+            usable[low] += covered
+            sessions[low] += monitored > 0
+            observable[low] += seen
+        if any(record.class_exposure[code] for code in behaviors):
+            for incident in matching_incidents(session, matching_detection_ids(session, selected)):
+                clock = (local + incident["startMs"]) % DAY_MS
+                incidents[TIME_OF_DAY[bisect_right(TIME_OF_DAY, clock) - 1]] += 1
+
+    for row, (low, high) in zip(rows, bounds, strict=True):
+        monitored = exposure[low]
+        expected = {"fromHour": low // 3_600_000, "throughHour": high // 3_600_000, "monitoredMs": monitored,
+                    "usableMs": usable[low], "sessions": sessions[low], "incidents": incidents[low],
+                    "observableSessions": observable[low],
+                    "coverage": usable[low] / monitored if monitored else None,
+                    "incidentRate": incidents[low] / (monitored / 3_600_000) if observable[low] else None}
         require(set(row) == set(expected) and all(same_number(row[key], value) for key, value in expected.items()))
 
 

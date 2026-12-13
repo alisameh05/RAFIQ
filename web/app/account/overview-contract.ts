@@ -1,5 +1,8 @@
 
 import { GateProblem, type Versions } from './session-contract';
+import { isConfidenceDistributions, type ConfidenceDistribution } from './evaluation';
+
+export type { ConfidenceDistribution } from './evaluation';
 
 export const overviewPath = '/analysis/personal-overview';
 export const behaviorNames = {
@@ -80,6 +83,11 @@ export type Band = {
   fromMs: number; throughMs: number | null; monitoredMs: number; usableMs: number;
   sessions: number; observableSessions: number; incidents: number; coverage: number | null; incidentRate: number | null;
 };
+export const timeOfDayHours = [0, 6, 12, 18];
+export type TimeOfDayBucket = {
+  fromHour: number; throughHour: number; monitoredMs: number; usableMs: number;
+  sessions: number; observableSessions: number; incidents: number; coverage: number | null; incidentRate: number | null;
+};
 export const findingReasons = {
   noPriorWindow: 'There is no bounded prior window for this range.',
   currentNoSessions: 'The selected period has no eligible completed sessions.',
@@ -102,6 +110,8 @@ export type PeriodComparison = {
 type Result = {
   kpis: Kpis; behaviors: BehaviorRow[]; trend: TrendPoint[]; comparison: Comparison[];
   overlaps: Overlap[]; bands: Band[]; periodComparison: PeriodComparison;
+  confidenceDistributions?: ConfidenceDistribution[];
+  timeOfDay?: TimeOfDayBucket[];
   provenance: { methodVersion: string; inputRevision: string; independentRerun: true; observationUnit: 'session' };
 };
 
@@ -194,6 +204,24 @@ function isBand(value: unknown): value is Band {
     && nullableAmount(value.coverage) && (value.observableSessions ? amount(value.incidentRate) : value.incidentRate === null);
 }
 
+function isTimeOfDayBucket(value: unknown): value is TimeOfDayBucket {
+  return record(value) && whole(value.fromHour) && whole(value.throughHour) && value.fromHour < value.throughHour
+    && whole(value.monitoredMs) && whole(value.usableMs) && value.usableMs <= value.monitoredMs
+    && whole(value.sessions) && whole(value.incidents) && whole(value.observableSessions)
+    && value.observableSessions <= value.sessions
+    && (value.monitoredMs ? amount(value.coverage) : value.coverage === null)
+    && (value.observableSessions ? amount(value.incidentRate) : value.incidentRate === null);
+}
+
+function isTimeOfDay(value: unknown): value is TimeOfDayBucket[] {
+  return list(value, isTimeOfDayBucket) && value.length === timeOfDayHours.length
+    && value.every((bucket, index) => bucket.fromHour === timeOfDayHours[index]
+      && bucket.throughHour === (timeOfDayHours[index + 1] ?? 24));
+}
+
+// Version 3 adds time-of-day buckets. Version 2 results remain readable without them.
+const overviewMethods = ['personal-overview-v2', 'personal-overview-v3'];
+
 function isSignedValue(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value));
 }
@@ -219,8 +247,13 @@ function isResult(value: unknown): value is Result {
     && list(value.comparison, isComparison) && list(value.overlaps, isOverlap) && list(value.bands, isBand)
     && value.bands.length === bandStarts.length && value.bands.every((band, index) =>
       band.fromMs === bandStarts[index] && band.throughMs === (bandStarts[index + 1] ?? null))
-    && isPeriodComparison(value.periodComparison) && record(value.provenance) && text(value.provenance.inputRevision)
-    && value.provenance.methodVersion === 'personal-overview-v2' && value.provenance.independentRerun === true
+    && isPeriodComparison(value.periodComparison)
+    && (value.confidenceDistributions === undefined || isConfidenceDistributions(value.confidenceDistributions))
+    && record(value.provenance) && text(value.provenance.inputRevision)
+    && typeof value.provenance.methodVersion === 'string' && overviewMethods.includes(value.provenance.methodVersion)
+    && (value.provenance.methodVersion === 'personal-overview-v2'
+      ? value.timeOfDay === undefined : isTimeOfDay(value.timeOfDay))
+    && value.provenance.independentRerun === true
     && value.provenance.observationUnit === 'session';
 }
 

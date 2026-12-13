@@ -2,22 +2,30 @@
 
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime, timezone
+import json
+import math
 from typing import Annotated, Literal
 from uuid import UUID
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
+from fixture.database import DATASET_ROWS_SCHEMA_REVISIONS, schema_revision
 from fixture.sessions import Label, SessionProblem, Uuid, Versions, owned_session
 
 Token = Annotated[str, Field(min_length=32, max_length=8192)]
 ItemKind = Literal[
     "observationInterval", "measurement", "detection",
-    "incident", "warning", "warningAcknowledgment",
+    "incident", "warning", "warningAcknowledgment", "datasetRecord",
 ]
+DATASET_BEHAVIORS = frozenset(("Normal", "Drowsy", "Distracted", "Using Phone", "Eating", "Drinking"))
+DATASET_HEAD_POSES = frozenset(("Forward", "Down/Side", "Left", "Right"))
+DATASET_ALERTS = frozenset(("ON", "OFF"))
 # Fixture-only symmetric wrap key shared with the browser seam. This is not a
 # production custody design and never appears in private record payloads.
 FIXTURE_WRAP_KEY = b"rafiq-fixture-wrap-key-000000001"
@@ -227,15 +235,99 @@ def unwrap_device_key(connection: Connection, owner: UUID, request: KeyUnwrap) -
     }
 
 
+def unwrap_aes_gcm(wrapped_key: str) -> AESGCM | None:
+    try:
+        return AESGCM(aes_key_unwrap(FIXTURE_WRAP_KEY, decode_token(wrapped_key)))
+    except (InvalidUnwrap, ValueError):
+        return None
+
+
+def decrypt_item_payload(
+    aes_key: AESGCM, owner: UUID, session_id: UUID, device_id: UUID,
+    key_id: UUID, item_id: UUID, encoded_payload: str,
+) -> dict | None:
+    try:
+        envelope = json.loads(decode_token(encoded_payload))
+        iv = decode_token(envelope["iv"])
+        if len(iv) != 12:
+            return None
+        aad = json.dumps({
+            "ownerId": str(owner),
+            "sessionId": str(session_id),
+            "deviceId": str(device_id),
+            "keyId": str(key_id),
+            "itemId": str(item_id),
+        }, separators=(",", ":")).encode("utf-8")
+        decoded = json.loads(aes_key.decrypt(iv, decode_token(envelope["ciphertext"]), aad))
+    except (InvalidTag, ValueError, KeyError, TypeError):
+        return None
+    return decoded if isinstance(decoded, dict) else None
+
+
+def parse_dataset_record_payload(
+    wrapped_key: str, owner: UUID, session_id: UUID, device_id: UUID, key_id: UUID, item: SyncItem,
+) -> dict | None:
+    """Decrypt and validate a client-encrypted datasetRecord item."""
+    aes_key = unwrap_aes_gcm(wrapped_key)
+    if aes_key is None:
+        return None
+    decoded = decrypt_item_payload(aes_key, owner, session_id, device_id, key_id, item.itemId, item.payload)
+    if decoded is None:
+        return None
+    if (decoded.get("itemId") != str(item.itemId)
+            or decoded.get("sessionId") != str(session_id)
+            or decoded.get("kind") != "datasetRecord"
+            or decoded.get("schemaVersion") != "local-item-1"
+            or decoded.get("versions") != item.versions.model_dump()):
+        return None
+    at_ms = decoded.get("atMs")
+    if type(at_ms) is not int or at_ms < 0 or at_ms > 2**53 - 1 or item.endMs != at_ms:
+        return None
+    capture_raw = decoded.get("captureTime")
+    if not isinstance(capture_raw, str) or len(capture_raw) > 40:
+        return None
+    try:
+        recorded_at = datetime.fromisoformat(capture_raw)
+    except ValueError:
+        return None
+    if recorded_at.tzinfo is None or recorded_at.utcoffset() is None:
+        return None
+    behavior = decoded.get("behavior")
+    ear = decoded.get("ear")
+    head_pose = decoded.get("headPose")
+    confidence = decoded.get("confidence")
+    alert = decoded.get("alert")
+    if behavior not in DATASET_BEHAVIORS or alert not in DATASET_ALERTS:
+        return None
+    if ear is not None and (type(ear) not in (int, float) or not math.isfinite(ear) or not 0 <= ear <= 2):
+        return None
+    if head_pose is not None and head_pose not in DATASET_HEAD_POSES:
+        return None
+    if type(confidence) not in (int, float) or not math.isfinite(confidence) or not 0 <= confidence <= 1:
+        return None
+    return {
+        "recorded_at": recorded_at,
+        "at_ms": at_ms,
+        "behavior": behavior,
+        "ear": float(ear) if ear is not None else None,
+        "head_pose": head_pose,
+        "confidence": float(confidence),
+        "alert": alert,
+    }
+
+
 def sync_items(connection: Connection, owner: UUID, session_id: UUID, batch: SyncBatch) -> dict:
     session = owned_session(connection, owner, session_id, for_write=True)
     if session["state"] == "ended":
         raise SessionProblem(409, "session_ended", "This session has ended")
     key = connection.execute(text("""
-        SELECT device_id FROM rafiq_fixture.device_keys WHERE id = :id AND driver_id = :owner
-    """), {"id": batch.keyId, "owner": owner}).scalar_one_or_none()
-    if key is None or key != session["device_id"]:
+        SELECT device_id, wrapped_key FROM rafiq_fixture.device_keys WHERE id = :id AND driver_id = :owner
+    """), {"id": batch.keyId, "owner": owner}).mappings().one_or_none()
+    if key is None or key["device_id"] != session["device_id"]:
         raise SessionProblem(409, "device_key_mismatch", "The key is not bound to this session device")
+    if any(item.kind == "datasetRecord" for item in batch.items):
+        if schema_revision(connection, "api") not in DATASET_ROWS_SCHEMA_REVISIONS:
+            raise SessionProblem(503, "schema_upgrade_required", "Dataset sync requires database schema 0035_dataset_rows")
 
     if batch.ending and session["state"] == "active":
         connection.execute(text("""
@@ -251,8 +343,19 @@ def sync_items(connection: Connection, owner: UUID, session_id: UUID, batch: Syn
             continue
 
         compatible = dict(session["versions"]) == item.versions.model_dump()
-        status = "committed" if compatible else "invalid"
-        detail = None if compatible else "Versions are incompatible with this session"
+        dataset_row = None
+        if not compatible:
+            status, detail = "invalid", "Versions are incompatible with this session"
+        elif item.kind == "datasetRecord":
+            dataset_row = parse_dataset_record_payload(
+                key["wrapped_key"], owner, session_id, key["device_id"], batch.keyId, item,
+            )
+            if dataset_row is None:
+                status, detail = "invalid", "Invalid dataset record payload"
+            else:
+                status, detail = "committed", None
+        else:
+            status, detail = "committed", None
         try:
             with connection.begin_nested():
                 connection.execute(text("""
@@ -266,6 +369,14 @@ def sync_items(connection: Connection, owner: UUID, session_id: UUID, batch: Syn
                     "schema": item.schemaVersion, "versions": item.versions.model_dump_json(),
                     "payload": item.payload, "end_ms": item.endMs,
                 })
+                if dataset_row is not None:
+                    connection.execute(text("""
+                        INSERT INTO rafiq_fixture.session_dataset_rows (
+                            item_id, session_id, driver_id, recorded_at, at_ms, behavior, ear, head_pose, confidence, alert
+                        ) VALUES (
+                            :id, :session, :owner, :recorded_at, :at_ms, :behavior, :ear, :head_pose, :confidence, :alert
+                        ) ON CONFLICT (item_id) DO NOTHING
+                    """), {"id": item.itemId, "session": session_id, "owner": owner, **dataset_row})
                 durable = connection.execute(text("""
                     INSERT INTO rafiq_fixture.sync_receipts (item_id, session_id, driver_id, status, detail)
                     VALUES (:id, :session, :owner, :status, :detail)

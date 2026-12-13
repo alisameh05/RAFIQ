@@ -1,3 +1,7 @@
+sum_metric <- function(rows, metric) {
+  sum(vapply(rows, function(row) if (is.null(row[[metric]])) 0 else row[[metric]], numeric(1)))
+}
+
 overview_pairs <- function(behaviors) {
   if (length(behaviors) < 2L) return(list())
   combn(behaviors, 2L, simplify = FALSE)
@@ -77,6 +81,57 @@ pool_bands <- function(rows) {
     list(fromMs = band_starts[index], throughMs = if (is.finite(band_ends[index])) band_ends[index],
          monitoredMs = monitored, usableMs = usable, incidents = incidents, observableSessions = observable,
          sessions = sum_metric(in_band, "sessions"), coverage = if (monitored > 0) usable / monitored,
+         incidentRate = if (observable > 0) incidents / (monitored / 3600000))
+  })
+}
+
+# Local time-of-day buckets: 00:00-06:00, 06:00-12:00, 12:00-18:00 and
+# 18:00-24:00 in the displayed time zone. localStartMs is the session start's
+# offset from local midnight, so interval offsets map to wall-clock positions.
+day_ms <- 86400000
+time_of_day_starts <- c(0, 21600000, 43200000, 64800000)
+time_of_day_ends <- c(time_of_day_starts[-1], day_ms)
+
+clock_overlap <- function(from, to, lo, hi) {
+  if (to <= from) return(0)
+  days <- seq(floor(from / day_ms), floor((to - 1) / day_ms)) * day_ms
+  sum(pmax(0, pmin(to, days + hi) - pmax(from, days + lo)))
+}
+
+session_time_of_day <- function(session, observed) {
+  local_start <- session$localStartMs
+  if (!is.numeric(local_start) || length(local_start) != 1L || !is.finite(local_start) ||
+      local_start < 0 || local_start >= day_ms || local_start != floor(local_start)) {
+    stop("localStartMs must be an integer offset within one local day")
+  }
+  intervals <- session$intervals
+  start <- vapply(intervals, `[[`, numeric(1), "startMs") + local_start
+  end <- vapply(intervals, `[[`, numeric(1), "endMs") + local_start
+  state <- vapply(intervals, `[[`, character(1), "state")
+  observable <- vapply(intervals, function(interval) length(interval$observableBehaviors) > 0, logical(1))
+  incident_clock <- (vapply(session$incidents, `[[`, numeric(1), "startMs") + local_start) %% day_ms
+  counts <- if (observed) tabulate(findInterval(incident_clock, time_of_day_starts), nbins = length(time_of_day_starts)) else
+    rep(0L, length(time_of_day_starts))
+  lapply(seq_along(time_of_day_starts), function(index) {
+    exposure <- mapply(clock_overlap, start, end,
+                       MoreArgs = list(lo = time_of_day_starts[index], hi = time_of_day_ends[index]))
+    monitored <- sum(exposure[state != "deliberatePause"])
+    list(monitoredMs = monitored, usableMs = sum(exposure[state == "usable"]),
+         incidents = counts[index], sessions = as.integer(monitored > 0),
+         observableSessions = as.integer(any(exposure[observable] > 0)))
+  })
+}
+
+pool_time_of_day <- function(rows) {
+  lapply(seq_along(time_of_day_starts), function(index) {
+    in_bucket <- lapply(rows, function(row) row$timeOfDay[[index]])
+    monitored <- sum_metric(in_bucket, "monitoredMs")
+    usable <- sum_metric(in_bucket, "usableMs")
+    incidents <- sum_metric(in_bucket, "incidents")
+    observable <- sum_metric(in_bucket, "observableSessions")
+    list(fromHour = time_of_day_starts[index] / 3600000, throughHour = time_of_day_ends[index] / 3600000,
+         monitoredMs = monitored, usableMs = usable, incidents = incidents, observableSessions = observable,
+         sessions = sum_metric(in_bucket, "sessions"), coverage = if (monitored > 0) usable / monitored,
          incidentRate = if (observable > 0) incidents / (monitored / 3600000))
   })
 }

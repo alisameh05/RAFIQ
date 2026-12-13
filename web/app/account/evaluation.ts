@@ -10,10 +10,26 @@ export type AnalyticsStatus = {
   statusPath?: string;
 };
 
+export type ConfidenceCategory = 'normal' | 'drowsiness' | 'distraction' | 'phoneUse' | 'eating' | 'drinking';
+
+export type ConfidenceDistribution = {
+  behavior: ConfidenceCategory;
+  status: 'available' | 'unavailable';
+  count: number | null;
+  min: number | null;
+  q1: number | null;
+  median: number | null;
+  mean: number | null;
+  q3: number | null;
+  max: number | null;
+  bins: number[] | null;
+};
+
 export type BehaviorAnalysis = {
   breakdown: Array<{ behavior: string; count: number | null; durationMs: number | null }>;
   distribution: { kind: 'individual'; sampleSize: number; samples: Array<{ behavior: string; durationMs: number }> }
     | { kind: 'binned'; sampleSize: number; bins: Array<{ behavior: string; counts: number[] }> };
+  confidenceDistributions?: ConfidenceDistribution[] | null;
 };
 
 export type ValidatedAnalytics = {
@@ -79,9 +95,43 @@ function whole(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max;
 }
 
+function score(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+const CONFIDENCE_CATEGORIES = new Set<string>([
+  'normal', 'drowsiness', 'distraction', 'phoneUse', 'eating', 'drinking',
+]);
+
+export function isConfidenceDistributions(value: unknown): value is ConfidenceDistribution[] {
+  if (!Array.isArray(value) || value.length > 6) return false;
+  const seen = new Set<string>();
+  for (const row of value) {
+    if (!record(row) || typeof row.behavior !== 'string' || !CONFIDENCE_CATEGORIES.has(row.behavior)
+      || seen.has(row.behavior)) return false;
+    seen.add(row.behavior);
+    if (row.status === 'unavailable') {
+      if (row.count !== null || row.bins !== null
+        || ['min', 'q1', 'median', 'mean', 'q3', 'max'].some((field) => row[field] !== null)) return false;
+      continue;
+    }
+    if (row.status !== 'available' || !whole(row.count)
+      || !Array.isArray(row.bins) || row.bins.length !== 5 || !row.bins.every((bin) => whole(bin))
+      || row.bins.reduce((total, bin) => total + bin, 0) !== row.count) return false;
+    if (row.count === 0) {
+      if (['min', 'q1', 'median', 'mean', 'q3', 'max'].some((field) => row[field] !== null)) return false;
+    } else if (['min', 'q1', 'median', 'mean', 'q3', 'max'].some((field) => !score(row[field]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isBehaviorAnalysis(value: unknown, behaviors: string[]) {
   if (!record(value) || !Array.isArray(value.breakdown) || value.breakdown.length !== behaviors.length
     || !record(value.distribution)) return false;
+  if (value.confidenceDistributions !== undefined && value.confidenceDistributions !== null
+    && !isConfidenceDistributions(value.confidenceDistributions)) return false;
   const counts = new Map<string, number>();
   for (const [index, row] of value.breakdown.entries()) {
     if (!record(row) || row.behavior !== behaviors[index]) return false;

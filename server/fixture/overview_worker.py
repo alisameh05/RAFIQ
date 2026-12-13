@@ -2,23 +2,40 @@
 """Run and validate the durable Personal Overview computation."""
 
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 import subprocess
 from time import monotonic
 from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from sqlalchemy import text
 
 from fixture.analytics_jobs import FORMAT_VERSION, canonical
-from fixture.analytics_worker import bounded_int, prepare, require, run_r
+from fixture.analytics_worker import (
+    bounded_int, extract_confidence_scores, prepare, require, run_r, validate_confidence_distributions,
+)
 from fixture.overview_validation import (matching_detection_ids, matching_incidents, same_number, split_windows,
-                                         validate_bands, validate_overlaps, validate_period_comparison)
+                                         validate_bands, validate_overlaps, validate_period_comparison,
+                                         validate_time_of_day)
 from fixture.personal_overview import METHOD
 
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "personal_overview.R"
 OVERVIEW_TIMEOUT_SECONDS = 22
+# The worker spools the R input in its 64 MiB /tmp. Bound the whole stream so an
+# oversized scope fails once, without retries, instead of exhausting that space.
+MAX_OVERVIEW_INPUT_BYTES = 32 * 1024 * 1024
+
+
+def local_clock_ms(started_at: str, zone: str) -> int:
+    """Milliseconds since local midnight at the session start in the displayed zone."""
+    moment = datetime.fromisoformat(started_at)
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError("Session start must carry an offset")
+    local = moment.astimezone(ZoneInfo(zone))
+    return ((local.hour * 60 + local.minute) * 60 + local.second) * 1000 + local.microsecond // 1000
 
 
 class OverviewSource(NamedTuple):
@@ -80,14 +97,26 @@ def validate_overview(response, revision, scope, records):
     require(set(response) == {*envelope, "result"} and all(response[key] == value for key, value in envelope.items()))
     result = response["result"]
     behaviors = scope["behaviors"]
-    require(set(result) == {"kpis", "behaviors", "trend", "comparison", "overlaps", "bands", "periodComparison"})
+    require(set(result) == {"kpis", "behaviors", "trend", "comparison", "overlaps", "bands", "timeOfDay",
+                            "periodComparison", "confidenceDistributions"})
     records, prior = split_windows(scope, records)
     validate_kpis(result["kpis"], records, behaviors)
     validate_period_comparison(result["periodComparison"], result["kpis"], scope["prior"], records, prior,
                                behaviors, validate_kpis)
     validate_overlaps(result["overlaps"], records, behaviors)
     validate_bands(result["bands"], records, behaviors)
+    validate_time_of_day(result["timeOfDay"], records, behaviors)
     validate_breakdown(result["behaviors"], records, behaviors)
+    pooled_scores = {cat: [] for cat in ["normal", *behaviors]}
+    for record in records:
+        per_session = extract_confidence_scores(record.session, behaviors)
+        for cat, vals in per_session.items():
+            pooled_scores[cat].extend(vals)
+    eligible = {
+        "normal": any(record.usable_ms > 0 for record in records),
+        **{b: any(record.class_exposure[b] > 0 for record in records) for b in behaviors},
+    }
+    validate_confidence_distributions(result["confidenceDistributions"], pooled_scores, eligible, behaviors)
     by_day = defaultdict(list)
     for record in records:
         by_day[record.session["localDate"]].append(record)
@@ -109,10 +138,13 @@ def validate_overview(response, revision, scope, records):
 def calculate_overview(rows, runner=run_r):
     deadline = monotonic() + OVERVIEW_TIMEOUT_SECONDS
     revision, scope = rows[0].overview_revision, rows[0].overview_scope
+    zone = scope["timeZone"]
+    require(type(zone) is str)
     records = []
     for row in rows:
         source = OverviewSource(*prepare(row.snapshot, row.input_revision, row.scope))
         source.session["localDate"] = row.local_day.isoformat()
+        source.session["localStartMs"] = local_clock_ms(source.session["startedAt"], zone)
         records.append(source)
     request = {
         "schemaVersion": FORMAT_VERSION, "kind": "personalOverview", "methodVersion": METHOD,
@@ -129,7 +161,8 @@ def calculate_overview(rows, runner=run_r):
             for session, *_ in records:
                 yield canonical(session).encode() + b"\n"
 
-        return validate_overview(runner(frames(), remaining, script=R_SCRIPT), revision, scope, records)
+        return validate_overview(runner(frames(), remaining, script=R_SCRIPT, max_total_bytes=MAX_OVERVIEW_INPUT_BYTES),
+                                 revision, scope, records)
 
     first, second = run(), run()
     # R is deterministic for this scope. Require matching output at full serialized precision.

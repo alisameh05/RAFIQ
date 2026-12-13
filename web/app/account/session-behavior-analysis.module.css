@@ -30,7 +30,8 @@
 }
 .breakdown strong {
   grid-column: 3;
-  white-space: nowrap;
+  /* The auto track keeps one line when space allows; wrapping also covers 400% page zoom, which keeps desktop media queries. */
+  overflow-wrap: anywhere;
 }
 .track, .dotTrack, .binTrack {
   display: block;
@@ -60,7 +61,7 @@
   justify-content: space-between;
   font-variant-numeric: tabular-nums;
 }
-.table { overflow-x: auto; }
+.table { min-inline-size: 0; max-inline-size: 100%; overflow-x: auto; }
 .table table { border-collapse: collapse; inline-size: 100%; }
 .table th, .table td { padding: 0.45rem; text-align: start; }
 .table tbody tr + tr { border-block-start: 1px solid rgb(187 186 166 / 26%); }
@@ -73,3 +74,17 @@
 }
 .binTrack > .bar { inline-size: 100%; min-block-size: 0; }
 .emergency { background: #0e100f; color: #fffce1; border-style: dashed; border-radius: 0; }
+@media (max-width: 32rem) {
+  .breakdown > li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .breakdown .track, .breakdown .dotTrack {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .breakdown strong {
+    grid-column: 2;
+    grid-row: 1;
+    text-align: end;
+  }
+}

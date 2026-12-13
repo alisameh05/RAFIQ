@@ -44,6 +44,7 @@ PRIVATE_DRIVER_TABLES = (
     "sessions",
     "device_keys",
     "session_items",
+    "session_dataset_rows",
     "sync_receipts",
     "analytics_results",
     "session_incidents",
