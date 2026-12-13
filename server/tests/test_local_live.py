@@ -1,5 +1,6 @@
 """Tests at the highest observable seams for the `local-live` runtime profile."""
 
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -20,6 +21,16 @@ from fixture.emergency_dispatch import LiveEmergencyRecipient
 from fixture.emergency_receipts import ResendChannel
 from fixture.resend_alert import ResendAlert
 from fixture.storage import StorageDenied, StorageUnavailable, SupabaseClipStorage
+
+
+@dataclass(frozen=True)
+class ClockedLiveRecipient(LiveEmergencyRecipient):
+    """Live allowlist with a test clock that can skip the cancellation countdown."""
+
+    skew: list = field(default_factory=lambda: [timedelta(0)])
+
+    def now(self) -> datetime:
+        return datetime.now(timezone.utc) + self.skew[0]
 
 LOCAL_WEB = "http://127.0.0.1:3000"
 CLERK_DEV_ISSUER = "https://rafiq-dev.clerk.accounts.dev"
@@ -274,13 +285,14 @@ def test_local_live_clips_use_private_supabase_storage_and_resend_dispatch(monke
             """), {"conditions": json.dumps(CONDITIONS)})
             conn.execute(text("UPDATE rafiq_fixture.emergency_channel_qualification SET status = 'eligible' WHERE channel = 'email'"))
 
+        inbox = ResendInbox()
         with (
             httpx.Client(transport=httpx.MockTransport(clerk_handler), base_url="https://api.clerk.com/v1/") as clerk_http,
             httpx.Client(transport=httpx.MockTransport(storage_handler)) as storage_http,
-            ResendInbox() as inbox,
+            inbox.http,
         ):
             clip_storage = SupabaseClipStorage(SUPABASE_ORIGIN, SUPABASE_SECRET, "rafiq-clips", client=storage_http)
-            live_recipient = LiveEmergencyRecipient(frozenset({"approved-test@example.net"}))
+            live_recipient = ClockedLiveRecipient(frozenset({"approved-test@example.net"}))
             resend_channel = ResendChannel(inbox.alert, callback_engine, RESEND_TEST_SECRET)
             app = create_account_app(
                 settings,
@@ -360,63 +372,54 @@ def test_local_live_clips_use_private_supabase_storage_and_resend_dispatch(monke
                 assert client.get(f"/api/v1/clips/{clip_id}/content", headers=headers_a).status_code == 404
 
                 # Emergency email contact: unapproved recipient denied, approved recipient accepted via Resend + confirmed via webhook.
-                bad_contact_id = str(uuid4())
-                assert client.put(f"/api/v1/emergency/contacts/{bad_contact_id}", headers=headers_a, json={
-                    "name": "Unapproved", "email": "stranger@example.net",
-                }).status_code == 201
-                seq_resp = client.put(f"/api/v1/sessions/{session_id}/emergency/sequences/{uuid4()}", headers=headers_a, json={
+                seq_id = str(uuid4())
+                opened = client.put(f"/api/v1/sessions/{session_id}/emergency/sequences/{seq_id}", headers=headers_a, json={
                     "monitoringTabId": tab_id, "incidentId": incident_id,
                 })
-                assert seq_resp.status_code == 200
-                assert client.delete(f"/api/v1/emergency/contacts/{bad_contact_id}", headers=headers_a).status_code == 204
-
-                good_contact_id = str(uuid4())
-                assert client.put(f"/api/v1/emergency/contacts/{good_contact_id}", headers=headers_a, json={
+                assert opened.status_code == 200, opened.json()
+                bad_contact_id, good_contact_id = str(uuid4()), str(uuid4())
+                bad_contact = client.put(f"/api/v1/emergency/contacts/{bad_contact_id}", headers=headers_a, json={
+                    "name": "Unapproved", "email": "stranger@example.net",
+                })
+                assert bad_contact.status_code == 201
+                good_contact = client.put(f"/api/v1/emergency/contacts/{good_contact_id}", headers=headers_a, json={
                     "name": "Approved Test", "email": "approved-test@example.net",
-                }).status_code == 201
-                seq_id = str(uuid4())
-                seq = client.put(f"/api/v1/sessions/{session_id}/emergency/sequences/{seq_id}", headers=headers_a, json={
-                    "monitoringTabId": tab_id, "incidentId": incident_id,
-                }).json()
-                target = {
-                    "monitoringTabId": tab_id,
-                    "sequenceId": seq_id,
-                    "contactId": good_contact_id,
-                    "destinationVersion": seq["attempts"][0]["destinationVersion"] if seq["attempts"] else str(uuid4()),
-                    "channel": "email",
-                    "countdownStartedAt": seq["countdownStartedAt"],
-                }
-                settings_resp = client.get("/api/v1/emergency/settings", headers=headers_a).json()
-                target["destinationVersion"] = settings_resp["contacts"][0]["destinationVersion"]
-                # Advance past cancellation window via DB update for deterministic test.
-                with migrate.begin() as conn:
-                    conn.execute(text("""
-                        UPDATE rafiq_fixture.emergency_sequences
-                        SET started_at = started_at - interval '20 seconds'
-                        WHERE id = :seq
-                    """), {"seq": seq_id})
-                seq_ready = client.get(f"/api/v1/sessions/{session_id}/emergency/sequences/{seq_id}", headers=headers_a).json()
-                target["countdownStartedAt"] = seq_ready["countdownStartedAt"]
+                })
+                assert good_contact.status_code == 201
+                # Move the dispatch clock past the cancellation countdown instead of editing rows.
+                live_recipient.skew[0] = timedelta(seconds=15)
+                base = {"monitoringTabId": tab_id, "sequenceId": seq_id, "channel": "email",
+                        "countdownStartedAt": opened.json()["countdownStartedAt"]}
+                refused = client.post(f"/api/v1/sessions/{session_id}/emergency/confirmation", headers=headers_a, json={
+                    **base, "contactId": bad_contact_id, "destinationVersion": bad_contact.json()["destinationVersion"],
+                })
+                assert refused.status_code == 409, refused.json()
+                assert inbox.messages == []
+                target = {**base, "contactId": good_contact_id,
+                          "destinationVersion": good_contact.json()["destinationVersion"]}
                 prep = client.post(f"/api/v1/sessions/{session_id}/emergency/confirmation", headers=headers_a, json=target)
-                assert prep.status_code == 200
+                assert prep.status_code == 200, prep.json()
                 attempt = client.post(f"/api/v1/sessions/{session_id}/emergency/attempts", headers=headers_a, json={
                     "challenge": prep.json()["challenge"],
                     "target": target,
-                    "observedAt": datetime.now(timezone.utc).isoformat(),
+                    "observedAt": live_recipient.now().isoformat(),
                     "usableCamera": True,
                     "supervisorAuthorized": True,
                     "qualifyingDrowsiness": True,
                     "uncanceled": True,
                     "location": None,
                 })
-                assert attempt.status_code == 202
+                assert attempt.status_code == 202, attempt.json()
                 assert attempt.json()["state"] == "accepted"
                 assert len(inbox.messages) == 1
-                assert resend_receipt(client, inbox.messages[0], "email.delivered", datetime.now(timezone.utc)).status_code == 200
+                assert resend_receipt(client, inbox.messages[0], "email.delivered", live_recipient.now()).status_code == 200
                 saved = client.get(f"/api/v1/sessions/{session_id}/emergency/attempts", headers=headers_a,
                                    params={"incidentId": incident_id}).json()["attempts"][0]
                 assert saved["state"] == "delivered"
     finally:
+        with migrate.begin() as conn:
+            conn.execute(text("DELETE FROM rafiq_fixture.controlled_use_publication"))
+            conn.execute(text("UPDATE rafiq_fixture.emergency_channel_qualification SET status = 'notQualified'"))
         migrate.dispose()
         api_engine.dispose()
         callback_engine.dispose()
