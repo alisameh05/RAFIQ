@@ -524,7 +524,7 @@
 .session-history li a { align-self: start; }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-status, .live-status .warning-cue { transition: none; animation: none; }
+  .live-status, .live-status *, .live-telemetry, .live-telemetry * { transition: none; animation: none; }
 }
 
 .session-detail { min-inline-size: 0; }

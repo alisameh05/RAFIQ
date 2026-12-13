@@ -60,48 +60,9 @@ jobs:
           curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 "$RAFIQ_STUDY_TRACE_TEST_ORIGIN/healthz"
           curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 "$RAFIQ_STUDY_TRACE_DISABLED_TEST_ORIGIN/healthz"
           npm run test:e2e -- study-trace.spec.ts --output=test-results/study-trace
-      - name: Verify local-live D02 cpu-v1 vision verification
+      - name: Verify local-live D02 to D03 browser vision, telemetry and observation-loss recovery
         working-directory: web
-        run: |
-          node -e '
-            const { spawn } = require("node:child_process");
-            const { createPublicKey, generateKeyPairSync } = require("node:crypto");
-            const { privateKey } = generateKeyPairSync("rsa", {
-              modulusLength: 2048,
-              privateKeyEncoding: { type: "pkcs8", format: "pem" },
-              publicKeyEncoding: { type: "spki", format: "pem" },
-            });
-            const pubKey = createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString();
-            const origin = "http://localhost:3135";
-            const srv = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "localhost", "--port", "3135"], {
-              env: {
-                ...process.env,
-                RAFIQ_MODE: "local-live",
-                RAFIQ_MONITORING_FIXTURE: "1",
-                RAFIQ_ACCOUNT_ENTRY: "true",
-                RAFIQ_ACCOUNT_API_ORIGIN: "https://accounts.example.test",
-                RAFIQ_CLERK_PROFILE_ENABLED: "true",
-                RAFIQ_WEB_ORIGIN: origin,
-                CLERK_SECRET_KEY: "sk_fixture-only",
-                CLERK_JWT_KEY: pubKey,
-                NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_" + Buffer.from("clerk.example.test$").toString("base64"),
-                NEXT_TELEMETRY_DISABLED: "1",
-                CLERK_TELEMETRY_DISABLED: "1",
-              },
-              stdio: "inherit",
-            });
-            (async () => {
-              for (let i = 0; i < 40; i++) {
-                try { const r = await fetch(origin + "/healthz"); if (r.ok) break; } catch {}
-                await new Promise((r) => setTimeout(r, 250));
-              }
-              const pw = spawn("npx", ["playwright", "test", "vision-upgrade.spec.ts", "--output=test-results/local-live-cv"], {
-                env: { ...process.env, RAFIQ_LOCAL_LIVE_ORIGIN: origin, RAFIQ_LOCAL_CLERK_KEY: privateKey, RAFIQ_LANDING_PENDING_ORIGIN: "" },
-                stdio: "inherit",
-              });
-              pw.on("exit", (code) => { srv.kill(); process.exit(code ?? 1); });
-            })().catch((err) => { console.error(err); srv.kill(); process.exit(1); });
-          '
+        run: node scripts/local-live-e2e.mjs vision-upgrade.spec.ts --output=test-results/local-live-cv
       - name: Verify the gated landing film and accessible media fallback
         working-directory: web
         env:

@@ -19,6 +19,16 @@ The automated suite verifies without requiring a physical webcam:
 4. **D02/D03 `local-live` default & telemetry HUD (`web/tests/vision-upgrade.spec.ts`):**
    - Verifies `RAFIQ_MODE=local-live` forces `monitoringFixtureEnabled === false` even if `RAFIQ_MONITORING_FIXTURE=1`, verifying `cpu-v1` in D02 without synthetic fixtures.
    - Verifies D03 displays live driver state, EAR, blink rate, Head Pose, confidence, object detector backend, audio alert toggle, observation-loss pause, and manual resume.
+   - Verifies local records accept the 64-character `cpu-v1` bundle SHA-256 as `versions.model`, matching the session contract and server limit.
+5. **`local-live` D02 → D03 browser E2E (`web/scripts/local-live-e2e.mjs` + `web/tests/vision-upgrade.spec.ts`):**
+   - Starts the built app with `RAFIQ_MODE=local-live` and `RAFIQ_MONITORING_FIXTURE=1`, then runs Chromium against a synthetic textured `getUserMedia` canvas stream. No physical webcam is used.
+   - The real `vision.worker.ts` initializes the verified `cpu-v1` bundle, runs the D02 framing check, and analyzes sampled D03 frames, where it reports `yolox` and completed object inference. Because CI has no real face, D02 framing replies and per-frame D03 cues are scripted. Camera-cover frames pass through the real worker, so its dark-frame rejection drives observation loss.
+   - Verifies the admitted session pins `versions.model` to the `vision-bundle-pin.json` SHA-256 and that D03 takes over the handed-off `{ client, stream }`. D03 then shows on-device camera analysis with no synthetic cue controls.
+   - Verifies the `.live-telemetry` HUD fields, `Enable audio alerts` / `Mute audio alerts` with `Warning audio` updates, and a `Drowsiness` warning. Covering the camera produces `Observation Lost` / `Observation-loss pause`. `Resume monitoring` stays disabled until the view is restored and then resumes manually. `End session` finalizes with committed required records.
+   - Verifies passive supervised motion (`rafiq-fixture-motion` = `true`) removes `.live-telemetry` and interactive controls while `.live-status` keeps showing the warning.
+   - Verifies `prefers-reduced-motion: reduce` leaves `.live-status` and `.live-telemetry` with no transitions or animations while the warning and telemetry stay steady.
+6. **Browser worker NanoDet fallback (`web/tests/vision-upgrade.spec.ts`, `/vision/verification`):**
+   - In Chromium, the shipped worker first reports `detector: "yolox"`. When the worker receives an incompatible `yoloModel` buffer alongside the verified `nanodet.onnx`, it reports `detector: "nanodet"` with `completed.objects === true` on the `nanodet-phone.png` fixture.
 
 ## Manual Laptop Webcam Verification Checklist (Pending Hardware Run)
 

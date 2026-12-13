@@ -1,4 +1,4 @@
-import { createHash, sign } from 'node:crypto';
+import { createHash, randomUUID, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
@@ -6,6 +6,7 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 import { env } from 'onnxruntime-web/wasm';
 import { isLocalLiveMode, monitoringFixtureEnabled } from '../app/account-entry/runtime-mode';
 import { deriveLiveHudState } from '../app/account/live-telemetry';
+import { makeObservationInterval, parseLocalItem } from '../app/account/local-records';
 import { verifyVisionAssets, visionAssetRoles } from '../app/account/vision-assets';
 import bundlePin from '../app/account/vision-bundle-pin.json';
 import {
@@ -446,6 +447,17 @@ test('local-live runtime never silently defaults to synthetic fixtures and D03 H
   expect(hysteresisHud.confidenceDisplay).toBe('0%');
 });
 
+test('local records accept the 64-character cpu-v1 bundle digest as the session model version', () => {
+  // Live sessions pin versions.model to the bundle SHA-256; the server and session contract allow 64 characters.
+  const versions = { catalog: 'rafiq-phase2-catalog-1', model: bundlePin.sha256, policy: 'rafiq-phase2-policy-1' };
+  expect(versions.model).toHaveLength(64);
+  const sessionId = randomUUID();
+  const interval = makeObservationInterval({ sessionId, versions }, 0, 1_000, 'usable', ['drowsiness', 'distraction']);
+  expect(parseLocalItem(JSON.parse(JSON.stringify(interval)))).toEqual(interval);
+  expect(() => makeObservationInterval({ sessionId, versions: { ...versions, model: 'a'.repeat(65) } }, 0, 1_000, 'usable', []))
+    .toThrow('Invalid local item envelope');
+});
+
 async function installSyntheticCamera(page: Page) {
   await page.addInitScript(() => {
     const originalContext = HTMLCanvasElement.prototype.getContext;
@@ -486,6 +498,9 @@ async function routeMonitoringApi(page: Page, origin: string) {
   const headers = { ...corsHeaders, 'access-control-allow-origin': origin };
   const sessions = new Map<string, Record<string, unknown>>();
   const sessionDevices = new Map<string, string>();
+  const sessionModes = new Map<string, string>();
+  const admissions: Array<Record<string, unknown>> = [];
+  const finalizations: Array<Record<string, unknown>> = [];
   await page.route(api + '/**', async (route: Route) => {
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers, body: '' });
     const url = new URL(route.request().url());
@@ -503,6 +518,7 @@ async function routeMonitoringApi(page: Page, origin: string) {
         destination: url.searchParams.get('destination'), accountId: 'acc-hud',
         acceptedVersion: 'controlled-use-1', sessionId: sid,
         deviceId: sessionDevices.get(sid), state: sessions.get(sid)?.state ?? 'active',
+        ...(sessionModes.has(sid) ? { operatingMode: sessionModes.get(sid) } : {}),
       } });
     }
     if (path === '/api/v1/account/preferences') {
@@ -528,6 +544,9 @@ async function routeMonitoringApi(page: Page, origin: string) {
       if (route.request().method() === 'PUT' && !match[2]) {
         const body = route.request().postDataJSON() as Record<string, unknown>;
         sessionDevices.set(sid, String(body.deviceId ?? ''));
+        const readiness = body.readiness as { operatingMode?: string } | undefined;
+        if (readiness?.operatingMode) sessionModes.set(sid, readiness.operatingMode);
+        admissions.push(body);
         const rec = {
           sessionId: sid, startedAt: body.startedAt, endedAt: null,
           state: 'active', analyticsState: 'pending', lastDurableObservationMs: null, versions: body.versions,
@@ -542,6 +561,13 @@ async function routeMonitoringApi(page: Page, origin: string) {
           receipts: (body.items ?? []).map((item) => ({ itemId: item.itemId, status: 'committed', detail: null, durableAt: new Date().toISOString() })),
         } });
       }
+      if (route.request().method() === 'PUT' && match[2] === '/finalization') {
+        const body = route.request().postDataJSON() as Record<string, unknown>;
+        finalizations.push(body);
+        const rec = { ...sessions.get(sid), state: 'ended', endedAt: body.endedAt, finalizationKind: 'normal' };
+        sessions.set(sid, rec);
+        return route.fulfill({ headers, json: rec });
+      }
       if (route.request().method() === 'GET' && !match[2]) {
         const rec = sessions.get(sid);
         return rec ? route.fulfill({ headers, json: rec }) : route.fulfill({ status: 404, headers, json: { code: 'resource_unavailable' } });
@@ -549,6 +575,7 @@ async function routeMonitoringApi(page: Page, origin: string) {
     }
     return route.fulfill({ status: 200, headers, json: {} });
   });
+  return { admissions, finalizations };
 }
 
 test('D03 HUD renders live telemetry, audio alert toggle, and observation-loss recovery in browser', async ({ page }) => {
@@ -588,14 +615,25 @@ test('D03 HUD renders live telemetry, audio alert toggle, and observation-loss r
   await expect(telemetry).toHaveAttribute('data-driver-state', 'Normal');
 });
 
-test('local-live mode rejects synthetic fixtures and verifies cpu-v1 bundle in D02', async ({ page }) => {
-  test.skip(!localLiveOrigin || !process.env.RAFIQ_LOCAL_CLERK_KEY, 'Requires a local-live Next.js server.');
-  const origin = localLiveOrigin!;
+type HarnessMode = 'normal' | 'drowsy' | 'covered';
+type LiveVisionHarness = {
+  mode: HarnessMode;
+  initialized: number;
+  initFailures: number;
+  realViews: number;
+  scriptedObservations: number;
+  realObservations: number;
+  realDetector: string | null;
+  realObjects: boolean;
+  coveredReplies: Array<{ feedUsable: boolean; objects: boolean; detector: string | null }>;
+};
+
+async function signInLocalLive(page: Page, origin: string) {
   const now = Math.floor(Date.now() / 1000);
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const data = encode({ alg: 'RS256', typ: 'JWT', kid: 'synthetic', cat: 'cl_B7d4PD111AAA' }) + '.' + encode({
     sub: 'user_locallive', sid: 'sess_locallive', iss: 'https://clerk.example.test', azp: origin,
-    iat: now, nbf: now - 10, exp: now + 300, sts: 'active',
+    iat: now, nbf: now - 10, exp: now + 600, sts: 'active',
   });
   const token = data + '.' + sign('RSA-SHA256', Buffer.from(data), process.env.RAFIQ_LOCAL_CLERK_KEY!).toString('base64url');
   await page.context().addCookies([
@@ -621,6 +659,211 @@ test('local-live mode rejects synthetic fixtures and verifies cpu-v1 bundle in D
       },
     });
   }, { token });
+}
+
+/**
+ * Supplies a synthetic textured camera stream and wraps the real vision worker.
+ * Initialization and D02 framing checks always run in the real cpu-v1 worker. Because no real face is
+ * available in CI, framing replies and per-frame D03 cues are scripted from `__rafiqVisionHarness.mode`,
+ * while sampled live frames still go to the real worker. In `covered` mode the canvas turns black and
+ * every frame is passed through so the real worker's own dark-frame result drives observation loss.
+ */
+async function installLiveVisionHarness(page: Page) {
+  await page.addInitScript(() => {
+    type Reply = { id: number; result?: unknown; failed?: true; reason?: string };
+    type Request = { id: number; type: string; bitmap?: ImageBitmap };
+    type Observation = { feedUsable: boolean; completed: { objects: boolean }; telemetry?: { detector?: string } };
+    const harness = {
+      mode: 'normal', initialized: 0, initFailures: 0, realViews: 0, scriptedObservations: 0,
+      realObservations: 0, realDetector: null as string | null, realObjects: false,
+      coveredReplies: [] as Array<{ feedUsable: boolean; objects: boolean; detector: string | null }>,
+    };
+    Object.defineProperty(window, '__rafiqVisionHarness', { value: harness });
+
+    const originalContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
+      // camera-readiness samples a 160x120 canvas; report a usable textured, evenly lit image unless covered.
+      if (args[0] === '2d' && this.width === 160 && this.height === 120) {
+        return {
+          drawImage() {},
+          getImageData() {
+            const data = new Uint8ClampedArray(160 * 120 * 4);
+            for (let index = 0; index < data.length; index += 4) {
+              const shade = harness.mode === 'covered' ? 0 : (index / 4) % 2 === 0 ? 200 : 40;
+              data[index] = shade; data[index + 1] = shade; data[index + 2] = shade; data[index + 3] = 255;
+            }
+            return { data, width: 160, height: 120 };
+          },
+        };
+      }
+      return (originalContext as (...values: unknown[]) => unknown).apply(this, args);
+    } as typeof HTMLCanvasElement.prototype.getContext;
+    navigator.mediaDevices.enumerateDevices = async () => [
+      { kind: 'videoinput', deviceId: 'synthetic-integrated-camera', label: 'Integrated Camera' },
+    ] as MediaDeviceInfo[];
+    navigator.mediaDevices.getUserMedia = async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1280; canvas.height = 720;
+      const context = canvas.getContext('2d')!;
+      let tick = 0;
+      const paint = () => {
+        tick += 1;
+        if (harness.mode === 'covered') {
+          context.fillStyle = '#000';
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          return;
+        }
+        for (let y = 0; y < canvas.height; y += 40) {
+          for (let x = 0; x < canvas.width; x += 40) {
+            const shade = 40 + ((x * 7 + y * 13 + tick * 29) % 180);
+            context.fillStyle = `rgb(${shade},${shade},${shade})`;
+            context.fillRect(x, y, 40, 40);
+          }
+        }
+      };
+      paint();
+      window.setInterval(paint, 50);
+      return canvas.captureStream(20);
+    };
+
+    function scripted(id: number): Reply {
+      const drowsy = harness.mode === 'drowsy';
+      return { id, result: {
+        completed: { hands: true, objects: true },
+        feedUsable: true,
+        availability: { drowsiness: true, distraction: true, phoneUse: true, eating: true, drinking: true },
+        positive: { drowsiness: drowsy, distraction: false, phoneUse: false, eating: false, drinking: false },
+        confidence: drowsy ? 0.86 : 0.9,
+        confidenceByBehavior: drowsy ? { drowsiness: 0.86 } : {},
+        telemetry: {
+          driverState: drowsy ? 'Drowsy' : 'Normal', activeStates: [drowsy ? 'Drowsy' : 'Normal'],
+          ear: drowsy ? 0.142 : 0.312, leftEar: drowsy ? 0.14 : 0.31, rightEar: drowsy ? 0.144 : 0.314,
+          blinkRatePerMin: 12.5, blinkCount: 3, headPose: 'Forward', detector: harness.realDetector ?? 'yolox',
+        },
+      } };
+    }
+
+    const NativeWorker = window.Worker;
+    class HarnessWorker extends NativeWorker {
+      private handler: ((event: { data: Reply }) => void) | null = null;
+      private readonly kinds = new Map<number, string>();
+      private probing = false;
+      private lastProbe = -Infinity;
+
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.addEventListener('message', (event: MessageEvent<Reply>) => {
+          const reply = event.data;
+          const kind = this.kinds.get(reply.id);
+          this.kinds.delete(reply.id);
+          if (kind === 'initialize') {
+            if (reply.failed) harness.initFailures += 1;
+            else harness.initialized += 1;
+          } else if (kind === 'view') {
+            harness.realViews += 1;
+            if (!reply.failed) {
+              this.deliver({ id: reply.id, result: harness.mode !== 'covered' });
+              return;
+            }
+          } else if (kind === 'probe' || kind === 'observe') {
+            if (!reply.failed && reply.result) {
+              const observation = reply.result as Observation;
+              harness.realObservations += 1;
+              harness.realDetector = observation.telemetry?.detector ?? harness.realDetector;
+              harness.realObjects ||= observation.completed.objects;
+              if (kind === 'observe') {
+                harness.coveredReplies.push({
+                  feedUsable: observation.feedUsable, objects: observation.completed.objects,
+                  detector: observation.telemetry?.detector ?? null,
+                });
+              }
+            }
+            if (kind === 'probe') {
+              this.probing = false;
+              return;
+            }
+          }
+          this.deliver(reply);
+        });
+      }
+
+      get onmessage() { return this.handler as unknown as Worker['onmessage']; }
+      set onmessage(value: Worker['onmessage']) { this.handler = value as unknown as typeof this.handler; }
+
+      private deliver(reply: Reply) {
+        this.handler?.({ data: reply });
+      }
+
+      postMessage(message: Request, transfer?: Transferable[] | StructuredSerializeOptions) {
+        const list = (Array.isArray(transfer) ? transfer : []) as Transferable[];
+        if (message?.type === 'observe') {
+          if (harness.mode === 'covered') {
+            this.kinds.set(message.id, 'observe');
+            super.postMessage(message, list);
+            return;
+          }
+          harness.scriptedObservations += 1;
+          const now = performance.now();
+          if (!this.probing && now - this.lastProbe >= 400) {
+            this.probing = true;
+            this.lastProbe = now;
+            this.kinds.set(message.id, 'probe');
+            super.postMessage(message, list);
+          } else {
+            message.bitmap?.close();
+          }
+          const id = message.id;
+          window.setTimeout(() => this.deliver(scripted(id)), 5);
+          return;
+        }
+        if (message?.type === 'initialize' || message?.type === 'view') this.kinds.set(message.id, message.type);
+        super.postMessage(message, list);
+      }
+    }
+    window.Worker = HarnessWorker as unknown as typeof Worker;
+  });
+}
+
+function harnessState(page: Page) {
+  return page.evaluate(() => (window as unknown as { __rafiqVisionHarness: LiveVisionHarness }).__rafiqVisionHarness);
+}
+
+async function setHarnessMode(page: Page, mode: HarnessMode) {
+  await page.evaluate((next) => {
+    (window as unknown as { __rafiqVisionHarness: LiveVisionHarness }).__rafiqVisionHarness.mode = next;
+  }, mode);
+}
+
+async function startLocalLiveSession(page: Page, options: { supervised?: boolean } = {}) {
+  const origin = localLiveOrigin!;
+  await signInLocalLive(page, origin);
+  await installLiveVisionHarness(page);
+  const api = await routeMonitoringApi(page, origin);
+
+  await page.goto(origin + '/account/readiness');
+  const main = page.getByRole('main');
+  await expect(main.getByText('Synthetic fixture only')).toHaveCount(0);
+  await expect(main.getByText('Monitoring files verified.')).toBeVisible({ timeout: 25_000 });
+  await expect(main.getByText('Monitoring initialized on this device.')).toBeVisible({ timeout: 45_000 });
+  expect(await harnessState(page)).toMatchObject({ initialized: 1, initFailures: 0 });
+
+  if (options.supervised) {
+    await main.getByRole('radio', { name: 'Supervised (live Emergency Mode)' }).check();
+    await main.getByRole('button', { name: 'Authorize supervisor' }).click();
+    await expect(main.getByText('Supervisor authorized for this session.')).toBeVisible();
+  }
+  await main.getByRole('button', { name: 'Enable camera' }).click();
+  await expect(main.locator('#camera-view-state')).toContainText('Camera view is usable.', { timeout: 15_000 });
+  await expect(main.getByRole('button', { name: 'Start session' })).toHaveAttribute('aria-disabled', 'false', { timeout: 15_000 });
+  await main.getByRole('button', { name: 'Start session' }).click();
+  await expect(page).toHaveURL(/\/account\/session\?session=/);
+  return { main, api };
+}
+
+test('local-live mode rejects synthetic fixtures and verifies cpu-v1 bundle in D02', async ({ page }) => {
+  test.skip(!localLiveOrigin || !process.env.RAFIQ_LOCAL_CLERK_KEY, 'Requires a local-live Next.js server.');
+  const origin = localLiveOrigin!;
+  await signInLocalLive(page, origin);
   await installSyntheticCamera(page);
   await routeMonitoringApi(page, origin);
 
@@ -629,4 +872,207 @@ test('local-live mode rejects synthetic fixtures and verifies cpu-v1 bundle in D
   await expect(main.getByText('Synthetic fixture only')).toHaveCount(0);
   await expect(main.getByText('Monitoring files verified.')).toBeVisible({ timeout: 25_000 });
   await expect(main.getByText('Monitoring initialized on this device.')).toBeVisible({ timeout: 30_000 });
+});
+
+test('local-live D02 hands the cpu-v1 worker and stream to D03 for live telemetry, loss pause, resume and end', async ({ page }) => {
+  test.skip(!localLiveOrigin || !process.env.RAFIQ_LOCAL_CLERK_KEY, 'Requires a local-live Next.js server.');
+  test.setTimeout(150_000);
+  const { main, api } = await startLocalLiveSession(page);
+
+  // D02 framed the view through the real worker and pinned the verified bundle in the admitted session.
+  const afterAdmission = await harnessState(page);
+  expect(afterAdmission.realViews).toBeGreaterThanOrEqual(1);
+  expect(api.admissions).toHaveLength(1);
+  expect((api.admissions[0].versions as { model: string }).model).toBe(bundlePin.sha256);
+  expect((api.admissions[0].readiness as { operatingMode: string }).operatingMode).toBe('stationary');
+
+  // D03 consumed the handed-off client and stream: live analysis, no synthetic injection.
+  const telemetry = main.locator('.live-telemetry');
+  const state = main.locator('.session-state');
+  await expect(telemetry.getByRole('heading', { name: 'Live driver telemetry' })).toBeVisible({ timeout: 15_000 });
+  await expect(main.getByRole('heading', { name: 'Synthetic cue injection' })).toHaveCount(0);
+  await expect(main.getByRole('button', { name: /^Synthetic / })).toHaveCount(0);
+  await expect(main.getByText('Synthetic cue fixture only', { exact: false })).toHaveCount(0);
+  await expect(state).toContainText('On-device camera analysis');
+  await expect(main.locator('video')).toHaveCount(1);
+
+  for (const label of ['Driver state', 'Eye Aspect Ratio (EAR)', 'Blink rate', 'Head Pose', 'Confidence', 'Object detector']) {
+    await expect(telemetry.getByRole('term').filter({ hasText: label })).toHaveCount(1);
+  }
+  await expect(telemetry).toHaveAttribute('data-driver-state', 'Normal', { timeout: 15_000 });
+  await expect(telemetry).toContainText('0.312');
+  await expect(telemetry).toContainText('Forward');
+  await expect(telemetry).toContainText('90%');
+
+  // Sampled live frames reached the real worker, which reports its own detector backend.
+  await expect.poll(async () => (await harnessState(page)).realObservations, { timeout: 30_000 }).toBeGreaterThan(0);
+  const live = await harnessState(page);
+  expect(live.realDetector).toBe('yolox');
+  expect(live.realObjects).toBe(true);
+  await expect(telemetry).toContainText('YOLOX-Nano + MediaPipe CPU');
+
+  // Audio alerts toggle and the Live state row follows.
+  await expect(state).toContainText('Off (muted)');
+  await main.getByRole('button', { name: 'Enable audio alerts' }).click();
+  await expect(main.getByRole('button', { name: 'Mute audio alerts' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(state).toContainText('On (session alerts enabled)');
+  await main.getByRole('button', { name: 'Mute audio alerts' }).click();
+  await expect(main.getByRole('button', { name: 'Enable audio alerts' })).toHaveAttribute('aria-pressed', 'false');
+  await expect(state).toContainText('Off (muted)');
+
+  // Sustained eye closure becomes a local warning.
+  await setHarnessMode(page, 'drowsy');
+  await expect(telemetry).toHaveAttribute('data-driver-state', 'Drowsy', { timeout: 10_000 });
+  await expect(main.locator('.live-status')).toContainText(/Warning: Drowsiness/, { timeout: 10_000 });
+  await expect(telemetry).toContainText('0.142');
+
+  // Covering the camera: the real worker rejects the dark frames, the warning clears and monitoring pauses.
+  await setHarnessMode(page, 'covered');
+  await expect(telemetry).toHaveAttribute('data-driver-state', 'Observation Lost', { timeout: 10_000 });
+  await expect(main.locator('.live-status')).toContainText('Observation-loss pause');
+  await expect(main.locator('.live-status')).not.toContainText('Warning: Drowsiness');
+  await expect(state).toContainText('Unusable feed; monitoring paused');
+  await expect(telemetry).toContainText('Unavailable');
+  const resume = main.getByRole('button', { name: 'Resume monitoring' });
+  await expect(resume).toBeDisabled();
+  // The real worker rejects dark frames before running any model (a frame already in flight may still be textured).
+  await expect.poll(async () => (await harnessState(page)).coveredReplies
+    .filter((reply) => !reply.objects).length, { timeout: 10_000 }).toBeGreaterThan(0);
+  const covered = await harnessState(page);
+  expect(covered.coveredReplies.every((reply) => !reply.feedUsable && reply.detector === 'yolox')).toBe(true);
+  await page.waitForTimeout(1_000);
+  await expect(resume).toBeDisabled();
+
+  // Uncovering restores the view, but monitoring stays paused until the driver resumes.
+  await setHarnessMode(page, 'normal');
+  await expect(resume).toBeEnabled({ timeout: 10_000 });
+  await expect(telemetry).toHaveAttribute('data-driver-state', 'Observation Lost');
+  await expect(main.locator('.live-status')).toContainText('Observation-loss pause');
+  await resume.click();
+  await expect(telemetry).toHaveAttribute('data-driver-state', 'Normal', { timeout: 10_000 });
+  await expect(main.locator('.live-status')).toContainText('Quiet');
+
+  // End session is available in local-live and finalizes with committed required records.
+  await main.getByRole('button', { name: 'End session' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'End session' }).click();
+  await expect(page).toHaveURL(/\/account\/summary\?session=/, { timeout: 30_000 });
+  expect(api.finalizations).toHaveLength(1);
+  expect(api.finalizations[0]).toMatchObject({ kind: 'normal' });
+  expect((api.finalizations[0].requiredItemIds as string[]).length).toBeGreaterThan(0);
+});
+
+test('local-live passive supervised motion hides telemetry while warnings stay visible', async ({ page }) => {
+  test.skip(!localLiveOrigin || !process.env.RAFIQ_LOCAL_CLERK_KEY, 'Requires a local-live Next.js server.');
+  test.setTimeout(150_000);
+  const { main, api } = await startLocalLiveSession(page, { supervised: true });
+  expect((api.admissions[0].readiness as { operatingMode: string }).operatingMode).toBe('supervised');
+
+  const telemetry = main.locator('.live-telemetry');
+  const status = main.locator('.live-status');
+  await expect(main.getByRole('heading', { name: 'Emergency Mode' })).toBeVisible({ timeout: 15_000 });
+  await expect(telemetry).toHaveAttribute('data-driver-state', 'Normal', { timeout: 15_000 });
+
+  await setHarnessMode(page, 'drowsy');
+  await expect(status).toContainText(/Warning: Drowsiness/, { timeout: 10_000 });
+
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('rafiq-fixture-motion', { detail: true })));
+  await expect(main.getByText('Passive supervised presentation.', { exact: false })).toBeVisible();
+  await expect(telemetry).toHaveCount(0);
+  await expect(main.locator('.session-state')).toHaveCount(0);
+  await expect(main.getByRole('button', { name: /audio alerts/ })).toHaveCount(0);
+  await expect(main.getByRole('button', { name: 'End session' })).toHaveCount(0);
+  await expect(status).toBeVisible();
+  await expect(status).toContainText(/Warning: Drowsiness/);
+  await expect(status.locator('.warning-cue')).toBeVisible();
+
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('rafiq-fixture-motion', { detail: false })));
+  await expect(telemetry).toBeVisible();
+  await expect(main.getByRole('button', { name: 'End session' })).toBeVisible();
+});
+
+test('local-live D03 warnings and telemetry stay steady without motion under reduced motion', async ({ page }) => {
+  test.skip(!localLiveOrigin || !process.env.RAFIQ_LOCAL_CLERK_KEY, 'Requires a local-live Next.js server.');
+  test.setTimeout(150_000);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const { main } = await startLocalLiveSession(page);
+  expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
+
+  const telemetry = main.locator('.live-telemetry');
+  const status = main.locator('.live-status');
+  await expect(telemetry).toHaveAttribute('data-driver-state', 'Normal', { timeout: 15_000 });
+  await setHarnessMode(page, 'drowsy');
+  await expect(status).toHaveAttribute('data-warning-level', '1', { timeout: 10_000 });
+
+  const motion = await page.evaluate(() => [...document.querySelectorAll(
+    '.live-status, .live-status *, .live-telemetry, .live-telemetry *',
+  )].map((element) => {
+    const style = getComputedStyle(element);
+    return {
+      transitions: style.transitionDuration.split(',').map((value) => value.trim()),
+      animation: style.animationName,
+    };
+  }));
+  expect(motion.length).toBeGreaterThan(10);
+  for (const entry of motion) {
+    expect(entry.transitions.every((value) => value === '0s')).toBe(true);
+    expect(entry.animation).toBe('none');
+  }
+  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+
+  // The warning cue and telemetry hold steady across samples rather than flashing.
+  for (let sample = 0; sample < 3; sample++) {
+    await expect(status.locator('.warning-cue')).toBeVisible();
+    await expect(status).toContainText(/Warning: Drowsiness/);
+    await expect(telemetry).toHaveAttribute('data-driver-state', 'Drowsy');
+    await expect(telemetry).toContainText('0.142');
+    await page.waitForTimeout(400);
+  }
+});
+
+test('browser vision worker falls back to verified NanoDet when YOLOX cannot initialize', async ({ page }) => {
+  test.skip(!localOrigin, 'Requires the isolated local web fixture.');
+  test.setTimeout(150_000);
+  await page.addInitScript(() => {
+    const flags = { breakYolo: false, replaced: 0 };
+    Object.defineProperty(window, '__rafiqYoloFault', { value: flags });
+    const NativeWorker = window.Worker;
+    class FaultWorker extends NativeWorker {
+      postMessage(message: { type?: string; assets?: Record<string, ArrayBuffer> }, transfer?: Transferable[] | StructuredSerializeOptions) {
+        let next = message;
+        if (flags.breakYolo && message?.type === 'initialize' && message.assets) {
+          // An incompatible primary model; nanodet.onnx stays the verified bundle file.
+          next = { ...message, assets: { ...message.assets, yoloModel: new Uint8Array([0, 1, 2, 3]).buffer } };
+          flags.replaced += 1;
+        }
+        super.postMessage(next, (Array.isArray(transfer) ? transfer : []) as Transferable[]);
+      }
+    }
+    window.Worker = FaultWorker as unknown as typeof Worker;
+  });
+  await page.goto(localOrigin! + '/vision/verification');
+  const status = page.getByRole('status');
+  const image = join(__dirname, 'fixtures', 'nanodet-phone.png');
+
+  async function inspectWith(breakYolo: boolean) {
+    await page.evaluate((value) => {
+      (window as unknown as { __rafiqYoloFault: { breakYolo: boolean } }).__rafiqYoloFault.breakYolo = value;
+    }, breakYolo);
+    await page.getByRole('button', { name: 'Initialize shipped bundle' }).click();
+    await expect(status).toHaveText(/^Initialized [0-9a-f]{64}$/, { timeout: 60_000 });
+    await page.getByLabel('Reference image').setInputFiles([]);
+    await page.getByLabel('Reference image').setInputFiles(image);
+    await expect(status).toHaveText('Face, hand and object analysis completed', { timeout: 30_000 });
+    const telemetry = JSON.parse(await page.getByTestId('vision-telemetry').innerText()) as { detector: string };
+    const completed = JSON.parse(await page.getByTestId('vision-completed').innerText()) as { hands: boolean; objects: boolean };
+    return { telemetry, completed };
+  }
+
+  const primary = await inspectWith(false);
+  expect(primary.telemetry.detector).toBe('yolox');
+  expect(primary.completed.objects).toBe(true);
+
+  const fallback = await inspectWith(true);
+  expect(await page.evaluate(() => (window as unknown as { __rafiqYoloFault: { replaced: number } }).__rafiqYoloFault.replaced)).toBe(1);
+  expect(fallback.telemetry.detector).toBe('nanodet');
+  expect(fallback.completed).toEqual({ hands: true, objects: true });
 });
