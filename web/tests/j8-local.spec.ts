@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type APIResponse, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import {
   analysisFixtureApi as api,
   analysisFixtureOrigin as origin,
@@ -129,6 +129,11 @@ async function installSyntheticCamera(page: Page) {
   }, { cameraId });
 }
 
+function isContextClosedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /Request context disposed|Target page, context or browser has been closed/.test(message);
+}
+
 async function connectActorPage(
   page: Page,
   initialActor: string,
@@ -162,16 +167,23 @@ async function connectActorPage(
     const ifMatch = req.headers()['if-match'];
     const range = req.headers()['range'];
     const requestActor = actor;
-    const response = await route.fetch({
-      url: durableApi! + pathname + search,
-      headers: {
-        'x-rafiq-fixture-driver': requestActor,
-        'content-type': 'application/json',
-        ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}),
-        ...(ifMatch ? { 'if-match': ifMatch } : {}),
-        ...(range ? { range } : {}),
-      },
-    });
+    let response: APIResponse;
+    try {
+      response = await route.fetch({
+        url: durableApi! + pathname + search,
+        headers: {
+          'x-rafiq-fixture-driver': requestActor,
+          'content-type': 'application/json',
+          ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}),
+          ...(ifMatch ? { 'if-match': ifMatch } : {}),
+          ...(range ? { range } : {}),
+        },
+      });
+    } catch (error) {
+      // A page's background polling can still be in flight when the test closes its context.
+      if (isContextClosedError(error)) return;
+      throw error;
+    }
     return route.fulfill({ response, headers: { ...response.headers(), ...headers } }).catch(() => {});
   });
   return {
