@@ -18,10 +18,20 @@ test.beforeEach(async ({ page }) => {
     let sends = 0;
     const ok = { error: null };
     const fail = (code: string, status?: number, retryAfter?: number) => ({ error: new ProviderError(code, status, retryAfter) });
+    // Like Clerk, a completed password reset leaves its created session on this client,
+    // and a single-session instance refuses another sign-in until that session ends.
+    type FixtureSession = { id: string; remove: () => Promise<FixtureSession> };
+    const sessions: FixtureSession[] = [];
     const signIn = {
       status: 'needs_identifier',
+      createdSessionId: null as string | null,
       supportedSecondFactors: [{ strategy: 'email_code', safeIdentifier: known }],
       async password({ emailAddress, password }: { emailAddress: string; password: string }) {
+        if (sessions.length) return fail('session_exists');
+        if (emailAddress === known && password === 'New-Fixture-Road-42') {
+          signIn.status = 'complete';
+          return ok;
+        }
         if (emailAddress === 'restricted@example.net' && password === 'Restricted-Road-42') {
           return fail('user_banned', 403);
         }
@@ -64,11 +74,17 @@ test.beforeEach(async ({ page }) => {
         },
         async submitPassword() {
           signIn.status = 'complete';
+          signIn.createdSessionId = 'sess_reset';
+          const session: FixtureSession = {
+            id: 'sess_reset',
+            async remove() { sessions.splice(sessions.indexOf(session), 1); return session; },
+          };
+          sessions.push(session);
           return ok;
         },
       },
     };
-    const client = { signIn, sessions: [] };
+    const client = { signIn, sessions };
     const resources = { client, session: null, user: null, organization: null };
     const snapshot = { signIn, fetchStatus: 'idle', errors: {} };
     Object.defineProperty(window, 'Clerk', { value: {
@@ -232,6 +248,13 @@ test('recovery uses generic feedback and restores focus after expiry and throttl
   await page.getByRole('link', { name: 'Sign in', exact: true }).press('Enter');
   await expect(page).toHaveURL(origin + '/sign-in?entry=account');
   await expect(page.getByLabel('Password', { exact: true })).toHaveValue('');
+
+  // P05 ends in a fresh P04 sign-in with the new password, not a session left by the reset.
+  await page.getByLabel('Email address', { exact: true }).fill(known);
+  await page.getByLabel('Password', { exact: true }).fill('New-Fixture-Road-42');
+  const gateRequest = page.waitForRequest((request) => request.url() === origin + '/account?entry=account');
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  await gateRequest;
 });
 
 test('the public sign-in entry and verified password submit use the account gate', async ({ page }) => {

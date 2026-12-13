@@ -1,5 +1,6 @@
 'use client';
 
+import { useClerk } from '@clerk/nextjs';
 import { isClerkAPIResponseError, isClerkRuntimeError } from '@clerk/nextjs/errors';
 import Link from 'next/link';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
@@ -15,6 +16,7 @@ const membershipErrors = new Set(['form_identifier_not_found', 'form_identifier_
 type Step = 'email' | 'code' | 'password' | 'complete';
 
 export function RecoverAccess({ signIn, entry }: { signIn: ClerkSignIn; entry: EntryContext }) {
+  const clerk = useClerk();
   const { run, pending, throttled } = useEntryRequest();
   const resend = useResendDelay();
   const [step, setStep] = useState<Step>('email');
@@ -115,6 +117,10 @@ export function RecoverAccess({ signIn, entry }: { signIn: ClerkSignIn; entry: E
         setFeedback('We couldn’t confirm the reset. Restart recovery or return to sign in.');
         return;
       }
+      // P05 returns to a fresh P04 sign-in, so remove the session Clerk created for the reset.
+      // Removing only that session avoids signOut(), whose auth refresh would reset this view.
+      const sessionId = signIn.createdSessionId;
+      if (sessionId) await clerk.client?.sessions.find((session) => session.id === sessionId)?.remove();
       nextFocus.current = true;
       setNotice('Password reset.');
       setStep('complete');
