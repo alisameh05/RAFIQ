@@ -21,6 +21,7 @@ from fixture.database import (
     CHAT_CONNECTIONS_SCHEMA_REVISIONS,
     DATA_LIFECYCLE_SCHEMA_REVISIONS, EMAIL_ONLY_EMERGENCY_SCHEMA_REVISIONS,
     EMERGENCY_DISPATCH_SCHEMA_REVISIONS, EMERGENCY_SCHEMA_REVISIONS,
+    MCP_LIVE_SCHEMA_REVISIONS,
     engine_for, schema_revision,
 )
 from fixture.emergency_contacts import invalidate_destination
@@ -92,6 +93,11 @@ def replay_event(connection, event):
             scrub_adoption_driver(connection, event["owner_id"])
         if schema_revision(connection, "migrate") in ADMIN_AUDIT_SCHEMA_REVISIONS:
             scrub_admin_audit_driver(connection, event["owner_id"])
+        if schema_revision(connection, "migrate") in MCP_LIVE_SCHEMA_REVISIONS:
+            connection.execute(
+                text("SELECT rafiq_fixture.mcp_clear_driver_state(:owner)"),
+                {"owner": event["owner_id"]},
+            )
     elif kind == "account_restriction":
         connection.execute(text("""
             UPDATE rafiq_fixture.driver_accounts

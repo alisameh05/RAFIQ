@@ -39,6 +39,7 @@ services:
       RAFIQ_EMERGENCY_CHALLENGE_SECONDS: ${RAFIQ_EMERGENCY_CHALLENGE_SECONDS:-10}
       RAFIQ_EMERGENCY_OBSERVATION_SECONDS: ${RAFIQ_EMERGENCY_OBSERVATION_SECONDS:-8}
       RESEND_WEBHOOK_SIGNING_SECRET: ${RESEND_WEBHOOK_SIGNING_SECRET:-}
+      RAFIQ_MCP_PUBLIC_ORIGIN: ${RAFIQ_MCP_PUBLIC_ORIGIN:-}
     ports: ["127.0.0.1:8000:8000"]
     init: true
     read_only: true
@@ -67,6 +68,25 @@ services:
       migrate: { condition: service_completed_successfully }
     healthcheck:
       test: ["CMD", "python", "-m", "fixture.worker", "--check-health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  report-worker:
+    build: { context: ./server, target: report-worker }
+    init: true
+    stop_grace_period: 20s
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      RAFIQ_MODE: local-live
+      RAFIQ_WORKER_DATABASE_URL: ${RAFIQ_WORKER_DATABASE_URL:?configure .env.local from .env.local.example}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-m", "fixture.mcp_pg_worker", "--check-health"]
       interval: 5s
       timeout: 5s
       retries: 12

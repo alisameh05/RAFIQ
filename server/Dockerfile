@@ -44,6 +44,11 @@ COPY fixture ./fixture
 USER 10001:10001
 ENTRYPOINT ["python", "-m", "fixture.render"]
 
+FROM renderer AS report-worker
+COPY alembic.ini ./
+ENTRYPOINT []
+CMD ["python", "-m", "fixture.mcp_pg_worker"]
+
 FROM renderer AS mcp-render-test
 USER root
 RUN apt-get -o Acquire::Retries=3 update \

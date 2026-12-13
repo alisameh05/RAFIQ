@@ -3,8 +3,8 @@ import type { ReactNode, Ref } from 'react';
 import { privatePath, privateTitles } from '../account-entry/return';
 import './settings.css';
 
-type WorkspaceSection = 'sessions' | 'clips' | 'analysis' | 'overview';
-type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | 'connections' | 'chat-connection' | 'chat' | WorkspaceSection;
+type WorkspaceSection = 'sessions' | 'clips' | 'analysis' | 'overview' | 'reports' | 'report';
+type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | 'connections' | 'chat-connection' | 'chat' | 'mcp-authorize' | WorkspaceSection;
 type AnalysisDestination = 'analysis' | 'what-if' | 'studio' | 'benchmark';
 
 export function AnalysisNavigation({ current }: { current: AnalysisDestination }) {
@@ -25,6 +25,8 @@ export function DriverNavigation({ current }: { current: 'dashboard' | Workspace
       aria-current={current === 'clips' ? 'page' : undefined}>Clips</Link>
     <Link href={privatePath('analysis')} prefetch={false}
       aria-current={current === 'analysis' ? 'true' : undefined}>Analysis</Link>
+    <Link href={privatePath('reports')} prefetch={false}
+      aria-current={current === 'reports' || current === 'report' ? 'page' : undefined}>Reports</Link>
     <Link href={privatePath('profile')} prefetch={false}
       aria-current={current === 'settings' ? 'true' : undefined}>Settings</Link>
   </nav>;
@@ -52,11 +54,12 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
   title?: string;
   beforeHeading?: ReactNode;
 }) {
-  const workspace = current === 'sessions' || current === 'clips' || current === 'analysis' || current === 'overview';
+  const workspace = current === 'sessions' || current === 'clips' || current === 'analysis' || current === 'overview'
+    || current === 'reports' || current === 'report' || current === 'mcp-authorize';
   const selectorLabel = privateTitles[current === 'chat-connection' || current === 'chat' ? 'connections' : current];
   return <>
     <a className="driver-skip" href="#driver-content">Skip to content</a>
-    <DriverNavigation current={workspace ? current : 'settings'} />
+    <DriverNavigation current={current === 'mcp-authorize' ? 'settings' : workspace ? current : 'settings'} />
     <div className={current === 'overview' ? 'driver-layout driver-layout-overview'
       : current === 'analysis' ? 'driver-layout driver-layout-analysis' : 'driver-layout'}>
       {!workspace && <>
