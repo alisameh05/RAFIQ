@@ -15,11 +15,11 @@ Issue `#184` wires RAFIQ's desktop runtime profile (`local-live`) on the user's 
 
 ## 2. Cloud Supabase PostgreSQL & Private Storage setup
 
-1. Create or open a free-tier cloud **Supabase** project (`eu-central-1` recommended, paid add-ons disabled).
-2. In Supabase **Connect** -> **Session Pooler** (IPv4-compatible, port `5432`), note your pooler host (`aws-0-<region>.pooler.supabase.com`) and project ref (`YOUR_PROJECT_REF`).
+1. Create a dedicated free-tier cloud **Supabase** project for `local-live` (`eu-central-1` recommended, paid add-ons disabled). Do not reuse the hosted-validation project: its `rafiq_fixture` objects belong to `rafiq_validation_migration`, and the bootstrap refuses any `rafiq_fixture` schema holding objects owned by another role.
+2. In Supabase **Connect** -> **Session Pooler** (IPv4-compatible, port `5432`), note your pooler host and project ref (`YOUR_PROJECT_REF`). Copy the host exactly: it can be `aws-0-<region>.pooler.supabase.com` or `aws-1-<region>.pooler.supabase.com`, and the wrong one fails with `Tenant or user not found`.
    - Session Pooler usernames have the form `<role>.<project_ref>`, e.g., `rafiq_local_api.YOUR_PROJECT_REF`.
    - Use `sslmode=require`, or download Supabase's `prod-ca-2021.crt` from **Database Settings -> SSL Configuration** and use `sslmode=verify-full&sslrootcert=/path/to/prod-ca-2021.crt`.
-3. Open [ops/local-live/bootstrap-supabase.sql](../ops/local-live/bootstrap-supabase.sql), replace every `REPLACE_WITH_*` password placeholder locally (do not commit passwords), and execute it once as `postgres` in the Supabase SQL Editor (or `psql`).
+3. Copy [ops/local-live/bootstrap-supabase.sql](../ops/local-live/bootstrap-supabase.sql) outside the repository, replace every `REPLACE_WITH_*` password placeholder in the copy (use hex passwords so they need no URL or SQL escaping, and never edit or commit the tracked file), and execute it once as `postgres` in the Supabase SQL Editor (or `psql`). PostgreSQL also accepts a `SCRAM-SHA-256$...` verifier in place of each plaintext password.
    - This creates least-privilege runtime roles (`rafiq_local_migration`, `rafiq_local_api`, `rafiq_local_worker`, `rafiq_local_callback`, `rafiq_local_admin_*`) inheriting `rafiq_migrate`, `rafiq_api`, `rafiq_worker`, `rafiq_callback`, and `rafiq_admin_*` with `NOBYPASSRLS`, revokes `rafiq_fixture` access from `anon`/`authenticated`, and creates the private `rafiq-clips` Storage bucket (`public = false`, `20 MB` max, `video/webm` only).
 4. Set `RAFIQ_MIGRATE_DATABASE_URL`, `RAFIQ_API_DATABASE_URL`, `RAFIQ_WORKER_DATABASE_URL`, `RAFIQ_SUPABASE_URL`, `RAFIQ_SUPABASE_SECRET_KEY`, and `RAFIQ_SUPABASE_STORAGE_BUCKET=rafiq-clips` in `.env.local`.
 5. Run Alembic migrations and seed the initial controlled-use & email qualification rows:
@@ -28,7 +28,13 @@ Issue `#184` wires RAFIQ's desktop runtime profile (`local-live`) on the user's 
    docker compose -f compose.local-live.yaml --env-file .env.local run --rm migrate
    ```
 
-   Then execute [ops/local-live/seed-supabase.sql](../ops/local-live/seed-supabase.sql) once as `rafiq_local_migration` (or `postgres`) in the Supabase SQL Editor / `psql` to publish `controlled-use-1` and set `emergency_channel_qualification` (`email`) to `'eligible'`.
+   Then execute [ops/local-live/seed-supabase.sql](../ops/local-live/seed-supabase.sql) once as `rafiq_local_migration` to publish `controlled-use-1` and set `emergency_channel_qualification` (`email`) to `'eligible'`. The migrated tables belong to `rafiq_local_migration`, and Supabase `postgres` is not a superuser, so the SQL Editor fails with `permission denied`. Run the idempotent seed through the `migrate` image instead:
+
+   ```powershell
+   Get-Content ops/local-live/seed-supabase.sql -Raw | docker compose -f compose.local-live.yaml --env-file .env.local run --rm -T migrate python -c "import os,sys,psycopg; c=psycopg.connect(os.environ['RAFIQ_MIGRATE_DATABASE_URL'].replace('postgresql+psycopg','postgresql'),autocommit=True); c.execute(sys.stdin.read()); print('seeded as', c.execute('select current_user').fetchone()[0])"
+   ```
+
+   To verify the bootstrap itself, run [test-local-live-bootstrap.sql](../ops/local-live/test-local-live-bootstrap.sql) and [test-local-live-bootstrap-foreign-schema.sql](../ops/local-live/test-local-live-bootstrap-foreign-schema.sql), each on its own fresh disposable `postgres:17.12-bookworm` container (`psql -X -U postgres -d rafiq -f <test>`).
 
 ## 3. Clerk development instance setup
 

@@ -94,4 +94,7 @@ DO $$ BEGIN
 END $$;
 RESET SESSION AUTHORIZATION;
 
+-- Re-running the bootstrap after migrations created `rafiq_local_migration` objects stays idempotent.
+\ir bootstrap-supabase.sql
+
 DROP TABLE rafiq_fixture.role_probe;

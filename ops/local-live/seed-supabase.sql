@@ -1,5 +1,6 @@
 -- Idempotent initial publication & channel seed for `local-live` after `alembic upgrade head`.
--- Run as `rafiq_local_migration` (or Supabase `postgres`).
+-- Run as `rafiq_local_migration`, which owns the migrated tables. Supabase `postgres` is not a
+-- superuser and gets `permission denied` here, so do not use the SQL Editor (see docs/LOCAL_LIVE.md).
 
 BEGIN;
 

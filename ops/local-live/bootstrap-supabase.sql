@@ -14,6 +14,19 @@ BEGIN
         RAISE EXCEPTION 'PostgreSQL 16 or newer is required for per-membership options';
     END IF;
 
+    -- Refuse a schema left by another environment (for example hosted validation): its objects
+    -- belong to another migration role, so `rafiq_local_migration` could never migrate them.
+    IF EXISTS (
+        SELECT 1
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'rafiq_fixture'
+          AND c.relowner IS DISTINCT FROM (SELECT oid FROM pg_roles WHERE rolname = 'rafiq_local_migration')
+    ) THEN
+        RAISE EXCEPTION 'rafiq_fixture already holds objects owned by another role'
+            USING HINT = 'Use a dedicated Supabase project for local-live; do not reuse a hosted-validation database.';
+    END IF;
+
     FOREACH group_role IN ARRAY ARRAY[
         'rafiq_migrate',
         'rafiq_api',
