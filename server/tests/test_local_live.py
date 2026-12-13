@@ -17,7 +17,10 @@ from sqlalchemy import text
 
 from fixture.accounts import AccountSettings, create_account_app, from_environment
 from fixture.database import engine_for
-from fixture.emergency_dispatch import LiveEmergencyRecipient
+from fixture.emergency_dispatch import (
+    CHALLENGE_LIFETIME, OBSERVATION_AGE, Confirmation, LiveEmergencyRecipient, check_observation,
+)
+from fixture.sessions import SessionProblem
 from fixture.emergency_receipts import ResendChannel
 from fixture.resend_alert import ResendAlert
 from fixture.storage import StorageDenied, StorageUnavailable, SupabaseClipStorage
@@ -153,6 +156,55 @@ def test_live_emergency_recipient_enforces_approved_test_allowlist():
     assert recipient.accepts("email", "test-one@example.net") is True
     assert recipient.accepts("email", "SECOND@example.org") is True
     assert recipient.accepts("email", "unapproved@example.net") is False
+
+
+def test_live_emergency_windows_default_to_the_protocol_limits():
+    recipient = LiveEmergencyRecipient.from_environment({})
+    assert recipient.challenge_lifetime == CHALLENGE_LIFETIME == timedelta(seconds=2)
+    assert recipient.observation_age == OBSERVATION_AGE == timedelta(seconds=1)
+
+
+def test_live_emergency_windows_accept_bounded_local_live_values():
+    recipient = LiveEmergencyRecipient.from_environment({
+        "RAFIQ_EMERGENCY_CHALLENGE_SECONDS": "10",
+        "RAFIQ_EMERGENCY_OBSERVATION_SECONDS": "8",
+    })
+    assert recipient.challenge_lifetime == timedelta(seconds=10)
+    assert recipient.observation_age == timedelta(seconds=8)
+
+
+@pytest.mark.parametrize("name, value", [
+    ("RAFIQ_EMERGENCY_CHALLENGE_SECONDS", "1"),
+    ("RAFIQ_EMERGENCY_CHALLENGE_SECONDS", "16"),
+    ("RAFIQ_EMERGENCY_CHALLENGE_SECONDS", "ten"),
+    ("RAFIQ_EMERGENCY_OBSERVATION_SECONDS", "0.5"),
+    ("RAFIQ_EMERGENCY_OBSERVATION_SECONDS", "11"),
+    ("RAFIQ_EMERGENCY_OBSERVATION_SECONDS", "nan"),
+    ("RAFIQ_EMERGENCY_OBSERVATION_SECONDS", "inf"),
+])
+def test_live_emergency_windows_fail_closed_outside_bounds(name, value):
+    with pytest.raises(ValueError):
+        LiveEmergencyRecipient.from_environment({name: value})
+
+
+def _confirmation(observed_at: datetime) -> Confirmation:
+    return Confirmation(
+        challenge="c", observedAt=observed_at, usableCamera=True, supervisorAuthorized=True,
+        qualifyingDrowsiness=True, uncanceled=True, location=None,
+        target={"monitoringTabId": str(uuid4()), "sequenceId": str(uuid4()), "contactId": str(uuid4()),
+                "destinationVersion": str(uuid4()), "channel": "email", "countdownStartedAt": observed_at},
+    )
+
+
+def test_observation_age_uses_the_recipient_window():
+    now = datetime.now(timezone.utc)
+    stale = _confirmation(now - timedelta(seconds=3))
+    with pytest.raises(SessionProblem):
+        check_observation(stale, now, LiveEmergencyRecipient.from_environment({}))
+    widened = LiveEmergencyRecipient.from_environment({"RAFIQ_EMERGENCY_OBSERVATION_SECONDS": "8"})
+    check_observation(stale, now, widened)
+    with pytest.raises(SessionProblem):
+        check_observation(_confirmation(now + timedelta(seconds=1)), now, widened)
 
 
 def test_from_environment_rejects_incomplete_local_live_storage_or_resend_config(monkeypatch):

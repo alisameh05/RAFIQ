@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { CameraPreview, type CameraReadiness } from './camera-readiness';
-import { EmergencyDispatch, attemptLabel, attemptTime, type DispatchStatus } from './emergency-dispatch';
+import { EmergencyDispatch, attemptLabel, attemptTime, attemptTimeoutMs, confirmationTimeoutMs, type DispatchStatus } from './emergency-dispatch';
 import { createEmergencyFixture, hasSupervisorAuthorization, type FixtureEmergency } from './emergency-fixture';
 import {
   makeDetection, makeIncident, makeObservationInterval, makeWarning, makeWarningAcknowledgment,
@@ -353,6 +353,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     const live = new EmergencyDispatch(
       sessionId, (path, signal, method, body) => requestContact(path, signal, method, body),
       setDispatchStatus, (deadlineMs) => emergencyFixture.current.extendCancellationWindow(deadlineMs),
+      confirmationTimeoutMs(liveRuntime), attemptTimeoutMs(liveRuntime),
     );
     dispatch.current = live;
     const offline = () => {
