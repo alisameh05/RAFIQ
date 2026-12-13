@@ -1150,7 +1150,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     && (view === destination || view === 'checking' || view === 'unavailable')) {
     const layoutCurrent = destination === 'mcp-authorize' ? 'mcp-authorize' : destination === 'report' ? 'report' : 'reports';
     return <div ref={panel} className="driver-private">
-      <SettingsLayout current={layoutCurrent} heading={heading} title={privateTitles[destination]}>
+      <SettingsLayout current={layoutCurrent} heading={heading} title={privateTitles[destination]}
+        accountEmail={destination === 'mcp-authorize' ? privacyEmail : undefined}>
         {view === 'mcp-authorize' && settingsAccountId ? (
           <McpAuthorization key={settingsAccountId + ':' + (mcpTicket ?? '')}
             ticket={mcpTicket} accountEmail={privacyEmail} request={requestSessionView} />

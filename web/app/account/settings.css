@@ -35,6 +35,28 @@
   text-underline-offset: 0.35em;
 }
 
+.driver-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+  padding-block: 0.5rem;
+  margin-block-end: 2rem;
+  border-block-end: 1px solid #42463e;
+}
+
+.driver-identity-brand { font-weight: 800; letter-spacing: 0.04em; }
+
+.driver-identity-email {
+  color: var(--settings-stone, #bbbaa6);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+@media (max-width: 800px) {
+  .driver-identity { margin-block-end: 1rem; }
+}
+
 .driver-skip {
   position: absolute;
   inset: 0.5rem auto auto 0.5rem;

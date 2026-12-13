@@ -35,10 +35,27 @@ async function checkViewportReflow(page: Page, width: number, zoom = 1) {
   }
 }
 
+const syntheticEmail = 'synthetic.driver@example.test';
+
+async function installAccountWithEmail(page: Page) {
+  const accountId = await installAnalysisAccount(page);
+  // Registered later, so it takes precedence over the shared /account route.
+  await page.route(api + '/account', (route) =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+      : route.fulfill({
+        headers: corsHeaders,
+        json: {
+          accountId, acceptedVersion: 'controlled-use-1', status: 'active',
+          verified: true, registeredEmail: syntheticEmail, displayName: null,
+        },
+      }));
+}
+
 test('D23 Local MCP Client Gallery switches clients by keyboard, validates tunnel URLs, copies snippets, and revokes grants independently', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await signInFixture(page, 'mcp-gallery');
-  await installAnalysisAccount(page);
+  await installAccountWithEmail(page);
+  const driverNavigation = page.getByRole('navigation', { name: 'Driver workspace' });
 
   let grants = [
     {
@@ -86,6 +103,8 @@ test('D23 Local MCP Client Gallery switches clients by keyboard, validates tunne
 
   await page.goto(origin + '/account/connections');
   await expect(page.getByRole('heading', { name: 'Connections', level: 1 })).toBeVisible();
+  await expect(driverNavigation).toBeVisible();
+  await expect(page.locator('.driver-identity')).toHaveCount(0);
 
   const gallery = page.getByRole('region', { name: 'Local MCP Client Gallery' });
   await expect(gallery).toContainText('http://127.0.0.1:8000/mcp');
@@ -153,7 +172,8 @@ test('D23 Local MCP Client Gallery switches clients by keyboard, validates tunne
 
 test('D24 MCP consent recovery, D17 reports list, and D18 PDF/Word export plus withdrawal clearing', async ({ page }) => {
   await signInFixture(page, 'mcp-d24-d18');
-  await installAnalysisAccount(page);
+  await installAccountWithEmail(page);
+  const driverNavigation = page.getByRole('navigation', { name: 'Driver workspace' });
 
   let consentState = {
     ticket: 'ticket-synthetic-1234567890',
@@ -344,6 +364,15 @@ test('D24 MCP consent recovery, D17 reports list, and D18 PDF/Word export plus w
   // D24 consent flow + interrupted decision recovery
   await page.goto(origin + '/account/mcp-authorize?ticket=ticket-synthetic-1234567890');
   await expect(page.getByText('Review access for RAFIQ Reference Client')).toBeVisible();
+  // D24 uses the compact identity header: brand and signed-in email, no workspace navigation.
+  await expect(driverNavigation).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Skip to content' })).toHaveCount(0);
+  const identityHeader = page.locator('header.driver-identity');
+  await expect(identityHeader).toContainText('RAFIQ');
+  await expect(identityHeader).toContainText(syntheticEmail);
+  await expect(identityHeader.getByRole('link')).toHaveCount(0);
+  await expect(page.getByRole('main')).toHaveCount(1);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
   await expect(page.getByText('Always private')).toBeVisible();
   const allowBtn = page.getByRole('button', { name: 'Allow selected' });
   await expect(allowBtn).toHaveAttribute('aria-disabled', 'true');
@@ -359,6 +388,8 @@ test('D24 MCP consent recovery, D17 reports list, and D18 PDF/Word export plus w
   // D17 Reports -> D18 Report review -> PDF & Word downloads -> withdrawal clearing
   await page.goto(origin + '/account/reports');
   await expect(page.getByRole('heading', { name: 'Reports', level: 1 })).toBeVisible();
+  await expect(driverNavigation).toBeVisible();
+  await expect(page.locator('.driver-identity')).toHaveCount(0);
   await page.getByRole('link', { name: /Review report/ }).click();
   await expect(page.getByRole('heading', { name: 'Session report', level: 2 })).toBeVisible();
   await expect(page.getByText('Downloaded files stay under your control.')).toBeVisible();
