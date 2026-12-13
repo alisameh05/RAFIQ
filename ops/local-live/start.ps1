@@ -9,7 +9,8 @@ Push-Location $RepoRoot
 
 try {
     if ($Stop) {
-        docker compose -f compose.local-live.yaml down
+        # Compose interpolates the required variables even for `down`, so pass the same env file.
+        docker compose -f compose.local-live.yaml --env-file .env.local down
         exit $LASTEXITCODE
     }
 
