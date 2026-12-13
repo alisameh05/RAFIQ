@@ -84,6 +84,7 @@ type StoreAdapter = {
   putItem(item: QueuedItem): Promise<void>;
   listItems(ownerId: string, sessionId: string): Promise<QueuedItem[]>;
   updateItem(item: QueuedItem): Promise<void>;
+  updateItems(items: QueuedItem[]): Promise<void>;
   clearOwner(ownerId: string): Promise<void>;
 };
 
@@ -188,6 +189,9 @@ function createAdapterMemory(): StoreAdapter {
     },
     async updateItem(item) {
       items.set(item.itemId, item);
+    },
+    async updateItems(list) {
+      for (const item of list) items.set(item.itemId, item);
     },
     async clearOwner(ownerId) {
       for (const [id, entry] of keys) {
@@ -336,6 +340,22 @@ function createAdapterIndexedDb(): StoreAdapter {
     async updateItem(item) {
       await read('items', 'readwrite', (store) => store.put(item));
     },
+    async updateItems(items) {
+      if (items.length === 0) return;
+      const database = await open();
+      try {
+        const transaction = database.transaction('items', 'readwrite');
+        const store = transaction.objectStore('items');
+        await new Promise<void>((resolve, reject) => {
+          transaction.oncomplete = () => resolve();
+          transaction.onabort = () => reject(transaction.error ?? new Error('Private storage failed'));
+          transaction.onerror = () => reject(transaction.error ?? new Error('Private storage failed'));
+          for (const item of items) store.put(item);
+        });
+      } finally {
+        database.close();
+      }
+    },
     async clearOwner(ownerId) {
       const database = await open();
       try {
@@ -437,31 +457,33 @@ function createStore(callbacks: StoreCallbacks, adapter: StoreAdapter) {
           })),
         });
       } catch (caught) {
-        for (const item of chunk) {
-          await adapter.updateItem({ ...item, status: 'retryable', attempts: item.attempts + 1,
-            lastError: caught instanceof Error ? caught.message : 'Sync failed' });
-        }
+        const detail = caught instanceof Error ? caught.message : 'Sync failed';
+        await adapter.updateItems(chunk.map((item) => ({
+          ...item, status: 'retryable', attempts: item.attempts + 1, lastError: detail,
+        })));
         throw caught;
       }
       sent += chunk.length;
       const receipts = new Map(response.receipts.filter(isReceipt).map((receipt) => [receipt.itemId, receipt]));
+      const updates: QueuedItem[] = [];
       for (const item of chunk) {
         const receipt = receipts.get(item.itemId);
         if (!receipt) {
-          await adapter.updateItem({ ...item, status: 'retryable', attempts: item.attempts + 1,
+          updates.push({ ...item, status: 'retryable', attempts: item.attempts + 1,
             lastError: 'No durable receipt was returned' });
           continue;
         }
         if (receipt.status === 'committed' || receipt.status === 'duplicate') {
           committed += 1;
-          await adapter.updateItem({ ...item, status: receipt.status, attempts: 0, lastError: receipt.detail });
+          updates.push({ ...item, status: receipt.status, attempts: 0, lastError: receipt.detail });
         } else if (receipt.status === 'retryable') {
-          await adapter.updateItem({ ...item, status: 'retryable', attempts: item.attempts + 1,
+          updates.push({ ...item, status: 'retryable', attempts: item.attempts + 1,
             lastError: receipt.detail });
         } else {
-          await adapter.updateItem({ ...item, status: receipt.status, attempts: 0, lastError: receipt.detail });
+          updates.push({ ...item, status: receipt.status, attempts: 0, lastError: receipt.detail });
         }
       }
+      await adapter.updateItems(updates);
     }
     queued = await pendingItems(ownerId, sessionId);
     return { sent, committed, remaining: queued.length };

@@ -198,6 +198,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const clipCapture = useRef<IncidentClipCapture | null>(null);
   const clipUploadScope = useRef<AbortController | null>(null);
   const clipUploadInFlight = useRef(false);
+  const syncInFlight = useRef<Promise<boolean> | null>(null);
   const clipIncidents = useRef(new Map<string, { behaviors: Set<string>; startMs?: number }>());
   const [recordingWithdrawn, setRecordingWithdrawn] = useState(() => pendingRecordingWithdrawal(accountId));
   const consentRevision = useRef('');
@@ -484,9 +485,6 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       return;
     }
     const cursor = intervalCursor.current;
-    if (cursor.atMs === 0) {
-      cursor.atMs = Math.max(0, nowMs - 1000);
-    }
     if (Math.round(nowMs) <= Math.round(cursor.atMs) || (!force && nowMs - cursor.atMs < 1000)) return;
     const status: IntervalStatus = current.paused
       ? current.pauseReason === 'observationLoss' ? 'observationLoss' : 'deliberatePause'
@@ -654,7 +652,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     }
     showEmergency(next, now);
     if (availability.drowsiness && positive.drowsiness === true && current.viewUsable) {
-      dispatch.current?.observe(capturedAtMs, next.state === 'completed');
+      // EmergencyDispatch measures sample freshness and challenge sequencing on performance.now().
+      dispatch.current?.observe(Math.min(now, monotonicOrigin.current + capturedAtMs), next.state === 'completed');
     }
   }
 
@@ -666,7 +665,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       processing.current = true;
       const frame = {
         frameId: ++frameId.current,
-        capturedAtMs: performance.now(),
+        capturedAtMs: clock(),
         generation: generation.current,
         cues: syntheticScenarioCues(scenario.current),
       };
@@ -684,7 +683,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
           enqueueDatasetObservation(current, latest.cues, latest.capturedAtMs);
           evaluateSupervisedEmergency(latest.cues, latest.capturedAtMs, current);
         }
-        enqueueInterval(current, performance.now());
+        enqueueInterval(current, clock());
       }).finally(() => {
         processing.current = false;
       });
@@ -697,9 +696,10 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveFixture, load, cameraClosedForEnd, supervised]);
 
+  // Session time: milliseconds since the server-recorded start, for live and synthetic frames alike.
+  // Observation intervals, events and elapsedMs share this clock so they tile one timeline.
   function clock() {
-    const now = performance.now();
-    return effectiveFixture ? now : Math.max(0, now - monotonicOrigin.current);
+    return Math.max(0, performance.now() - monotonicOrigin.current);
   }
 
   function markMissingFrames(now: number) {
@@ -827,22 +827,36 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }
 
   async function syncNow(quiet = true, force = false) {
+    if (syncInFlight.current) {
+      if (!force) return syncInFlight.current;
+      await syncInFlight.current;
+    }
     if (!store.current || keyState !== 'ready' || (!force && endingRef.current)) return false;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       if (!quiet) setSyncMessage('Offline. Required records stay encrypted on this device.');
       return false;
     }
+    const run = (async () => {
+      try {
+        const currentStore = store.current;
+        if (!currentStore) return false;
+        const result = await currentStore.flush(accountId, sessionId, deviceId.current, endingRef.current);
+        await refreshCounts();
+        const total = counts.committed + counts.duplicate + result.committed;
+        setSyncMessage(result.remaining === 0
+          ? `${total} required record${total === 1 ? '' : 's'} committed with durable receipts.`
+          : `${result.remaining} required record${result.remaining === 1 ? '' : 's'} waiting for sync.`);
+        return result.remaining === 0;
+      } catch {
+        if (!quiet) setSyncMessage('Sync failed. The encrypted records remain queued for retry.');
+        return false;
+      }
+    })();
+    syncInFlight.current = run;
     try {
-      const result = await store.current.flush(accountId, sessionId, deviceId.current, endingRef.current);
-      await refreshCounts();
-      const total = counts.committed + counts.duplicate + result.committed;
-      setSyncMessage(result.remaining === 0
-        ? `${total} required record${total === 1 ? '' : 's'} committed with durable receipts.`
-        : `${result.remaining} required record${result.remaining === 1 ? '' : 's'} waiting for sync.`);
-      return result.remaining === 0;
-    } catch {
-      if (!quiet) setSyncMessage('Sync failed. The encrypted records remain queued for retry.');
-      return false;
+      return await run;
+    } finally {
+      if (syncInFlight.current === run) syncInFlight.current = null;
     }
   }
 
@@ -931,8 +945,9 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     const controller = endRequest.current = new AbortController();
     try {
       if (!endIntent.current) {
-        const endedAtMs = clock();
-        endIntent.current = { endedAt: new Date().toISOString(), elapsedMs: Math.max(0, Date.now() - start.current) };
+        // The last interval closes at this instant, so the reported elapsed time matches it exactly.
+        const endedAtMs = Math.round(clock());
+        endIntent.current = { endedAt: new Date(start.current + endedAtMs).toISOString(), elapsedMs: endedAtMs };
         if (supervised) showEmergency(emergencyFixture.current.clear('ended'), endedAtMs);
         generation.current += 1;
         scheduler.current.discardGeneration(generation.current);
