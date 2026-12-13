@@ -10,6 +10,7 @@ from sqlalchemy.engine import Connection
 from fixture.sessions import Label, Moment, Uuid, Versions, owned_session
 
 Behavior = Literal["drowsiness", "distraction", "phoneUse", "eating", "drinking"]
+ConfidenceCategory = Literal["normal", "drowsiness", "distraction", "phoneUse", "eating", "drinking"]
 Detail = Annotated[str, Field(min_length=1, max_length=200)]
 
 
@@ -70,6 +71,25 @@ class DetectionBins(BaseModel):
     counts: list[DetectionCount] = Field(min_length=5, max_length=5)
 
 
+ConfidenceScore = Annotated[StrictFloat, Field(ge=0, le=1)] | Annotated[StrictInt, Field(ge=0, le=1)]
+ConfidenceBinCount = Annotated[StrictInt, Field(ge=0)]
+
+
+class ConfidenceDistribution(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    behavior: ConfidenceCategory
+    status: Literal["available", "unavailable"]
+    count: ConfidenceBinCount | None
+    min: ConfidenceScore | None
+    q1: ConfidenceScore | None
+    median: ConfidenceScore | None
+    mean: ConfidenceScore | None
+    q3: ConfidenceScore | None
+    max: ConfidenceScore | None
+    bins: list[ConfidenceBinCount] | None = Field(default=None, min_length=5, max_length=5)
+
+
 class IndividualDistribution(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -91,6 +111,7 @@ class BehaviorAnalysis(BaseModel):
 
     breakdown: list[BehaviorBreakdown] = Field(max_length=5)
     distribution: Annotated[IndividualDistribution | BinnedDistribution, Field(discriminator="kind")]
+    confidenceDistributions: list[ConfidenceDistribution] | None = Field(default=None, max_length=6)
 
 
 class ValidatedAnalytics(BaseModel):

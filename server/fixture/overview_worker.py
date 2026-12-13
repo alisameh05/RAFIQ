@@ -12,7 +12,9 @@ from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from sqlalchemy import text
 
 from fixture.analytics_jobs import FORMAT_VERSION, canonical
-from fixture.analytics_worker import bounded_int, prepare, require, run_r
+from fixture.analytics_worker import (
+    bounded_int, extract_confidence_scores, prepare, require, run_r, validate_confidence_distributions,
+)
 from fixture.overview_validation import (matching_detection_ids, matching_incidents, same_number, split_windows,
                                          validate_bands, validate_overlaps, validate_period_comparison)
 from fixture.personal_overview import METHOD
@@ -80,7 +82,7 @@ def validate_overview(response, revision, scope, records):
     require(set(response) == {*envelope, "result"} and all(response[key] == value for key, value in envelope.items()))
     result = response["result"]
     behaviors = scope["behaviors"]
-    require(set(result) == {"kpis", "behaviors", "trend", "comparison", "overlaps", "bands", "periodComparison"})
+    require(set(result) == {"kpis", "behaviors", "trend", "comparison", "overlaps", "bands", "periodComparison", "confidenceDistributions"})
     records, prior = split_windows(scope, records)
     validate_kpis(result["kpis"], records, behaviors)
     validate_period_comparison(result["periodComparison"], result["kpis"], scope["prior"], records, prior,
@@ -88,6 +90,16 @@ def validate_overview(response, revision, scope, records):
     validate_overlaps(result["overlaps"], records, behaviors)
     validate_bands(result["bands"], records, behaviors)
     validate_breakdown(result["behaviors"], records, behaviors)
+    pooled_scores = {cat: [] for cat in ["normal", *behaviors]}
+    for record in records:
+        per_session = extract_confidence_scores(record.session, behaviors)
+        for cat, vals in per_session.items():
+            pooled_scores[cat].extend(vals)
+    eligible = {
+        "normal": any(record.usable_ms > 0 for record in records),
+        **{b: any(record.class_exposure[b] > 0 for record in records) for b in behaviors},
+    }
+    validate_confidence_distributions(result["confidenceDistributions"], pooled_scores, eligible, behaviors)
     by_day = defaultdict(list)
     for record in records:
         by_day[record.session["localDate"]].append(record)

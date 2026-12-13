@@ -22,6 +22,12 @@ summarize_overview_session <- function(session, behaviors, pairs) {
   warning_ids <- vapply(Filter(function(warning) {
     any(warning$detectionIds %in% match_ids)
   }, session$warnings), function(warning) warning$warningId, character(1))
+  if (!is.null(session$datasetRows)) {
+    scoped$datasetRows <- Filter(function(row) {
+      code <- dataset_behavior_code(row$behavior)
+      identical(code, "normal") || (!is.null(code) && code %in% behaviors)
+    }, session$datasetRows)
+  }
   summary <- summarize_session(scoped, session$elapsedMs, behaviors)
   kpis <- summary$kpis
   breakdown <- Map(function(row, code) {
@@ -38,6 +44,7 @@ summarize_overview_session <- function(session, behaviors, pairs) {
        usableMs = usable, observed = observed, incidents = kpis$incidents$value,
        warnings = length(unique(warning_ids)), behaviorMs = kpis$behaviorDurationMs$value,
        breakdown = breakdown, versions = session$versions,
+       confidenceScores = extract_session_confidence_scores(scoped, behaviors),
        overlaps = if (!is.null(pairs)) session_overlaps(scoped, pairs),
        bands = if (!is.null(pairs)) session_bands(scoped, observed))
 }
@@ -106,10 +113,27 @@ trend <- lapply(scope$buckets, function(bucket) {
 comparison <- if (scope$compare) lapply(rows, function(row) {
   list(sessionId = row$sessionId, kpis = pool_kpis(list(row)), behaviors = pool_behaviors(list(row), behaviors))
 }) else list()
+pool_confidence_distributions <- function(rows, behaviors) {
+  categories <- c("normal", behaviors)
+  has_usable <- sum_metric(rows, "usableMs") > 0
+  lapply(categories, function(cat) {
+    eligible <- if (cat == "normal") {
+      has_usable
+    } else {
+      b_idx <- match(cat, behaviors)
+      sum(vapply(rows, function(row) isTRUE(row$breakdown[[b_idx]]$eligible), logical(1))) > 0
+    }
+    scores <- unlist(lapply(rows, function(row) row$confidenceScores[[cat]]), use.names = FALSE)
+    if (is.null(scores)) scores <- numeric(0)
+    confidence_distribution_summary(cat, scores, eligible)
+  })
+}
+
 kpis <- pool_kpis(rows)
 result <- list(kpis = kpis, behaviors = pool_behaviors(rows, behaviors),
                trend = trend, comparison = comparison, overlaps = pool_overlaps(rows, pairs),
-               bands = pool_bands(rows), periodComparison = compare_periods(rows, prior, scope$prior, kpis))
+               bands = pool_bands(rows), periodComparison = compare_periods(rows, prior, scope$prior, kpis),
+               confidenceDistributions = pool_confidence_distributions(rows, behaviors))
 cat(jsonlite::toJSON(
   list(schemaVersion = 1L, kind = request$kind, methodVersion = request$methodVersion,
        inputRevision = request$inputRevision, result = result),

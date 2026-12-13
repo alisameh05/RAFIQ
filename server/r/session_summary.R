@@ -1,3 +1,42 @@
+dataset_behavior_code <- function(value) {
+  if (!is.character(value) || length(value) != 1L || is.na(value)) return(NULL)
+  switch(value,
+    "Normal" = "normal",
+    "Drowsy" = "drowsiness",
+    "Distracted" = "distraction",
+    "Using Phone" = "phoneUse",
+    "Eating" = "eating",
+    "Drinking" = "drinking",
+    NULL
+  )
+}
+
+confidence_distribution_summary <- function(behavior, scores, eligible) {
+  if (!isTRUE(eligible)) {
+    return(list(
+      behavior = behavior, status = "unavailable", count = NULL,
+      min = NULL, q1 = NULL, median = NULL, mean = NULL, q3 = NULL, max = NULL,
+      bins = NULL
+    ))
+  }
+  scores <- as.numeric(scores)
+  n <- length(scores)
+  if (n == 0L) {
+    return(list(
+      behavior = behavior, status = "available", count = 0L,
+      min = NULL, q1 = NULL, median = NULL, mean = NULL, q3 = NULL, max = NULL,
+      bins = as.list(rep(0L, 5L))
+    ))
+  }
+  qs <- unname(as.numeric(quantile(scores, probs = c(0.25, 0.5, 0.75), type = 7, names = FALSE)))
+  bins <- as.list(tabulate(findInterval(scores, c(0, 0.2, 0.4, 0.6, 0.8), left.open = FALSE), nbins = 5L))
+  list(
+    behavior = behavior, status = "available", count = n,
+    min = min(scores), q1 = qs[1L], median = qs[2L], mean = mean(scores), q3 = qs[3L], max = max(scores),
+    bins = bins
+  )
+}
+
 # Project the summary fields from an RSessionRecord using its finalized
 # monotonic elapsedMs and the enabled behaviors from its versioned catalog.
 # Supply records as named lists and arrays as lists (for example, decode
@@ -106,6 +145,30 @@ summarize_session <- function(session = NULL, elapsedMs = NULL, behaviors = NULL
     invalid("detections.behavior", "contains disabled codes")
   }
 
+  confidence_val <- function(value, field) {
+    if (!is.numeric(value) || length(value) != 1L || !is.finite(value) || value < 0 || value > 1) {
+      invalid(field, "must be a finite number between 0 and 1")
+    }
+    as.numeric(value)
+  }
+
+  detectionConfidences <- lapply(detections, function(item) {
+    if (is.null(item[["confidence"]])) NULL else confidence_val(item[["confidence"]], "detections.confidence")
+  })
+
+  datasetRows <- session[["datasetRows"]]
+  if (!is.null(datasetRows)) {
+    datasetRows <- records(datasetRows, "datasetRows")
+    for (row in datasetRows) {
+      rowAt <- offset(row[["atMs"]], "datasetRows.atMs")
+      if (rowAt > elapsedMs) invalid("datasetRows.atMs", "exceeds elapsedMs")
+      if (is.null(dataset_behavior_code(row[["behavior"]]))) {
+        invalid("datasetRows.behavior", "contains an unknown behavior")
+      }
+      confidence_val(row[["confidence"]], "datasetRows.confidence")
+    }
+  }
+
   # Count the durable grouping by ID without reconstructing incidents from spans.
   incidents <- records(session[["incidents"]], "incidents")
   bounds(incidents, "incidents")
@@ -188,6 +251,17 @@ summarize_session <- function(session = NULL, elapsedMs = NULL, behaviors = NULL
          }))
   }
 
+  hasUsable <- any(states == "usable")
+  categories <- c("normal", behaviors)
+  confidenceScores <- collect_confidence_scores(
+    behaviors, ends, states, observability, datasetRows,
+    lapply(seq_along(detections), function(i) list(behavior = detectionBehaviors[i], confidence = detectionConfidences[[i]]))
+  )
+  confidenceDistributions <- lapply(categories, function(cat) {
+    eligible <- if (cat == "normal") hasUsable else observed[match(cat, behaviors)]
+    confidence_distribution_summary(cat, confidenceScores[[cat]], eligible)
+  })
+
   hasObservation <- any(observed)
   list(
     sessionId = sessionId, versions = versions, behaviors = as.list(behaviors),
@@ -202,6 +276,53 @@ summarize_session <- function(session = NULL, elapsedMs = NULL, behaviors = NULL
         byBehavior = unname(behaviorCoverage)
       )
     ),
-    behaviorAnalysis = list(breakdown = breakdown, distribution = distribution)
+    behaviorAnalysis = list(
+      breakdown = breakdown,
+      distribution = distribution,
+      confidenceDistributions = confidenceDistributions
+    )
   )
+}
+
+collect_confidence_scores <- function(behaviors, ends, states, observability, datasetRows, detections) {
+  categories <- c("normal", behaviors)
+  scores <- setNames(lapply(categories, function(...) numeric(0)), categories)
+  if (!is.null(datasetRows) && length(datasetRows) > 0L && length(ends) > 0L) {
+    for (row in datasetRows) {
+      code <- dataset_behavior_code(row[["behavior"]])
+      if (is.null(code) || !(code %in% categories) || is.null(row[["confidence"]])) next
+      idx <- min(length(ends), findInterval(as.numeric(row[["atMs"]]), ends) + 1L)
+      is_eligible <- if (code == "normal") states[idx] == "usable" else code %in% observability[[idx]]
+      if (is_eligible) {
+        scores[[code]] <- c(scores[[code]], as.numeric(row[["confidence"]]))
+      }
+    }
+  } else {
+    observed <- vapply(behaviors, function(b) any(vapply(observability, function(codes) b %in% codes, logical(1))), logical(1))
+    for (det in detections) {
+      if (is.null(det[["confidence"]])) next
+      code <- det[["behavior"]]
+      b_idx <- match(code, behaviors)
+      if (!is.na(b_idx) && observed[b_idx]) {
+        scores[[code]] <- c(scores[[code]], as.numeric(det[["confidence"]]))
+      }
+    }
+  }
+  scores
+}
+
+extract_session_confidence_scores <- function(session, behaviors) {
+  intervals <- session[["intervals"]]
+  if (!length(intervals)) {
+    categories <- c("normal", behaviors)
+    return(setNames(lapply(categories, function(...) numeric(0)), categories))
+  }
+  starts <- vapply(intervals, `[[`, numeric(1), "startMs")
+  ends <- vapply(intervals, `[[`, numeric(1), "endMs")
+  ord <- order(starts)
+  intervals <- intervals[ord]
+  ends <- ends[ord]
+  states <- vapply(intervals, `[[`, character(1), "state")
+  observability <- lapply(intervals, function(item) as.character(unlist(item[["observableBehaviors"]])))
+  collect_confidence_scores(behaviors, ends, states, observability, session[["datasetRows"]], session[["detections"]])
 }

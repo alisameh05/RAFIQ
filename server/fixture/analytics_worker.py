@@ -23,13 +23,23 @@ from sqlalchemy import text
 from fixture.analytics import BehaviorAnalysis, parse_validated_analytics
 from fixture.analytics_jobs import (
     BEHAVIOR_ANALYSIS_VERSION, BEHAVIORS, FIXTURE_VERSIONS, FORMAT_VERSION, MAX_R_BYTES, METHOD_VERSION,
-    RESULT_VERSION, canonical,
+    RESULT_VERSION, canonical, is_supported_versions,
 )
 from fixture.sync import FIXTURE_WRAP_KEY, decode_token
 
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "session_analytics.R"
 R_TIMEOUT_SECONDS = 10
 EPSILON = 0.000001
+
+
+BEHAVIOR_LABELS = {
+    "Normal": "normal",
+    "Drowsy": "drowsiness",
+    "Distracted": "distraction",
+    "Using Phone": "phoneUse",
+    "Eating": "eating",
+    "Drinking": "drinking",
+}
 
 
 def require(condition: bool):
@@ -43,13 +53,29 @@ def bounded_int(value, maximum):
 
 def prepare(snapshot, input_revision, scope):
     require("sha256:" + sha256(canonical(snapshot).encode()).hexdigest() == input_revision)
-    require(snapshot["versions"] == FIXTURE_VERSIONS and snapshot["fixtureVersion"] == "session-fixture-v1")
+    require(is_supported_versions(snapshot["versions"]) and snapshot["fixtureVersion"] == "session-fixture-v1")
     require(scope == {"behaviors": BEHAVIORS})
     elapsed = snapshot["elapsedMs"]
     require(bounded_int(elapsed, 2**53 - 1))
     key = AESGCM(aes_key_unwrap(FIXTURE_WRAP_KEY, decode_token(snapshot["wrappedKey"])))
     session = {name: snapshot[name] for name in ("sessionId", "versions", "startedAt", "endedAt", "elapsedMs")}
     session.update(intervals=[], detections=[], incidents=[], warnings=[], emergencies=[])
+    if "datasetRows" in snapshot:
+        rows = snapshot["datasetRows"]
+        require(type(rows) is list)
+        validated_rows = []
+        for row in rows:
+            require(
+                type(row) is dict
+                and set(row) == {"atMs", "behavior", "confidence"}
+                and bounded_int(row["atMs"], elapsed)
+                and row["behavior"] in BEHAVIOR_LABELS
+                and type(row["confidence"]) in (float, int)
+                and math.isfinite(row["confidence"])
+                and 0 <= row["confidence"] <= 1
+            )
+            validated_rows.append(row)
+        session["datasetRows"] = validated_rows
     acknowledgments = {}
     for stored in snapshot["items"]:
         aad = {name: snapshot[name] for name in ("ownerId", "sessionId", "deviceId", "keyId")}
@@ -175,8 +201,77 @@ def metric(value, unit, denominator, *, expected=None, maximum=None):
     return number
 
 
-def validate_behavior_analysis(value, detections, exposed):
+def extract_confidence_scores(session, behaviors):
+    categories = ["normal", *behaviors]
+    scores = {cat: [] for cat in categories}
+    intervals = sorted(session["intervals"], key=lambda item: item["startMs"])
+    if not intervals:
+        return scores
+    ends = [item["endMs"] for item in intervals]
+    dataset_rows = session.get("datasetRows")
+    if dataset_rows:
+        for row in dataset_rows:
+            code = BEHAVIOR_LABELS.get(row["behavior"])
+            if code not in scores:
+                continue
+            idx = min(len(intervals) - 1, bisect_right(ends, row["atMs"]))
+            interval = intervals[idx]
+            eligible = interval["state"] == "usable" if code == "normal" else code in interval["observableBehaviors"]
+            if eligible and type(row["confidence"]) in (float, int) and math.isfinite(row["confidence"]):
+                scores[code].append(float(row["confidence"]))
+    else:
+        observed = {code: any(code in interval["observableBehaviors"] for interval in intervals) for code in behaviors}
+        for detection in session["detections"]:
+            code = detection["behavior"]
+            val = detection.get("confidence")
+            if code in scores and observed.get(code) and type(val) in (float, int) and math.isfinite(val):
+                scores[code].append(float(val))
+    return scores
+
+
+def validate_confidence_distributions(rows, expected_scores, eligible_by_category, behaviors):
+    categories = ["normal", *behaviors]
+    require(type(rows) is list and [row.get("behavior") for row in rows if isinstance(row, dict)] == categories)
+    for row in rows:
+        require(set(row) == {"behavior", "status", "count", "min", "q1", "median", "mean", "q3", "max", "bins"})
+        cat = row["behavior"]
+        if not eligible_by_category[cat]:
+            require(
+                row["status"] == "unavailable"
+                and row["count"] is None
+                and row["bins"] is None
+                and all(row[k] is None for k in ("min", "q1", "median", "mean", "q3", "max"))
+            )
+            continue
+        scores = expected_scores[cat]
+        require(row["status"] == "available" and row["count"] == len(scores))
+        if not scores:
+            require(
+                row["bins"] == [0, 0, 0, 0, 0]
+                and all(row[k] is None for k in ("min", "q1", "median", "mean", "q3", "max"))
+            )
+            continue
+        arr = np.asarray(scores, dtype=np.float64)
+        expected_stats = {
+            "min": float(arr.min()),
+            "q1": float(np.quantile(arr, 0.25)),
+            "median": float(np.quantile(arr, 0.5)),
+            "mean": float(arr.mean()),
+            "q3": float(np.quantile(arr, 0.75)),
+            "max": float(arr.max()),
+        }
+        for key, exp in expected_stats.items():
+            actual = row[key]
+            require(type(actual) in (int, float) and math.isfinite(actual) and abs(actual - exp) <= EPSILON)
+        expected_bins = [0] * 5
+        for score in scores:
+            expected_bins[bisect_right((0.2, 0.4, 0.6, 0.8), score)] += 1
+        require(row["bins"] == expected_bins)
+
+
+def validate_behavior_analysis(value, session, exposed, usable):
     analysis = BehaviorAnalysis.model_validate(value)
+    detections = session["detections"]
     require([row.behavior for row in analysis.breakdown] == BEHAVIORS)
     durations = {behavior: [] for behavior in BEHAVIORS if exposed[behavior]}
     for detection in detections:
@@ -203,6 +298,10 @@ def validate_behavior_analysis(value, detections, exposed):
             for duration in durations[row.behavior]:
                 counts[bisect_right((2000, 5000, 10000, 30000), duration)] += 1
             require(row.counts == counts)
+    if analysis.confidenceDistributions is not None:
+        expected_scores = extract_confidence_scores(session, BEHAVIORS)
+        eligible = {"normal": usable > 0, **{b: bool(exposed[b]) for b in BEHAVIORS}}
+        validate_confidence_distributions(value["confidenceDistributions"], expected_scores, eligible, BEHAVIORS)
     return analysis.model_dump()
 
 
@@ -246,7 +345,7 @@ def validate_response(response, request, prepared, *, require_behavior_analysis:
         available.append((f"coverage.{code}", value, "ratio", monitored or None))
     metrics = [{"code": code, "value": value, "unit": unit, "denominator": denominator}
                for code, value, unit, denominator in available if value is not None]
-    return metrics, (validate_behavior_analysis(result["behaviorAnalysis"], session["detections"], exposed)
+    return metrics, (validate_behavior_analysis(result["behaviorAnalysis"], session, exposed, usable)
                      if has_analysis else None)
 
 
@@ -286,7 +385,8 @@ def calculate(claim, source, runner=run_r):
 
     return parse_validated_analytics({
         "sessionId": session["sessionId"], "versions": session["versions"], "behaviors": BEHAVIORS,
-        "metrics": first, "behaviorAnalysis": analysis, "limitations": ["Synthetic fixture session."],
+        "metrics": first, "behaviorAnalysis": analysis,
+        "limitations": ["Synthetic fixture session." if session["versions"] == FIXTURE_VERSIONS else "Monitored session."],
         "provenance": {
             "inputRevision": source.input_revision, "methodVersion": METHOD_VERSION,
             "analysisVersion": RESULT_VERSION, "observationUnit": "session", "seed": None,

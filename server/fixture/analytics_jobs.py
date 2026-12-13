@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from fixture.analytics import analytics_status, parse_validated_analytics
+from fixture.database import DATASET_ROWS_SCHEMA_REVISIONS, schema_revision
 from fixture.sessions import SessionProblem, owned_session
 
 FORMAT_VERSION = 1
@@ -37,6 +38,14 @@ class AnalyticsStart(BaseModel):
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def is_supported_versions(versions: object) -> bool:
+    return (
+        isinstance(versions, dict)
+        and set(versions) == {"catalog", "model", "policy"}
+        and all(isinstance(versions[key], str) and 1 <= len(versions[key]) <= 64 for key in versions)
+    )
 
 
 def revision_for(encoded: str) -> str:
@@ -80,6 +89,21 @@ def session_snapshot(connection, owner, session_id, source):
     }
     legacy_revision = revision_for(canonical(snapshot))
     snapshot["behaviorAnalysisVersion"] = BEHAVIOR_ANALYSIS_VERSION
+    if schema_revision(connection, "api") in DATASET_ROWS_SCHEMA_REVISIONS:
+        dataset_rows = connection.execute(text("""
+            SELECT at_ms, behavior, confidence
+            FROM rafiq_fixture.session_dataset_rows
+            WHERE session_id = :session AND driver_id = :owner
+            ORDER BY at_ms, recorded_at, item_id
+            LIMIT 10001
+        """), {"session": session_id, "owner": owner}).mappings().all()
+        if len(dataset_rows) > 10000:
+            raise SessionProblem(413, "analytics_input_too_large", "The fixture session exceeds the analytics input limit")
+        if dataset_rows:
+            snapshot["datasetRows"] = [
+                {"atMs": int(row["at_ms"]), "behavior": row["behavior"], "confidence": float(row["confidence"])}
+                for row in dataset_rows
+            ]
     encoded = canonical(snapshot)
     if len(items) > 1024 or len(encoded.encode()) > MAX_R_BYTES:
         raise SessionProblem(413, "analytics_input_too_large", "The fixture session exceeds the analytics input limit")
@@ -101,7 +125,7 @@ def start_analysis(connection: Connection, owner: UUID, session_id: UUID, key: U
     # The route holds the exclusive account authority lock. Sync, finalization
     # and deletion share the session lock before changing the source.
     source = owned_session(connection, owner, session_id, for_write=True)
-    if (source["state"] != "ended" or source["versions"] != FIXTURE_VERSIONS
+    if (source["state"] != "ended" or not is_supported_versions(source["versions"])
             or not source["finalization_fingerprint"]):
         raise SessionProblem(409, "analytics_input_unavailable", "An eligible finalized fixture session is required")
     authority = authority_revision(connection)

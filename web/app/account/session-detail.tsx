@@ -13,7 +13,7 @@ import {
 } from 'react';
 import { historyBackHref, sessionStateLabel } from './session-history';
 import {
-  canRetryRead, GateProblem, parseSession, retryAfterTime, sessionHref, type GateRequest, type SessionRecord,
+  canRetryRead, GateProblem, parseSession, retryAfterTime, sessionHref, type GateDownload, type GateRequest, type SessionRecord,
 } from './session-contract';
 import { parseAnalyticsStatus, type AnalyticsStatus } from './evaluation';
 import { SessionBehaviorAnalysis } from './session-behavior-analysis';
@@ -228,11 +228,12 @@ function analyticsMessage(
     : 'Validated analytics are unavailable.';
 }
 
-export function SessionDetail({ sessionId, accountId, authorityId, request, active, headingRef, syntheticDispatch, fixtureAnalytics }: {
+export function SessionDetail({ sessionId, accountId, authorityId, request, download, active, headingRef, syntheticDispatch, fixtureAnalytics }: {
   sessionId: string;
   accountId: string;
   authorityId: string;
   request: GateRequest;
+  download?: GateDownload;
   active: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
   syntheticDispatch: boolean;
@@ -257,6 +258,8 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
   const [replayEligible, setReplayEligible] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const [retryCount, setRetryCount] = useState(0);
+  const [csvState, setCsvState] = useState<'idle' | 'downloading' | 'ready' | 'error'>('idle');
+  const [csvMessage, setCsvMessage] = useState('');
   const timelineHeading = useRef<HTMLHeadingElement>(null);
   const panelHeading = useRef<HTMLHeadingElement>(null);
   const selectedTrigger = useRef<HTMLButtonElement | null>(null);
@@ -264,6 +267,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
   const plot = useRef<HTMLDivElement>(null);
   const metricsRegion = useRef<HTMLElement>(null);
   const analyticsRetry = useRef<AbortController | null>(null);
+  const csvAbort = useRef<AbortController | null>(null);
   const analyticsKey = useRef<{ sessionId: string; accountId: string; key: string } | null>(null);
   const pollDelay = useRef({ interval: 2000, wait: 2000 });
   const restoreMetricsFocus = useRef(false);
@@ -335,6 +339,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
       restoreMetricsFocus.current = false;
       controller.abort();
       analyticsRetry.current?.abort();
+      csvAbort.current?.abort();
     };
   }, [accountId, authorityId, active, retryCount, sessionId]);
 
@@ -589,6 +594,37 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     void loadAnalytics(record, controller.signal, button, analyticsKey.current.key);
   }
 
+  async function downloadCsv() {
+    if (!download || !record || csvState === 'downloading') return;
+    csvAbort.current?.abort();
+    const controller = new AbortController();
+    csvAbort.current = controller;
+    setCsvState('downloading');
+    setCsvMessage('Downloading session CSV…');
+    try {
+      const blob = await download('/sessions/' + encodeURIComponent(sessionId) + '/export', controller.signal);
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(blob);
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `rafiq-session-${sessionId}.csv`;
+        anchor.rel = 'noopener';
+        anchor.click();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      setCsvState('ready');
+      setCsvMessage('Session CSV downloaded.');
+    } catch (caught) {
+      if (controller.signal.aborted || (caught instanceof DOMException && caught.name === 'AbortError')) return;
+      setCsvState('error');
+      setCsvMessage(caught instanceof GateProblem && !canRetryRead(caught)
+        ? 'Session CSV export is unavailable.'
+        : 'Could not download session CSV. Try again.');
+    }
+  }
+
   if (deleted) return <p role="status">Session deleted</p>;
   if (loading) return <p role="status">Loading session detail…</p>;
   if (failure || !record) return <>
@@ -618,8 +654,11 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     && (selectedStart < range.start || selectedStart > range.end);
   const displayedAnalytics = analytics?.state === 'ready' ? analytics.result : analytics?.previousResult;
   const behaviorAnalysis = displayedAnalytics?.behaviorAnalysis ?? null;
-  const canStartAnalytics = fixtureAnalytics && record.versions.catalog === 'fixture-catalog-1'
+  const isFixtureAnalyticsVersion = record.versions.catalog === 'fixture-catalog-1'
     && record.versions.model === 'fixture-model-1' && record.versions.policy === 'fixture-policy-1';
+  const isLiveAnalyticsVersion = record.versions.catalog === 'rafiq-phase2-catalog-1'
+    && record.versions.policy === 'rafiq-phase2-policy-1';
+  const canStartAnalytics = fixtureAnalytics && (isFixtureAnalyticsVersion || isLiveAnalyticsVersion);
   const canBackfill = canStartAnalytics && analytics?.state === 'ready'
     && analytics.job?.state === 'ready' && behaviorAnalysis === null;
   const behaviors = [...new Set(detections.map((detection) => detection.behavior))].sort();
@@ -634,6 +673,13 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
     {fullDuration !== null && Number.isFinite(fullDuration) && fullDuration >= 0
       && <p>Session duration: {durationExact(fullDuration)}</p>}
     {replayEligible && <p><Link href={whatIfSourceHref(sessionId)} prefetch={false}>What-If</Link></p>}
+    {download && <div className="profile-actions">
+      <button className="entry-action entry-secondary" type="button"
+        onClick={() => void downloadCsv()} disabled={csvState === 'downloading'}>
+        {csvState === 'downloading' ? 'Downloading session CSV…' : 'Download session CSV'}
+      </button>
+      {csvMessage && <span role="status">{csvMessage}</span>}
+    </div>}
     {(analyticsLoading || analyticsFailure || !displayedAnalytics || analytics?.previousResult) && <div className="profile-actions">
       <p role="status">
         {displayedAnalytics && (analyticsLoading || analytics?.state === 'pending')
@@ -644,7 +690,8 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, acti
         && (!analytics?.job && analytics?.state === 'unavailable')
         && <button className="entry-action entry-secondary" type="button"
           onClick={(event) => startAnalytics(event.currentTarget)} disabled={analyticsLoading}>
-          {analyticsLoading ? 'Starting calculation...' : 'Calculate fixture analytics'}
+          {analyticsLoading ? 'Starting calculation...'
+            : isLiveAnalyticsVersion ? 'Calculate analytics' : 'Calculate fixture analytics'}
         </button>}
       {analyticsFailure === 'retryable' && <button className="entry-action entry-secondary" type="button"
         onClick={(event) => retryAnalytics(event.currentTarget)} aria-disabled={analyticsLoading}>

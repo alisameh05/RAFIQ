@@ -35,6 +35,7 @@ import { SessionDetail } from './session-detail';
 import { ClipLibrary } from './clip-library';
 import { ClipPlayer } from './clip-player';
 import { boundedClipBlob, clearClipOrigin, clipUuid } from './clip-playback-contract';
+import { boundedDatasetCsv } from './dataset-export-contract';
 import { boundedStudyAggregate, jobIdFromExportPath } from './study-export-contract';
 import { clearHistoryReturn, historyBackHref, RecentSessions, SessionHistory } from './session-history';
 import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type GateRequest, type GateRequestOptions } from './session-contract';
@@ -273,7 +274,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiOrigin, attempt, destination, entry, clerk, sessionId, userId]);
 
-  async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown, options?: GateRequestOptions, responseMode: 'json' | 'clip' | 'studyAggregate' = 'json') {
+  async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown, options?: GateRequestOptions, responseMode: 'json' | 'clip' | 'studyAggregate' | 'datasetCsv' = 'json') {
     if (hasPendingSignOut(sessionId)) throw new GateProblem('authentication_required');
     if (!apiOrigin) throw new Error();
     const chatInference = method === 'POST' && path.startsWith('/connections/chat/') && path.endsWith('/messages');
@@ -306,6 +307,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     if (response.status === 401) throw new GateProblem('authentication_required');
     const result = response.ok && responseMode === 'studyAggregate'
       ? await boundedStudyAggregate(response, deadline, jobIdFromExportPath(path))
+      : response.ok && responseMode === 'datasetCsv'
+        ? await boundedDatasetCsv(response, deadline)
       : responseMode === 'clip' && response.ok ? await boundedClipBlob(response, deadline)
       : response.status === 204 ? {} : await response.json().catch((error) => {
       if (response.ok) throw error;
@@ -325,7 +328,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     return result;
   }
 
-  async function requestPrivateView(path: string, signal: AbortSignal, method?: string, body?: unknown, options?: GateRequestOptions, responseMode: 'json' | 'clip' | 'studyAggregate' = 'json') {
+  async function requestPrivateView(path: string, signal: AbortSignal, method?: string, body?: unknown, options?: GateRequestOptions, responseMode: 'json' | 'clip' | 'studyAggregate' | 'datasetCsv' = 'json') {
     const scope = requestScope.current?.signal;
     if (!scope || suspendedPage.current) throw new DOMException('Private view is inactive', 'AbortError');
     const scopedSignal = AbortSignal.any([scope, signal]);
@@ -363,6 +366,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     requestPrivateView(path, signal, 'GET', undefined, undefined, 'clip');
   const requestStudyDownload = (path: string, signal: AbortSignal): Promise<Blob> =>
     requestPrivateView(path, signal, 'GET', undefined, undefined, 'studyAggregate');
+  const requestDatasetDownload = (path: string, signal: AbortSignal): Promise<Blob> =>
+    requestPrivateView(path, signal, 'GET', undefined, undefined, 'datasetCsv');
 
   function clearPrivateView(next: View, contact?: string) {
     if (next === 'signIn' || next === 'signingOut' || next === 'restricted' || next === 'accountDeleted') forgetOverviewReturn();
@@ -953,8 +958,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     return <div ref={panel} className="driver-private">
       <SettingsLayout current="sessions" heading={heading} title="Session Detail">
         {view === 'detail' && id ? <SessionDetail key={sessionId + ':' + id} sessionId={id} accountId={currentAccount.current ?? ''} authorityId={sessionId}
-          request={requestSessionView} active={sessionReadsActive} headingRef={heading} syntheticDispatch={syntheticDispatch}
-          fixtureAnalytics={monitoringFixture} />
+          request={requestSessionView} download={requestDatasetDownload} active={sessionReadsActive} headingRef={heading} syntheticDispatch={syntheticDispatch}
+          fixtureAnalytics={monitoringFixture || liveRuntime} />
           : view === 'checking' ? <p role="status">Checking account status…</p>
             : <><p role="alert">This session detail is unavailable.</p>
               <button className="entry-action" type="button" onClick={retry}>Retry</button></>}
@@ -965,7 +970,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   if (destination === 'overview' && (view === 'overview' || view === 'checking' || view === 'unavailable')) {
     return <div ref={panel} className="driver-private">
       <SettingsLayout current="overview" heading={heading}>
-        {view === 'overview' && settingsAccountId ? monitoringFixture
+        {view === 'overview' && settingsAccountId ? (monitoringFixture || liveRuntime)
           ? <PersonalOverview key={sessionId + ':' + settingsAccountId}
             accountId={settingsAccountId} authorityId={sessionId} active={sessionReadsActive}
             generation={privateReadGeneration} request={requestSessionView} />
@@ -1191,7 +1196,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       </>}
       {view === 'dashboard' && <>
         <p><Link ref={startSessionLink} className="entry-action" href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
-        {monitoringFixture && <p><Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link></p>}
+        {(monitoringFixture || liveRuntime) && <p><Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link></p>}
         {currentAccount.current && <DashboardReview key={currentAccount.current} accountId={currentAccount.current}
           active={sessionReadsActive} generation={privateReadGeneration} request={requestSessionView}
           onRevalidated={restoreDashboardFocus} />}

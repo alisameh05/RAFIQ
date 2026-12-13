@@ -10,8 +10,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy import text
 
-from fixture.analytics_jobs import BEHAVIORS, FIXTURE_VERSIONS, RESULT_VERSION, authority_revision, canonical
-from fixture.analytics_jobs import revision_for, scoped_response
+from fixture.analytics_jobs import BEHAVIORS, RESULT_VERSION, authority_revision, canonical
+from fixture.analytics_jobs import is_supported_versions, revision_for, scoped_response
 from fixture.data_lifecycle import session_eligibility
 
 METHOD = "personal-overview-v2"
@@ -149,7 +149,7 @@ def candidate_sessions(connection, owner, authority):
 def candidate_state(row):
     if row["session_state"] == "syncing" or row["state"] in ("queued", "processing"):
         return "syncing"
-    if row["state"] == "ready" and row["versions"] == FIXTURE_VERSIONS:
+    if row["state"] == "ready" and is_supported_versions(row["versions"]):
         result = scoped_response(row, {"id": row["session_id"], "versions": row["versions"]})["result"]
         if result and result["provenance"]["analysisVersion"] == RESULT_VERSION:
             return "ready"

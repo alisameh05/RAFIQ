@@ -1,5 +1,8 @@
 
 import { GateProblem, type Versions } from './session-contract';
+import { isConfidenceDistributions, type ConfidenceDistribution } from './evaluation';
+
+export type { ConfidenceDistribution } from './evaluation';
 
 export const overviewPath = '/analysis/personal-overview';
 export const behaviorNames = {
@@ -102,6 +105,7 @@ export type PeriodComparison = {
 type Result = {
   kpis: Kpis; behaviors: BehaviorRow[]; trend: TrendPoint[]; comparison: Comparison[];
   overlaps: Overlap[]; bands: Band[]; periodComparison: PeriodComparison;
+  confidenceDistributions?: ConfidenceDistribution[];
   provenance: { methodVersion: string; inputRevision: string; independentRerun: true; observationUnit: 'session' };
 };
 
@@ -219,7 +223,9 @@ function isResult(value: unknown): value is Result {
     && list(value.comparison, isComparison) && list(value.overlaps, isOverlap) && list(value.bands, isBand)
     && value.bands.length === bandStarts.length && value.bands.every((band, index) =>
       band.fromMs === bandStarts[index] && band.throughMs === (bandStarts[index + 1] ?? null))
-    && isPeriodComparison(value.periodComparison) && record(value.provenance) && text(value.provenance.inputRevision)
+    && isPeriodComparison(value.periodComparison)
+    && (value.confidenceDistributions === undefined || isConfidenceDistributions(value.confidenceDistributions))
+    && record(value.provenance) && text(value.provenance.inputRevision)
     && value.provenance.methodVersion === 'personal-overview-v2' && value.provenance.independentRerun === true
     && value.provenance.observationUnit === 'session';
 }

@@ -243,3 +243,62 @@ def test_period_findings_distinguish_no_window_empty_prior_and_unavailable_value
     result = analyze([current, cue_gap], prior=window)
     assert result["periodComparison"]["prior"]["kpis"]["coverage"] == 1
     assert result["periodComparison"]["findings"][0]["reason"] == "unavailableValue"
+
+
+@pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript is required")
+def test_overview_pools_confidence_distributions_across_selected_sessions():
+    s1 = session("s1", 10, "2026-10-03", 1)
+    s1["datasetRows"] = [
+        {"atMs": 1000, "behavior": "Normal", "confidence": 0.2},
+        {"atMs": 2000, "behavior": "Normal", "confidence": 0.4},
+        {"atMs": 3000, "behavior": "Drowsy", "confidence": 0.7},
+    ]
+    s2 = session("s2", 10, "2026-10-03", 1)
+    s2["datasetRows"] = [
+        {"atMs": 1000, "behavior": "Normal", "confidence": 0.6},
+        {"atMs": 2000, "behavior": "Normal", "confidence": 0.8},
+        {"atMs": 3000, "behavior": "Drowsy", "confidence": 0.9},
+        {"atMs": 4000, "behavior": "Drowsy", "confidence": 1.0},
+    ]
+    prior = session("prior", 10, "2026-10-02", 1)
+    prior["datasetRows"] = [
+        {"atMs": 1000, "behavior": "Normal", "confidence": 0.05},
+        {"atMs": 2000, "behavior": "Drowsy", "confidence": 0.1},
+    ]
+    result = analyze([s1, s2, prior], prior={"from": "2026-10-02", "through": "2026-10-02"})
+    by_name = {row["behavior"]: row for row in result["confidenceDistributions"]}
+    assert list(by_name) == ["normal", "drowsiness", "phoneUse", "eating"]
+
+    # Pooled Normal across s1 + s2 only (prior excluded): [0.2, 0.4, 0.6, 0.8]
+    # min=0.2, q1=0.35, median=0.5, mean=0.5, q3=0.65, max=0.8, bins=[0, 1, 1, 1, 1]
+    normal = by_name["normal"]
+    assert normal["status"] == "available" and normal["count"] == 4
+    assert normal["min"] == pytest.approx(0.2, abs=1e-6)
+    assert normal["q1"] == pytest.approx(0.35, abs=1e-6)
+    assert normal["median"] == pytest.approx(0.5, abs=1e-6)
+    assert normal["mean"] == pytest.approx(0.5, abs=1e-6)
+    assert normal["q3"] == pytest.approx(0.65, abs=1e-6)
+    assert normal["max"] == pytest.approx(0.8, abs=1e-6)
+    assert normal["bins"] == [0, 1, 1, 1, 1]
+
+    # Pooled Drowsy: [0.7, 0.9, 1.0] -> min=0.7, q1=0.8, median=0.9, mean=2.6/3, q3=0.95, max=1.0
+    drowsy = by_name["drowsiness"]
+    assert drowsy["status"] == "available" and drowsy["count"] == 3
+    assert drowsy["min"] == pytest.approx(0.7, abs=1e-6)
+    assert drowsy["q1"] == pytest.approx(0.8, abs=1e-6)
+    assert drowsy["median"] == pytest.approx(0.9, abs=1e-6)
+    assert drowsy["mean"] == pytest.approx(2.6 / 3, abs=1e-6)
+    assert drowsy["q3"] == pytest.approx(0.95, abs=1e-6)
+    assert drowsy["max"] == pytest.approx(1.0, abs=1e-6)
+    assert drowsy["bins"] == [0, 0, 0, 1, 2]
+
+    assert by_name["phoneUse"] == {
+        "behavior": "phoneUse", "status": "available", "count": 0,
+        "min": None, "q1": None, "median": None, "mean": None, "q3": None, "max": None,
+        "bins": [0, 0, 0, 0, 0],
+    }
+    assert by_name["eating"] == {
+        "behavior": "eating", "status": "unavailable", "count": None,
+        "min": None, "q1": None, "median": None, "mean": None, "q3": None, "max": None,
+        "bins": None,
+    }

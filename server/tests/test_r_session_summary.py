@@ -276,3 +276,107 @@ for (codes in list("phoneUse", c("eating", "eating"), NULL)) {
 assert_invalid(summarize_session(session(list(interval(0, 100, "quiet"))), 100, "eating"),
                "intervals.state")
 """)
+
+    def test_confidence_distributions_match_exact_fixtures_and_zero_unavailable_states(self):
+        self.run_r("""
+codes <- c("drowsiness", "distraction", "phoneUse", "eating", "drinking")
+# Normal scores: c(0.1, 0.2, 0.4, 0.6, 0.8, 0.9) -> n=6, min=0.1, q1=0.25, median=0.5, mean=0.5, q3=0.75, max=0.9
+# Bins [0,0.2), [0.2,0.4), [0.4,0.6), [0.6,0.8), [0.8,1.0]: 1, 1, 1, 1, 2
+# Drowsy scores: c(0.0, 0.1999, 0.2, 0.7999, 1.0) -> n=5, min=0, q1=0.1999, median=0.2, mean=0.43996, q3=0.7999, max=1.0
+# Bins: 2, 1, 0, 1, 1
+rows <- list(
+  list(atMs = 1000, behavior = "Normal", confidence = 0.1),
+  list(atMs = 2000, behavior = "Normal", confidence = 0.2),
+  list(atMs = 3000, behavior = "Normal", confidence = 0.4),
+  list(atMs = 4000, behavior = "Normal", confidence = 0.6),
+  list(atMs = 5000, behavior = "Normal", confidence = 0.8),
+  list(atMs = 6000, behavior = "Normal", confidence = 0.9),
+  list(atMs = 7000, behavior = "Drowsy", confidence = 0.0),
+  list(atMs = 8000, behavior = "Drowsy", confidence = 0.1999),
+  list(atMs = 9000, behavior = "Drowsy", confidence = 0.2),
+  list(atMs = 10000, behavior = "Drowsy", confidence = 0.7999),
+  list(atMs = 11000, behavior = "Drowsy", confidence = 1.0),
+  # Rows during observationLoss or unobservable behavior must be excluded from usable distributions.
+  list(atMs = 25000, behavior = "Normal", confidence = 0.99),
+  list(atMs = 12000, behavior = "Eating", confidence = 0.95)
+)
+src <- session(
+  list(interval(0, 20000, codes = c("drowsiness", "distraction")),
+       interval(20000, 30000, "observationLoss"))
+)
+src$datasetRows <- rows
+res <- summarize_session(src, 30000, codes)$behaviorAnalysis$confidenceDistributions
+stopifnot(length(res) == 6L)
+by_name <- setNames(res, vapply(res, `[[`, character(1), "behavior"))
+
+norm <- by_name[["normal"]]
+stopifnot(
+  norm$status == "available",
+  norm$count == 6L,
+  abs(norm$min - 0.1) <= 1e-6,
+  abs(norm$q1 - 0.25) <= 1e-6,
+  abs(norm$median - 0.5) <= 1e-6,
+  abs(norm$mean - 0.5) <= 1e-6,
+  abs(norm$q3 - 0.75) <= 1e-6,
+  abs(norm$max - 0.9) <= 1e-6,
+  identical(unlist(norm$bins), c(1L, 1L, 1L, 1L, 2L))
+)
+
+drowsy <- by_name[["drowsiness"]]
+stopifnot(
+  drowsy$status == "available",
+  drowsy$count == 5L,
+  abs(drowsy$min - 0.0) <= 1e-6,
+  abs(drowsy$q1 - 0.1999) <= 1e-6,
+  abs(drowsy$median - 0.2) <= 1e-6,
+  abs(drowsy$mean - 0.43996) <= 1e-6,
+  abs(drowsy$q3 - 0.7999) <= 1e-6,
+  abs(drowsy$max - 1.0) <= 1e-6,
+  identical(unlist(drowsy$bins), c(2L, 1L, 0L, 1L, 1L))
+)
+
+# Observable with 0 samples -> available with count = 0 and zero bins
+dist <- by_name[["distraction"]]
+stopifnot(
+  dist$status == "available",
+  dist$count == 0L,
+  is.null(dist$min), is.null(dist$q1), is.null(dist$median),
+  is.null(dist$mean), is.null(dist$q3), is.null(dist$max),
+  identical(unlist(dist$bins), rep(0L, 5L))
+)
+
+# Unobservable behavior -> unavailable with NULL count and NULL bins
+eat <- by_name[["eating"]]
+stopifnot(
+  eat$status == "unavailable",
+  is.null(eat$count), is.null(eat$bins),
+  is.null(eat$min), is.null(eat$mean), is.null(eat$max)
+)
+""")
+
+    def test_legacy_detections_supply_confidence_distributions_when_dataset_rows_absent(self):
+        self.run_r("""
+src <- session(
+  list(interval(0, 20000, codes = c("drowsiness", "phoneUse"))),
+  list(list(detectionId = "d1", behavior = "drowsiness", startMs = 1000, endMs = 4000, confidence = 0.75),
+       list(detectionId = "d2", behavior = "drowsiness", startMs = 6000, endMs = 9000, confidence = 0.95))
+)
+res <- summarize_session(src, 20000, c("drowsiness", "phoneUse"))$behaviorAnalysis$confidenceDistributions
+by_name <- setNames(res, vapply(res, `[[`, character(1), "behavior"))
+stopifnot(
+  by_name[["normal"]]$status == "available",
+  by_name[["normal"]]$count == 0L,
+  by_name[["drowsiness"]]$count == 2L,
+  abs(by_name[["drowsiness"]]$mean - 0.85) <= 1e-6,
+  abs(by_name[["drowsiness"]]$q1 - 0.8) <= 1e-6,
+  abs(by_name[["drowsiness"]]$q3 - 0.9) <= 1e-6,
+  identical(unlist(by_name[["drowsiness"]]$bins), c(0L, 0L, 0L, 1L, 1L)),
+  by_name[["phoneUse"]]$count == 0L
+)
+bad <- src
+bad$datasetRows <- list(list(atMs = 1000, behavior = "Unknown", confidence = 0.5))
+assert_invalid(summarize_session(bad, 20000, c("drowsiness", "phoneUse")), "datasetRows.behavior")
+bad2 <- src
+bad2$datasetRows <- list(list(atMs = 1000, behavior = "Normal", confidence = 1.2))
+assert_invalid(summarize_session(bad2, 20000, c("drowsiness", "phoneUse")), "datasetRows.confidence")
+""")

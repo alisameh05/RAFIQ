@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ConfidenceDistributionsSection } from './confidence-distributions';
 import { behaviorNames, findingReasons, trendNames, type Band, type BehaviorRow,
   type Overlap, type ReadySnapshot, type TrendMetric } from './overview-contract';
 import { coverage, exact, exposure, quantity, ratio, trendValue } from './overview-format';
@@ -210,6 +211,12 @@ export function OverviewPatterns({ snapshot }: { snapshot: ReadySnapshot }) {
     <BehaviorRanking rows={snapshot.result.behaviors} />
     <BehaviorOverlap snapshot={snapshot} />
     <ElapsedRates bands={snapshot.result.bands} />
+    <ConfidenceDistributionsSection
+      distributions={snapshot.result.confidenceDistributions}
+      headingId="overview-confidence"
+      scopeLabel="Selected period · pooled across eligible sessions"
+      tableContainerClassName="overview-table-scroll"
+    />
     <PeriodFindings snapshot={snapshot} />
   </>;
 }
