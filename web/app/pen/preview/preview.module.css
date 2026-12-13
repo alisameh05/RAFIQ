@@ -1,0 +1,13 @@
+.preview {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 100vh;
+  margin: 0;
+  padding: clamp(16px, 4vw, 56px);
+}
+.preview header { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.preview h1 { font-size: clamp(32px, 6vw, 94px); font-weight: 400; letter-spacing: -.04em; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px; }
+.preview [data-safety-calm] { margin-block: 24px; }
+.preview [role=timer] { font-size: 32px; transition: opacity 2s; animation: fade 1s; }
+@keyframes fade { from { opacity: 0; } }

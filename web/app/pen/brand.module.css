@@ -1,0 +1,33 @@
+.logo { display: block; max-width: 100%; height: auto; color: var(--rafiq-ink); }
+.pen { stroke-dasharray: 1 1; animation: write .52s linear both; }
+.letter { animation: finish 0s 1.2s forwards; }
+.badge { animation: appear .16s ease-out 1.2s both; }
+.wheel, .bot { transform-origin: 0 0; animation: flip 4s ease-in-out 1.36s infinite; }
+.bot { animation-name: reverseFlip; transform: scaleX(0); visibility: hidden; }
+@keyframes write { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes finish { to { mask: none; } }
+@keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+@keyframes flip {
+  0%, 35%, 100% { visibility: visible; transform: scaleX(1); }
+  42.5%, 92.5% { visibility: hidden; transform: scaleX(0); }
+  92.51% { visibility: visible; transform: scaleX(0); }
+}
+@keyframes reverseFlip {
+  0%, 42.49%, 92.5%, 100% { visibility: hidden; transform: scaleX(0); }
+  42.5% { visibility: visible; transform: scaleX(0); }
+  50%, 85% { visibility: visible; transform: scaleX(1); }
+}
+.scanner {
+  display: block;
+  width: min(300px, 100%);
+  aspect-ratio: 300 / 272;
+  background: url('/pen/scanner-still.png') center / contain no-repeat;
+}
+.scanner:has(svg) { background: none; }
+.arc { display: inline-block; vertical-align: middle; }
+.spin { transform-origin: 12px 12px; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spin, .logo * { animation: none; }
+  .letter { mask: none; }
+}

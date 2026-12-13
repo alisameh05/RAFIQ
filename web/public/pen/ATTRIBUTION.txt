@@ -1,0 +1,10 @@
+Miibot 3D Model by itsmejhade
+https://sketchfab.com/3d-models/miibot-3d-model-7606b66321934033a5dcfecf0f7925e5
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+RAFIQ preview adaptations include graphite materials, cyan details and the chest mark.
+The still and turntable frames are served from /landing/.
+
+Face Scanner animation: see LICENSE.txt
+Lottie player: see lottie-web-LICENSE.md
+Three.js: see three-LICENSE.txt

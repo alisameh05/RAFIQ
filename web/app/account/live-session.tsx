@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { SafetyMotionGuard } from '../pen/safety';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { CameraPreview, type CameraReadiness } from './camera-readiness';
 import { EmergencyDispatch, attemptLabel, attemptTime, attemptTimeoutMs, confirmationTimeoutMs, type DispatchStatus } from './emergency-dispatch';
@@ -1061,7 +1062,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     showEmergency(control.isAuthorized() ? control.revoke() : control.authorize(), performance.now());
   }
 
-  return <div className="session-workspace" data-passive={passive || undefined}>
+  return <SafetyMotionGuard className="session-workspace" data-passive={passive || undefined}>
     <h1 ref={headingRef} tabIndex={-1}>Monitoring session</h1>
     {load === 'loading' && <p role="status">Loading session…</p>}
     {load === 'failed' && <div className="profile-actions">
@@ -1214,5 +1215,5 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         </div>
       </dialog>
     </>}
-  </div>;
+  </SafetyMotionGuard>;
 }

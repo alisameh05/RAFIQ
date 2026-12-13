@@ -1,0 +1,68 @@
+/* RAFIQ.pen variables and the measured surfaces from #192.
+   Opt in with .rafiq-theme so the legacy route styles keep their cascade. */
+:root {
+  --rafiq-canvas: #0E100F;
+  --rafiq-surface: #191C19;
+  --rafiq-surface-alt: #181B18;
+  --rafiq-surface-recessed: #222320;
+  --rafiq-surface-active: #292D26;
+  --rafiq-surface-info: #172427;
+  --rafiq-surface-warning: #29231F;
+  --rafiq-border: #383C37;
+  --rafiq-border-admin: #3A4039;
+  --rafiq-border-strong: #53554D;
+  --rafiq-ink: #FFFCE1;
+  --rafiq-primary: var(--rafiq-ink);
+  --rafiq-stone: #BBBAA6;
+  --rafiq-muted: #7C7C6F;
+  --rafiq-cyan: #00BAE2;
+  --rafiq-cyan-soft: #6BD8EA;
+  --rafiq-lime: #ABFF84;
+  --rafiq-green: #0AE448;
+  --rafiq-amber: #D4AC91;
+  --rafiq-orange: #FF8709;
+  --rafiq-amber-bright: #FFAC5C;
+  --rafiq-violet: #B3ADFF;
+  --rafiq-violet-highlight: #9D95FF;
+  --rafiq-pink: #FEC5FB;
+  --rafiq-black: #000000;
+
+  --rafiq-radius-xs: 4px;
+  --rafiq-radius-control: 6px;
+  --rafiq-radius-sm: 7px;
+  --rafiq-radius-md: 8px;
+  --rafiq-radius-nav: 21px;
+  --rafiq-radius-pill: 100px;
+  --rafiq-spacing-xxs: 5px;
+  --rafiq-spacing-xs: 7px;
+  --rafiq-spacing-sm: 8px;
+  --rafiq-spacing-base: 10px;
+  --rafiq-spacing-md: 16px;
+  --rafiq-spacing-lg: 18px;
+  --rafiq-spacing-xl: 24px;
+  --rafiq-font: var(--rafiq-space-grotesk), sans-serif;
+  --rafiq-mono: ui-monospace, Consolas, monospace;
+}
+
+.rafiq-theme {
+  color: var(--rafiq-ink);
+  background: var(--rafiq-canvas);
+  font-family: var(--rafiq-font);
+}
+
+.rafiq-theme :focus-visible {
+  outline: 3px solid var(--rafiq-cyan);
+  outline-offset: 3px;
+}
+
+[data-safety-calm="true"],
+[data-safety-calm="true"] *,
+:is([data-safety-calm="true"], [data-safety-calm="true"] *)::before,
+:is([data-safety-calm="true"], [data-safety-calm="true"] *)::after {
+  animation: none !important;
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
