@@ -14,7 +14,9 @@ from fixture.analytics_jobs import BEHAVIORS, RESULT_VERSION, authority_revision
 from fixture.analytics_jobs import is_supported_versions, revision_for, scoped_response
 from fixture.data_lifecycle import session_eligibility
 
-METHOD = "personal-overview-v2"
+# Version 3 adds local time-of-day buckets. Its new revision recomputes cached
+# version 2 overviews, which also lacked confidence distributions.
+METHOD = "personal-overview-v3"
 PATH = "/api/v1/analysis/personal-overview"
 MAX_PERIOD_DAYS = 3660
 Behavior = Literal["drowsiness", "distraction", "phoneUse", "eating", "drinking"]
@@ -204,7 +206,8 @@ def overview(connection, owner, scope: OverviewScope, *, retry_failed=False):
 
     prior = ({"from": prior_period.from_day.isoformat(), "through": prior_period.through.isoformat()}
              if prior_period else None)
-    r_scope = {"buckets": period.buckets, "behaviors": behaviors, "compare": bool(session_ids), "prior": prior}
+    r_scope = {"buckets": period.buckets, "behaviors": behaviors, "compare": bool(session_ids), "prior": prior,
+               "timeZone": scope.timeZone}
     revision = revision_for(canonical({"method": METHOD, "scope": result_scope, "rScope": r_scope,
                                        "sources": contributors, "authority": authority}))
     job = connection.execute(text("""

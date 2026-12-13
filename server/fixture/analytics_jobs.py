@@ -15,11 +15,21 @@ from fixture.sessions import SessionProblem, owned_session
 FORMAT_VERSION = 1
 METHOD_VERSION = "session-summary-v1"
 RESULT_VERSION = "session-summary-result-v1"
-BEHAVIOR_ANALYSIS_VERSION = 1
+# Version 2 adds R confidence distributions and stores dataset rows as columns.
+# Changing the hashed marker gives older ready jobs a new input revision, so a
+# fresh request backfills them while earlier request keys keep their result.
+BEHAVIOR_ANALYSIS_VERSION = 2
+PREVIOUS_BEHAVIOR_ANALYSIS_VERSIONS = (1,)
 FIXTURE_VERSIONS = {"catalog": "fixture-catalog-1", "model": "fixture-model-1", "policy": "fixture-policy-1"}
 BEHAVIORS = ["drowsiness", "distraction", "phoneUse", "eating", "drinking"]
 MAX_START_BYTES = 4096
+# R output stays within 1 MiB. Inputs carry the dataset columns: 12 monitored
+# hours at the 1 Hz steady sampling cadence fit within 4 MiB alongside the
+# previous 1 MiB allowance for encrypted session items.
 MAX_R_BYTES = 1024 * 1024
+MAX_DATASET_ROWS = 12 * 3600
+MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
+MAX_R_INPUT_BYTES = 4 * 1024 * 1024
 
 JOB_FIELDS = "id, session_id, input_revision, authority_revision, source_finalization, state, reason, result, updated_at"
 
@@ -87,27 +97,45 @@ def session_snapshot(connection, owner, session_id, source):
         "items": [{"id": str(item.item_id), "kind": item.kind, "payload": item.payload, "endMs": item.end_ms}
                   for item in items],
     }
-    legacy_revision = revision_for(canonical(snapshot))
-    snapshot["behaviorAnalysisVersion"] = BEHAVIOR_ANALYSIS_VERSION
+    unversioned_revision = revision_for(canonical(snapshot))
+    dataset_rows = []
     if schema_revision(connection, "api") in DATASET_ROWS_SCHEMA_REVISIONS:
         dataset_rows = connection.execute(text("""
             SELECT at_ms, behavior, confidence
             FROM rafiq_fixture.session_dataset_rows
             WHERE session_id = :session AND driver_id = :owner
             ORDER BY at_ms, recorded_at, item_id
-            LIMIT 10001
-        """), {"session": session_id, "owner": owner}).mappings().all()
-        if len(dataset_rows) > 10000:
+            LIMIT :limit
+        """), {"session": session_id, "owner": owner, "limit": MAX_DATASET_ROWS + 1}).mappings().all()
+        if len(dataset_rows) > MAX_DATASET_ROWS:
             raise SessionProblem(413, "analytics_input_too_large", "The fixture session exceeds the analytics input limit")
+    columns = {
+        "atMs": [int(row["at_ms"]) for row in dataset_rows],
+        "behavior": [row["behavior"] for row in dataset_rows],
+        "confidence": [float(row["confidence"]) for row in dataset_rows],
+    }
+    previous_revisions = []
+    for version in PREVIOUS_BEHAVIOR_ANALYSIS_VERSIONS:
+        previous = {**snapshot, "behaviorAnalysisVersion": version}
         if dataset_rows:
-            snapshot["datasetRows"] = [
-                {"atMs": int(row["at_ms"]), "behavior": row["behavior"], "confidence": float(row["confidence"])}
-                for row in dataset_rows
+            previous["datasetRows"] = [
+                {"atMs": at_ms, "behavior": behavior, "confidence": confidence}
+                for at_ms, behavior, confidence in zip(*columns.values(), strict=True)
             ]
+        previous_revisions.append(revision_for(canonical(previous)))
+    snapshot["behaviorAnalysisVersion"] = BEHAVIOR_ANALYSIS_VERSION
+    if dataset_rows:
+        snapshot["datasetRows"] = columns
     encoded = canonical(snapshot)
-    if len(items) > 1024 or len(encoded.encode()) > MAX_R_BYTES:
+    if len(items) > 1024 or len(encoded.encode()) > MAX_SNAPSHOT_BYTES:
         raise SessionProblem(413, "analytics_input_too_large", "The fixture session exceeds the analytics input limit")
-    return encoded, revision_for(encoded), legacy_revision
+    # Prefer the newest earlier analysis when choosing a result to keep showing.
+    return encoded, revision_for(encoded), (*reversed(previous_revisions), unversioned_revision)
+
+
+def ready_first(jobs):
+    jobs = list(jobs)
+    return next((job for job in jobs if job.state == "ready"), jobs[0] if jobs else None)
 
 
 def find_analysis_jobs(connection, owner, source, authority, *, revisions: tuple[str, ...] = ()):
@@ -116,9 +144,17 @@ def find_analysis_jobs(connection, owner, source, authority, *, revisions: tuple
         SELECT {JOB_FIELDS} FROM rafiq_fixture.session_analysis_jobs
         WHERE session_id = :session AND driver_id = :owner AND authority_revision = :authority
           AND source_finalization = :finalization {revision_filter}
-        ORDER BY updated_at DESC, id DESC LIMIT 2
+        ORDER BY updated_at DESC, id DESC LIMIT :limit
     """), {"session": source["id"], "owner": owner, "authority": authority,
-           "finalization": source["finalization_fingerprint"], "revisions": list(revisions)}).mappings().all()
+           "finalization": source["finalization_fingerprint"], "revisions": list(revisions),
+           "limit": max(2, len(revisions))}).mappings().all()
+
+
+def previous_analysis(connection, owner, source, authority, legacy_revisions):
+    jobs = {job.input_revision: job for job in find_analysis_jobs(
+        connection, owner, source, authority, revisions=legacy_revisions,
+    )}
+    return ready_first(jobs[revision] for revision in legacy_revisions if revision in jobs)
 
 
 def start_analysis(connection: Connection, owner: UUID, session_id: UUID, key: UUID):
@@ -136,16 +172,15 @@ def start_analysis(connection: Connection, owner: UUID, session_id: UUID, key: U
     """), {"owner": owner, "key": key}).mappings().one_or_none()
     if prior and prior.session_id != session_id:
         raise SessionProblem(409, "idempotency_conflict", "The request identity belongs to different analytics inputs")
-    snapshot, revision, legacy_revision = session_snapshot(connection, owner, session_id, source)
+    snapshot, revision, legacy_revisions = session_snapshot(connection, owner, session_id, source)
     if prior:
         if prior.authority_revision != authority:
             raise SessionProblem(404, "resource_unavailable", "Analytics job unavailable")
-        if prior.input_revision not in (revision, legacy_revision):
+        if prior.input_revision not in (revision, *legacy_revisions):
             raise SessionProblem(409, "idempotency_conflict", "The request identity belongs to different analytics inputs")
-        if prior.input_revision == legacy_revision or prior.state == "ready":
+        if prior.input_revision in legacy_revisions or prior.state == "ready":
             return scoped_response(prior, source)
-        legacy = find_analysis_jobs(connection, owner, source, authority, revisions=(legacy_revision,))
-        return scoped_response(prior, source, legacy[0] if legacy else None)
+        return scoped_response(prior, source, previous_analysis(connection, owner, source, authority, legacy_revisions))
     params = {
         "id": uuid4(), "session": session_id, "owner": owner, "input": revision, "authority": authority,
         "finalization": source["finalization_fingerprint"], "method": METHOD_VERSION,
@@ -169,10 +204,8 @@ def start_analysis(connection: Connection, owner: UUID, session_id: UUID, key: U
         INSERT INTO rafiq_fixture.session_analysis_requests (driver_id, request_key, job_id)
         VALUES (:owner, :key, :job)
     """), {**params, "job": job.id})
-    legacy = [] if job.state == "ready" else find_analysis_jobs(
-        connection, owner, source, authority, revisions=(legacy_revision,),
-    )
-    return scoped_response(job, source, legacy[0] if legacy else None)
+    legacy = None if job.state == "ready" else previous_analysis(connection, owner, source, authority, legacy_revisions)
+    return scoped_response(job, source, legacy)
 
 
 def job_response(job):
@@ -248,15 +281,15 @@ def read_analysis(connection: Connection, owner: UUID, session_id: UUID):
     # Use the current authoritative inputs to match the upgraded job to its
     # predecessor and to keep an older lease from superseding the upgrade.
     try:
-        _, revision, legacy_revision = session_snapshot(connection, owner, session_id, session)
+        _, revision, legacy_revisions = session_snapshot(connection, owner, session_id, session)
     except SessionProblem as error:
         if error.status not in (409, 413):
             raise
         return {"state": "unavailable", "reason": "The fixture session evidence is unavailable.", "result": None}
     by_revision = {job.input_revision: job for job in find_analysis_jobs(
-        connection, owner, session, authority, revisions=(revision, legacy_revision),
+        connection, owner, session, authority, revisions=(revision, *legacy_revisions),
     )}
-    legacy = by_revision.get(legacy_revision)
+    legacy = ready_first(by_revision[key] for key in legacy_revisions if key in by_revision)
     current = by_revision.get(revision)
     if current:
         return scoped_response(current, session, legacy)

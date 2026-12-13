@@ -23,10 +23,11 @@ summarize_overview_session <- function(session, behaviors, pairs) {
     any(warning$detectionIds %in% match_ids)
   }, session$warnings), function(warning) warning$warningId, character(1))
   if (!is.null(session$datasetRows)) {
-    scoped$datasetRows <- Filter(function(row) {
-      code <- dataset_behavior_code(row$behavior)
-      identical(code, "normal") || (!is.null(code) && code %in% behaviors)
-    }, session$datasetRows)
+    columns <- dataset_columns(session$datasetRows)
+    if (is.null(columns)) stop("datasetRows must hold equal-length atMs, behavior and confidence values")
+    codes <- unname(dataset_codes[columns$behavior])
+    keep <- !is.na(codes) & (codes == "normal" | codes %in% behaviors)
+    scoped$datasetRows <- lapply(columns, function(values) values[keep])
   }
   summary <- summarize_session(scoped, session$elapsedMs, behaviors)
   kpis <- summary$kpis
@@ -46,11 +47,8 @@ summarize_overview_session <- function(session, behaviors, pairs) {
        breakdown = breakdown, versions = session$versions,
        confidenceScores = extract_session_confidence_scores(scoped, behaviors),
        overlaps = if (!is.null(pairs)) session_overlaps(scoped, pairs),
-       bands = if (!is.null(pairs)) session_bands(scoped, observed))
-}
-
-sum_metric <- function(rows, metric) {
-  sum(vapply(rows, function(row) if (is.null(row[[metric]])) 0 else row[[metric]], numeric(1)))
+       bands = if (!is.null(pairs)) session_bands(scoped, observed),
+       timeOfDay = if (!is.null(pairs)) session_time_of_day(scoped, observed))
 }
 
 pool_kpis <- function(rows) {
@@ -88,7 +86,7 @@ input <- file("stdin", open = "r")
 read_frame <- function(line) jsonlite::fromJSON(line, simplifyVector = FALSE)
 request <- read_frame(readLines(input, n = 1L, warn = FALSE))
 stopifnot(identical(request$schemaVersion, 1L), identical(request$kind, "personalOverview"),
-          identical(request$methodVersion, "personal-overview-v2"))
+          identical(request$methodVersion, "personal-overview-v3"))
 scope <- request$inputs$scope
 behaviors <- unlist(scope$behaviors)
 pairs <- overview_pairs(behaviors)
@@ -132,7 +130,8 @@ pool_confidence_distributions <- function(rows, behaviors) {
 kpis <- pool_kpis(rows)
 result <- list(kpis = kpis, behaviors = pool_behaviors(rows, behaviors),
                trend = trend, comparison = comparison, overlaps = pool_overlaps(rows, pairs),
-               bands = pool_bands(rows), periodComparison = compare_periods(rows, prior, scope$prior, kpis),
+               bands = pool_bands(rows), timeOfDay = pool_time_of_day(rows),
+               periodComparison = compare_periods(rows, prior, scope$prior, kpis),
                confidenceDistributions = pool_confidence_distributions(rows, behaviors))
 cat(jsonlite::toJSON(
   list(schemaVersion = 1L, kind = request$kind, methodVersion = request$methodVersion,

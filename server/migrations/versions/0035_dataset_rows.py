@@ -68,6 +68,11 @@ def upgrade():
 
 def downgrade():
     op.drop_table("session_dataset_rows", schema="rafiq_fixture")
+    # The previous kind constraint cannot hold dataset items, so a downgrade
+    # removes them with their receipts. Other session evidence is unchanged.
+    op.execute("""
+        DELETE FROM rafiq_fixture.session_items WHERE kind = 'datasetRecord'
+    """)
     op.execute("""
         ALTER TABLE rafiq_fixture.session_items
         DROP CONSTRAINT session_items_kind_check

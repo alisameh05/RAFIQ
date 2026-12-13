@@ -659,8 +659,11 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
   const isLiveAnalyticsVersion = record.versions.catalog === 'rafiq-phase2-catalog-1'
     && record.versions.policy === 'rafiq-phase2-policy-1';
   const canStartAnalytics = fixtureAnalytics && (isFixtureAnalyticsVersion || isLiveAnalyticsVersion);
+  // Results published before confidence distributions existed can be recalculated
+  // in place. A fresh request reopens the upgraded job and keeps the old result visible.
+  const missingConfidence = behaviorAnalysis !== null && !behaviorAnalysis.confidenceDistributions;
   const canBackfill = canStartAnalytics && analytics?.state === 'ready'
-    && analytics.job?.state === 'ready' && behaviorAnalysis === null;
+    && analytics.job?.state === 'ready' && (behaviorAnalysis === null || missingConfidence);
   const behaviors = [...new Set(detections.map((detection) => detection.behavior))].sort();
   const markerLayout = placeTimelineMarkers(visibleEvents, range);
 
@@ -700,7 +703,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
     </div>}
     {canBackfill && <button className="entry-action entry-secondary" type="button"
       onClick={(event) => startAnalytics(event.currentTarget)} disabled={analyticsLoading}>
-      Calculate behavior evidence
+      {missingConfidence ? 'Calculate confidence distributions' : 'Calculate behavior evidence'}
     </button>}
 
     <section ref={metricsRegion} tabIndex={-1} aria-label="Full-session metrics" className="session-kpis">

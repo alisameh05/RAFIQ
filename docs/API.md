@@ -109,6 +109,7 @@ The browser clears decrypted views and active keys across tabs on sign-out, acco
 | M03 | `GET /api/v1/sessions/{sessionId}/timeline` | `getTimeline` |
 | M03 | `GET /api/v1/sessions/{sessionId}/incidents/{incidentId}` | `getIncident` |
 | M03 | `DELETE /api/v1/sessions/{sessionId}` | `deleteSession` |
+| M03 | `GET /api/v1/sessions/{sessionId}/export` | `exportSessionDataset` |
 | M04 | `GET /api/v1/recording-consent` | `getRecordingConsent` |
 | M04 | `PUT /api/v1/recording-consent` | `putRecordingConsent` |
 | M04 | `PUT /api/v1/clips/{clipId}` | `registerClip` |
@@ -714,7 +715,7 @@ paths:
     put:
       operationId: "finalizeSession"
       tags: ["M03"]
-      description: "Submit after flushing eligible required records and identify those items in the finalization manifest. The server verifies owned committed receipts for the supplied IDs and resolves observation and event references before marking the session ended. Normal end records the stationary driver end marker. Interruption recovery uses the last durable observation. Replay identical finalization safely."
+      description: "Submit after flushing eligible required records and identify those items in the finalization manifest. The server verifies owned committed receipts for the supplied IDs and resolves observation and event references before marking the session ended. Live and synthetic observation intervals tile [0, elapsedMs] contiguously on a single monotonic session clock; normal finalization sets endedAt = startedAt + elapsedMs, while interruption recovery uses the last durable interval end. Replay identical finalization safely."
       x-authority: "Verified eligible driver · current owner and action"
       parameters: [{"$ref":"#/components/parameters/PathSession"}]
       requestBody:
@@ -1559,6 +1560,32 @@ paths:
                 state: "ready"
         "401": {"$ref":"#/components/responses/Http401"}
         "403": {"$ref":"#/components/responses/Http403"}
+        "429": {"$ref":"#/components/responses/Http429"}
+        "500": {"$ref":"#/components/responses/Http500"}
+        "503": {"$ref":"#/components/responses/Http503"}
+  "/api/v1/sessions/{sessionId}/export":
+    get:
+      operationId: "exportSessionDataset"
+      tags: ["M03"]
+      description: "Download the owner's retained, ended session dataset as CSV. Each request rechecks ownership, account restriction, deletion and retention before reading. Rows come from 0035_dataset_rows in (atMs, recordedAt, itemId) order. A session without dataset rows, or a database before 0035_dataset_rows, exports its committed detections with blank EAR and Head_Pose and Alert ON when a warning names the detection."
+      x-authority: "Verified eligible driver · current owner and action"
+      parameters: [{"$ref":"#/components/parameters/PathSession"}]
+      responses:
+        "200":
+          description: "UTF-8 CSV with LF line endings and the header Session_ID,Timestamp,Behavior,EAR,Head_Pose,Confidence,Alert. Behavior is Normal, Drowsy, Distracted, Using Phone, Eating or Drinking. EAR and Confidence use up to six decimals. Head_Pose is Forward, Down/Side, Left, Right or blank. Alert is ON or OFF."
+          headers:
+            X-Request-Id: {"$ref":"#/components/headers/RequestId"}
+            Cache-Control: {"description":"private, no-store","schema":{"type":"string"}}
+            Content-Disposition: {"description":"attachment; filename=\"rafiq-session-{sessionId}.csv\"","schema":{"type":"string"}}
+            X-Content-Type-Options: {"description":"nosniff","schema":{"type":"string"}}
+          content:
+            "text/csv":
+              schema: {"type":"string"}
+              example: "Session_ID,Timestamp,Behavior,EAR,Head_Pose,Confidence,Alert\n8e3a6200-4d85-4abd-a790-000000000003,2026-12-10T10:00:00.500Z,Normal,0.312,Forward,0.94,OFF\n"
+        "401": {"$ref":"#/components/responses/Http401"}
+        "403": {"$ref":"#/components/responses/Http403"}
+        "404": {"$ref":"#/components/responses/Http404"}
+        "409": {"$ref":"#/components/responses/Http409"}
         "429": {"$ref":"#/components/responses/Http429"}
         "500": {"$ref":"#/components/responses/Http500"}
         "503": {"$ref":"#/components/responses/Http503"}
@@ -4740,6 +4767,11 @@ components:
       additionalProperties: false
       required: ["breakdown","distribution"]
       properties:
+        confidenceDistributions:
+          description: "Present when behaviorAnalysisVersion is 2. One row per category in the order normal, drowsiness, distraction, phoneUse, eating, drinking. Null on results published before confidence distributions existed."
+          type: ["array","null"]
+          maxItems: 6
+          items: {"$ref":"#/components/schemas/FixtureConfidenceDistribution"}
         breakdown:
           type: "array"
           maxItems: 5
@@ -4786,6 +4818,37 @@ components:
                     properties:
                       behavior: {"$ref":"#/components/schemas/Behavior"}
                       counts: {"type":"array","minItems":5,"maxItems":5,"items":{"type":"integer","minimum":0,"maximum":1024}}
+    FixtureConfidenceDistribution:
+      description: "R per-category confidence summary. Quantiles use R type 7. Bins are [0, 0.2), [0.2, 0.4), [0.4, 0.6), [0.6, 0.8) and [0.8, 1.0], so bins sum to count. Unavailable means the category was never observable. An available zero has count 0, null statistics and zero bins."
+      type: "object"
+      additionalProperties: false
+      required: ["behavior","status","count","min","q1","median","mean","q3","max","bins"]
+      properties:
+        behavior: {"enum":["normal","drowsiness","distraction","phoneUse","eating","drinking"]}
+        status: {"enum":["available","unavailable"]}
+        count: {"type":["integer","null"],"minimum":0}
+        min: {"type":["number","null"],"minimum":0,"maximum":1}
+        q1: {"type":["number","null"],"minimum":0,"maximum":1}
+        median: {"type":["number","null"],"minimum":0,"maximum":1}
+        mean: {"type":["number","null"],"minimum":0,"maximum":1}
+        q3: {"type":["number","null"],"minimum":0,"maximum":1}
+        max: {"type":["number","null"],"minimum":0,"maximum":1}
+        bins: {"type":["array","null"],"minItems":5,"maxItems":5,"items":{"type":"integer","minimum":0}}
+    FixtureTimeOfDayBucket:
+      description: "personal-overview-v3 local clock bucket. Exposure excludes deliberate pauses and is split across bucket and midnight boundaries. Incidents count once in the bucket where they start, only when a selected behavior was observable in the session. incidentRate is null when no usable observation of a selected behavior fell in the bucket."
+      type: "object"
+      additionalProperties: false
+      required: ["fromHour","throughHour","monitoredMs","usableMs","incidents","sessions","observableSessions","coverage","incidentRate"]
+      properties:
+        fromHour: {"enum":[0,6,12,18]}
+        throughHour: {"enum":[6,12,18,24]}
+        monitoredMs: {"type":"integer","minimum":0}
+        usableMs: {"type":"integer","minimum":0}
+        incidents: {"type":"integer","minimum":0}
+        sessions: {"type":"integer","minimum":0}
+        observableSessions: {"type":"integer","minimum":0}
+        coverage: {"type":["number","null"],"minimum":0,"maximum":1}
+        incidentRate: {"type":["number","null"],"minimum":0}
     AnalyticsStatus:
       oneOf: [{"type":"object","additionalProperties":false,"required":["state","result"],"properties":{"state":{"const":"ready"},"result":{"$ref":"#/components/schemas/SessionAnalysis"}}},{"type":"object","additionalProperties":false,"required":["state","reason"],"properties":{"state":{"const":"unavailable"},"reason":{"type":"string","enum":["expired","deleted","revoked","ineligible","storageLimit","transferInterrupted","sourceUnavailable","insufficientData","incompatibleVersions","lowCoverage","suppressed","incomplete","dependencyUnavailable","notQualified"]}}}]
     OverviewRequest:
@@ -5815,7 +5878,19 @@ A pending start returns `202` with `Retry-After: 2`. Poll the returned status pa
 
 The database stores the driver, immutable SHA-256 input identity, encrypted fixture snapshot, source finalization, scope and method in the same transaction as the replay identity. The worker prepares and validates records with NumPy and pandas. The fixture uses the v1 `sessionDetail` envelope and `JobLease` fields. Its session input includes monotonic `elapsedMs`, and its method-specific response echoes the lease and method version with `state: "computed"` and a summary with session identity, versions, scope, elapsed window, monitored time, incident and warning counts, usable behavior time and coverage. The worker checks units, denominators, availability, exact counts and finite values. It verifies a second real R invocation within absolute unrounded error 0.000001 before storing the `session-summary-result-v1` projection. Approved consumers can read the same persisted result through the owner-authorized analytics boundary.
 
-The start body is capped at 4 KiB. The encrypted snapshot and each encoded R message are capped at 1 MiB. A database-clock lease lasts 30 seconds, with at most three committed claims. Both R invocations share a 10-second execution budget. Nonzero exits and timeouts use the remaining claim budget. Malformed or incompatible output fails the job immediately. The fenced commit rechecks recovery, account restriction and controlled-use authority, source eligibility and generation. The worker pauses claims and fenced commits while recovery is closed. Diagnostics expose fixed reason codes.
+The start body is capped at 4 KiB. The encrypted snapshot and each encoded R input are capped at 4 MiB, and each R response at 1 MiB. A database-clock lease lasts 30 seconds, with at most three committed claims. Both R invocations share a 10-second execution budget. Nonzero exits and timeouts use the remaining claim budget. Malformed or incompatible output fails the job immediately. The fenced commit rechecks recovery, account restriction and controlled-use authority, source eligibility and generation. The worker pauses claims and fenced commits while recovery is closed. Diagnostics expose fixed reason codes.
+
+#### Dataset rows, confidence distributions and CSV export (#186)
+
+Issue #186 extends ANA-01 and ANA-03 additively. [Issue #186](https://github.com/alisameh05/RAFIQ/issues/186) · [Fixture tests](../server/tests/test_dataset_export.py)
+
+- **Local item.** D03 stores `datasetRecord` items in the encrypted IndexedDB queue with the common `local-item-1` fields and `atMs`, `behavior` (`Normal`, `Drowsy`, `Distracted`, `Using Phone`, `Eating`, `Drinking`), `ear` (0–2 or `null`), `headPose` (`Forward`, `Down/Side`, `Left`, `Right` or `null`), `confidence` (0–1) and `alert` (`ON` or `OFF`). It samples once a second while the feed is usable and again on any behavior, alert or head-pose change. The sync envelope `endMs` equals `atMs`. Live and synthetic observation intervals share one monotonic session clock and tile `[0, elapsedMs]` contiguously; normal finalization sets `endedAt = startedAt + elapsedMs`, and interrupted recovery uses the last durable interval end.
+- **Sync.** `PUT /api/v1/sessions/{sessionId}/sync` decrypts each `datasetRecord`, checks its identity, versions, capture time and fields, and stores it in `session_dataset_rows` under owner RLS in the same transaction as its receipt. An invalid payload gets an `invalid` receipt. A replayed item ID gets `duplicate` and stores nothing new. Before schema `0035_dataset_rows`, a batch containing a `datasetRecord` returns `503 schema_upgrade_required` and stores nothing, so the same item IDs commit after the upgrade.
+- **Session analytics.** The snapshot carries `behaviorAnalysisVersion: 2` and, when rows exist, columnar `datasetRows` `{atMs, behavior, confidence}`. `session_summary.R` assigns each row to the interval containing `atMs`. A `normal` row counts when that interval is usable. A behavior row counts when the behavior was observable there. Without dataset rows, detection confidences are used for the behaviors. `confidenceDistributions` follows `FixtureConfidenceDistribution`, and the worker recomputes every statistic and bin independently within 0.000001.
+- **Upgrading ready results.** Changing the hashed marker gives a session a new input revision. A ready result without `confidenceDistributions` stays readable. A fresh request key queues the upgraded job and returns the earlier result as `previousResult` until the new job is ready. The original request key still resolves its original job. Jobs queued with version 1 keep the version 1 checks.
+- **Limits.** A session snapshot holds at most 43,200 dataset rows, 12 monitored hours at the steady 1 Hz cadence. A session over the limit returns `413 analytics_input_too_large`. The worker spools R input in a 64 MiB temporary filesystem and bounds a whole Personal Overview input at 32 MiB. An overview over that bound fails once without retrying.
+- **Personal Overview.** `personal-overview-v3` adds pooled `confidenceDistributions` and four `timeOfDay` buckets that follow `FixtureTimeOfDayBucket`. The worker converts each session start to milliseconds after local midnight in the requested time zone. A daylight-saving change during a session does not shift its later offsets. Cached `personal-overview-v2` jobs are not reused because the method is part of the revision. D09 still renders a v2 result and labels time of day as unavailable.
+- **Export.** `GET /api/v1/sessions/{sessionId}/export` (`exportSessionDataset`) follows the path definition above. It returns `401` without authentication and `404` for another driver's, deleted or expired session. A restricted account receives `403`, and a session that has not ended receives `409 session_not_ended`.
 
 #### Saved What-If comparison fixture
 

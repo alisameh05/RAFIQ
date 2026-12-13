@@ -1,14 +1,27 @@
-dataset_behavior_code <- function(value) {
-  if (!is.character(value) || length(value) != 1L || is.na(value)) return(NULL)
-  switch(value,
-    "Normal" = "normal",
-    "Drowsy" = "drowsiness",
-    "Distracted" = "distraction",
-    "Using Phone" = "phoneUse",
-    "Eating" = "eating",
-    "Drinking" = "drinking",
-    NULL
-  )
+dataset_codes <- c("Normal" = "normal", "Drowsy" = "drowsiness", "Distracted" = "distraction",
+                   "Using Phone" = "phoneUse", "Eating" = "eating", "Drinking" = "drinking")
+
+# Accept the columnar snapshot shape {atMs, behavior, confidence} and the row
+# records of earlier snapshots. Return equal-length vectors, or NULL when a
+# column is missing or holds a non-scalar value.
+dataset_columns <- function(value) {
+  empty <- list(atMs = numeric(0), behavior = character(0), confidence = numeric(0))
+  if (is.null(value) || !length(value)) return(empty)
+  fields <- c(atMs = "numeric", behavior = "character", confidence = "numeric")
+  columnar <- !is.null(names(value))
+  column <- function(field) {
+    items <- if (columnar) value[[field]] else lapply(value, function(row) if (is.list(row)) row[[field]])
+    if (is.null(items)) return(NULL)
+    if (!length(items)) return(vector(fields[[field]], 0L))
+    if (is.list(items) && !all(lengths(items) == 1L)) return(NULL)
+    out <- unlist(items, use.names = FALSE)
+    if (fields[[field]] == "numeric" && !is.numeric(out)) return(NULL)
+    if (fields[[field]] == "character" && !is.character(out)) return(NULL)
+    as.vector(out)
+  }
+  columns <- lapply(setNames(names(fields), names(fields)), column)
+  if (any(vapply(columns, is.null, logical(1))) || length(unique(lengths(columns))) != 1L) return(NULL)
+  columns
 }
 
 confidence_distribution_summary <- function(behavior, scores, eligible) {
@@ -158,14 +171,18 @@ summarize_session <- function(session = NULL, elapsedMs = NULL, behaviors = NULL
 
   datasetRows <- session[["datasetRows"]]
   if (!is.null(datasetRows)) {
-    datasetRows <- records(datasetRows, "datasetRows")
-    for (row in datasetRows) {
-      rowAt <- offset(row[["atMs"]], "datasetRows.atMs")
-      if (rowAt > elapsedMs) invalid("datasetRows.atMs", "exceeds elapsedMs")
-      if (is.null(dataset_behavior_code(row[["behavior"]]))) {
-        invalid("datasetRows.behavior", "contains an unknown behavior")
-      }
-      confidence_val(row[["confidence"]], "datasetRows.confidence")
+    datasetRows <- dataset_columns(datasetRows)
+    if (is.null(datasetRows)) invalid("datasetRows", "must hold equal-length atMs, behavior and confidence values")
+    rowAt <- datasetRows$atMs
+    if (any(!is.finite(rowAt) | rowAt < 0 | rowAt > elapsedMs | rowAt != floor(rowAt))) {
+      invalid("datasetRows.atMs", "must be integer offsets within elapsedMs")
+    }
+    if (!all(datasetRows$behavior %in% names(dataset_codes))) {
+      invalid("datasetRows.behavior", "contains an unknown behavior")
+    }
+    rowConfidence <- datasetRows$confidence
+    if (any(!is.finite(rowConfidence) | rowConfidence < 0 | rowConfidence > 1)) {
+      invalid("datasetRows.confidence", "must be a finite number between 0 and 1")
     }
   }
 
@@ -225,7 +242,9 @@ summarize_session <- function(session = NULL, elapsedMs = NULL, behaviors = NULL
   durationMs <- union_duration(do.call(rbind, unlist(clips, recursive = FALSE)))
 
   observed <- vapply(byBehavior, any, logical(1))
-  detectionDurations <- detectionBounds[, "end"] - detectionBounds[, "start"]
+  # A one-row matrix keeps its column name when subset, so drop names to keep
+  # a single sample serialized as an array.
+  detectionDurations <- unname(detectionBounds[, "end"] - detectionBounds[, "start"])
   durationsByBehavior <- lapply(behaviors, function(behavior) {
     detectionDurations[detectionBehaviors == behavior]
   })
@@ -287,15 +306,17 @@ summarize_session <- function(session = NULL, elapsedMs = NULL, behaviors = NULL
 collect_confidence_scores <- function(behaviors, ends, states, observability, datasetRows, detections) {
   categories <- c("normal", behaviors)
   scores <- setNames(lapply(categories, function(...) numeric(0)), categories)
-  if (!is.null(datasetRows) && length(datasetRows) > 0L && length(ends) > 0L) {
-    for (row in datasetRows) {
-      code <- dataset_behavior_code(row[["behavior"]])
-      if (is.null(code) || !(code %in% categories) || is.null(row[["confidence"]])) next
-      idx <- min(length(ends), findInterval(as.numeric(row[["atMs"]]), ends) + 1L)
-      is_eligible <- if (code == "normal") states[idx] == "usable" else code %in% observability[[idx]]
-      if (is_eligible) {
-        scores[[code]] <- c(scores[[code]], as.numeric(row[["confidence"]]))
-      }
+  columns <- if (!is.null(datasetRows)) dataset_columns(datasetRows)
+  if (!is.null(columns) && length(columns$atMs) > 0L && length(ends) > 0L) {
+    # Each row belongs to the interval that contains its offset. The sorted
+    # interval ends make the lookup a single vectorized binary search.
+    codes <- unname(dataset_codes[columns$behavior])
+    interval <- pmin(length(ends), findInterval(columns$atMs, ends) + 1L)
+    for (category in categories) {
+      observable <- if (category == "normal") states == "usable" else
+        vapply(observability, function(codes) category %in% codes, logical(1))
+      selected <- !is.na(codes) & codes == category & observable[interval]
+      scores[[category]] <- as.numeric(columns$confidence[selected])
     }
   } else {
     observed <- vapply(behaviors, function(b) any(vapply(observability, function(codes) b %in% codes, logical(1))), logical(1))

@@ -22,8 +22,9 @@ from sqlalchemy import text
 
 from fixture.analytics import BehaviorAnalysis, parse_validated_analytics
 from fixture.analytics_jobs import (
-    BEHAVIOR_ANALYSIS_VERSION, BEHAVIORS, FIXTURE_VERSIONS, FORMAT_VERSION, MAX_R_BYTES, METHOD_VERSION,
-    RESULT_VERSION, canonical, is_supported_versions,
+    BEHAVIOR_ANALYSIS_VERSION, BEHAVIORS, FIXTURE_VERSIONS, FORMAT_VERSION, MAX_DATASET_ROWS, MAX_R_BYTES,
+    MAX_R_INPUT_BYTES, METHOD_VERSION, PREVIOUS_BEHAVIOR_ANALYSIS_VERSIONS, RESULT_VERSION, canonical,
+    is_supported_versions,
 )
 from fixture.sync import FIXTURE_WRAP_KEY, decode_token
 
@@ -51,6 +52,30 @@ def bounded_int(value, maximum):
     return type(value) is int and 0 <= value <= maximum
 
 
+def dataset_columns(value):
+    """Return (atMs, behavior, confidence) lists from columnar or row-record dataset rows."""
+    if type(value) is dict:
+        require(set(value) == {"atMs", "behavior", "confidence"}
+                and all(type(column) is list for column in value.values())
+                and len({len(column) for column in value.values()}) == 1)
+        return value["atMs"], value["behavior"], value["confidence"]
+    require(type(value) is list and all(type(row) is dict for row in value))
+    return ([row.get("atMs") for row in value], [row.get("behavior") for row in value],
+            [row.get("confidence") for row in value])
+
+
+def normalize_dataset_rows(value, elapsed):
+    """Validate either stored shape and return the columnar form sent to R."""
+    if type(value) is list:
+        require(all(type(row) is dict and set(row) == {"atMs", "behavior", "confidence"} for row in value))
+    at_ms, behaviors, confidences = dataset_columns(value)
+    require(len(at_ms) <= MAX_DATASET_ROWS)
+    for at, behavior, confidence in zip(at_ms, behaviors, confidences, strict=True):
+        require(bounded_int(at, elapsed) and behavior in BEHAVIOR_LABELS
+                and type(confidence) in (float, int) and math.isfinite(confidence) and 0 <= confidence <= 1)
+    return {"atMs": list(at_ms), "behavior": list(behaviors), "confidence": list(confidences)}
+
+
 def prepare(snapshot, input_revision, scope):
     require("sha256:" + sha256(canonical(snapshot).encode()).hexdigest() == input_revision)
     require(is_supported_versions(snapshot["versions"]) and snapshot["fixtureVersion"] == "session-fixture-v1")
@@ -61,21 +86,7 @@ def prepare(snapshot, input_revision, scope):
     session = {name: snapshot[name] for name in ("sessionId", "versions", "startedAt", "endedAt", "elapsedMs")}
     session.update(intervals=[], detections=[], incidents=[], warnings=[], emergencies=[])
     if "datasetRows" in snapshot:
-        rows = snapshot["datasetRows"]
-        require(type(rows) is list)
-        validated_rows = []
-        for row in rows:
-            require(
-                type(row) is dict
-                and set(row) == {"atMs", "behavior", "confidence"}
-                and bounded_int(row["atMs"], elapsed)
-                and row["behavior"] in BEHAVIOR_LABELS
-                and type(row["confidence"]) in (float, int)
-                and math.isfinite(row["confidence"])
-                and 0 <= row["confidence"] <= 1
-            )
-            validated_rows.append(row)
-        session["datasetRows"] = validated_rows
+        session["datasetRows"] = normalize_dataset_rows(snapshot["datasetRows"], elapsed)
     acknowledgments = {}
     for stored in snapshot["items"]:
         aad = {name: snapshot[name] for name in ("ownerId", "sessionId", "deviceId", "keyId")}
@@ -153,15 +164,20 @@ def prepare(snapshot, input_revision, scope):
     return session, monitored, usable, exposed
 
 
-def run_r(payload: bytes | Iterable[bytes], timeout: float, *, script: Path | None = None) -> object:
+def run_r(payload: bytes | Iterable[bytes], timeout: float, *, script: Path | None = None,
+          max_total_bytes: int | None = None) -> object:
     # The overview sends a header followed by bounded session records. Session
     # Detail continues to send one JSON request within the per-record limit.
+    # Check the stream budget before R starts so an oversized input fails
+    # without filling the worker's temporary storage.
     frames = (payload,) if isinstance(payload, bytes) else payload
     command = ["Rscript", "--vanilla", str(script if script is not None else R_SCRIPT)]
     deadline = monotonic() + timeout
     with TemporaryFile() as input_file:
+        total = 0
         for frame in frames:
-            require(len(frame) <= MAX_R_BYTES)
+            total += len(frame)
+            require(len(frame) <= MAX_R_INPUT_BYTES and (max_total_bytes is None or total <= max_total_bytes))
             input_file.write(frame)
         input_file.seek(0)
         with subprocess.Popen(command, stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
@@ -209,16 +225,16 @@ def extract_confidence_scores(session, behaviors):
         return scores
     ends = [item["endMs"] for item in intervals]
     dataset_rows = session.get("datasetRows")
-    if dataset_rows:
-        for row in dataset_rows:
-            code = BEHAVIOR_LABELS.get(row["behavior"])
+    at_ms, labels, confidences = dataset_columns(dataset_rows) if dataset_rows else ([], [], [])
+    if at_ms:
+        for at, label, confidence in zip(at_ms, labels, confidences, strict=True):
+            code = BEHAVIOR_LABELS.get(label)
             if code not in scores:
                 continue
-            idx = min(len(intervals) - 1, bisect_right(ends, row["atMs"]))
-            interval = intervals[idx]
+            interval = intervals[min(len(intervals) - 1, bisect_right(ends, at))]
             eligible = interval["state"] == "usable" if code == "normal" else code in interval["observableBehaviors"]
-            if eligible and type(row["confidence"]) in (float, int) and math.isfinite(row["confidence"]):
-                scores[code].append(float(row["confidence"]))
+            if eligible and type(confidence) in (float, int) and math.isfinite(confidence):
+                scores[code].append(float(confidence))
     else:
         observed = {code: any(code in interval["observableBehaviors"] for interval in intervals) for code in behaviors}
         for detection in session["detections"]:
@@ -269,8 +285,9 @@ def validate_confidence_distributions(rows, expected_scores, eligible_by_categor
         require(row["bins"] == expected_bins)
 
 
-def validate_behavior_analysis(value, session, exposed, usable):
+def validate_behavior_analysis(value, session, exposed, usable, *, require_confidence_distributions=False):
     analysis = BehaviorAnalysis.model_validate(value)
+    require(analysis.confidenceDistributions is not None or not require_confidence_distributions)
     detections = session["detections"]
     require([row.behavior for row in analysis.breakdown] == BEHAVIORS)
     durations = {behavior: [] for behavior in BEHAVIORS if exposed[behavior]}
@@ -305,7 +322,8 @@ def validate_behavior_analysis(value, session, exposed, usable):
     return analysis.model_dump()
 
 
-def validate_response(response, request, prepared, *, require_behavior_analysis: bool):
+def validate_response(response, request, prepared, *, require_behavior_analysis: bool,
+                      require_confidence_distributions: bool = False):
     session, monitored, usable, exposed = prepared
     expected_envelope = {field: request[field] for field in ("schemaVersion", "kind", "lease", "methodVersion")}
     require(type(response) is dict and set(response) == {*expected_envelope, "state", "result"}
@@ -345,16 +363,22 @@ def validate_response(response, request, prepared, *, require_behavior_analysis:
         available.append((f"coverage.{code}", value, "ratio", monitored or None))
     metrics = [{"code": code, "value": value, "unit": unit, "denominator": denominator}
                for code, value, unit, denominator in available if value is not None]
-    return metrics, (validate_behavior_analysis(result["behaviorAnalysis"], session, exposed, usable)
+    return metrics, (validate_behavior_analysis(result["behaviorAnalysis"], session, exposed, usable,
+                                                require_confidence_distributions=require_confidence_distributions)
                      if has_analysis else None)
 
 
 def calculate(claim, source, runner=run_r):
     require(source.method_version == METHOD_VERSION)
+    # Jobs queued before an upgrade keep the contract of their marker: version 1
+    # requires behaviorAnalysis and version 2 also requires confidence distributions.
     require_behavior_analysis = "behaviorAnalysisVersion" in source.snapshot
+    version = source.snapshot.get("behaviorAnalysisVersion")
     if require_behavior_analysis:
-        version = source.snapshot["behaviorAnalysisVersion"]
-        require(type(version) is int and version == BEHAVIOR_ANALYSIS_VERSION)
+        require(type(version) is int
+                and version in (*PREVIOUS_BEHAVIOR_ANALYSIS_VERSIONS, BEHAVIOR_ANALYSIS_VERSION))
+    checks = {"require_behavior_analysis": require_behavior_analysis,
+              "require_confidence_distributions": version == BEHAVIOR_ANALYSIS_VERSION}
     prepared = prepare(source.snapshot, source.input_revision, source.scope)
     session, *_ = prepared
     request = {
@@ -364,17 +388,13 @@ def calculate(claim, source, runner=run_r):
         "inputs": {"session": session, "filter": source.scope},
     }
     payload = canonical(request).encode()
-    require(len(payload) <= MAX_R_BYTES)
+    require(len(payload) <= MAX_R_INPUT_BYTES)
     deadline = monotonic() + R_TIMEOUT_SECONDS
-    first, analysis = validate_response(
-        runner(payload, R_TIMEOUT_SECONDS), request, prepared, require_behavior_analysis=require_behavior_analysis,
-    )
+    first, analysis = validate_response(runner(payload, R_TIMEOUT_SECONDS), request, prepared, **checks)
     remaining = deadline - monotonic()
     if remaining <= 0:
         raise subprocess.TimeoutExpired("Rscript", R_TIMEOUT_SECONDS)
-    second, verified_analysis = validate_response(
-        runner(payload, remaining), request, prepared, require_behavior_analysis=require_behavior_analysis,
-    )
+    second, verified_analysis = validate_response(runner(payload, remaining), request, prepared, **checks)
     require(len(first) == len(second) and analysis == verified_analysis)
     max_error = 0.0
     for left, right in zip(first, second, strict=True):
