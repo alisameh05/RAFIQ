@@ -17,6 +17,8 @@ test.describe('shipped CPU vision bundle in Chromium', () => {
     await context.setOffline(true);
     await page.getByLabel('Reference image').setInputFiles(path.join(process.cwd(), 'tests/fixtures/nanodet-phone.png'));
     await expect(page.getByRole('status')).toHaveText('Face, hand and object analysis completed', { timeout: 8_000 });
+    const telemetry = JSON.parse(await page.getByTestId('vision-telemetry').textContent() ?? '{}');
+    expect(telemetry.detector).toBe('yolox');
   });
 
   test('rejects corrupt and missing model bytes before initializing', async ({ page }) => {
@@ -26,6 +28,11 @@ test.describe('shipped CPU vision bundle in Chromium', () => {
     await expect(page.getByRole('status')).toHaveText('Verification failed');
     await expect(page.getByLabel('Reference image')).toBeDisabled();
     await page.unroute('**/face_landmarker.task');
+    await page.route('**/yolox_nano.onnx', (route) => route.fulfill({ body: 'corrupted-yolo' }));
+    await page.getByRole('button', { name: 'Initialize shipped bundle' }).click();
+    await expect(page.getByRole('status')).toHaveText('Verification failed');
+    await expect(page.getByLabel('Reference image')).toBeDisabled();
+    await page.unroute('**/yolox_nano.onnx');
     await page.route('**/hand_landmarker.task', (route) => route.fulfill({ status: 404 }));
     await page.getByRole('button', { name: 'Initialize shipped bundle' }).click();
     await expect(page.getByRole('status')).toHaveText('Verification failed');

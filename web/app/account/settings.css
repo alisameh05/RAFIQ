@@ -493,6 +493,28 @@
 .warning-cue { font-weight: 700; letter-spacing: 0.04em; }
 .live-status .readiness-list { margin-block-start: 0.5rem; }
 
+.live-telemetry {
+  margin-block: 1rem;
+  padding: 1rem;
+  border: 1px solid #42463e;
+  border-radius: 0.5rem;
+}
+.live-telemetry h2 { margin: 0 0 0.75rem; font-size: 1.05rem; }
+.live-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+.live-telemetry-grid > div { min-inline-size: 0; }
+.live-telemetry-grid dt { color: var(--settings-stone); font-size: 0.875rem; }
+.live-telemetry-grid dd {
+  margin: 0.25rem 0 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .entry:has(.session-workspace[data-passive]) > .entry-header { display: none; }
 .session-emergency p { color: var(--settings-stone); overflow-wrap: anywhere; }
 .session-emergency [role="timer"] { font-variant-numeric: tabular-nums; }

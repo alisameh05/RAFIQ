@@ -1,8 +1,23 @@
+import type { DriverStateLabel, HeadPoseLabel } from './vision-cues';
+import type { DetectorBackend } from './yolo';
+
 export type BehaviorCode = 'drowsiness' | 'distraction' | 'phoneUse' | 'eating' | 'drinking';
 
 export const BEHAVIOR_CODES: readonly BehaviorCode[] = [
   'drowsiness', 'distraction', 'phoneUse', 'eating', 'drinking',
 ];
+
+export type VisionTelemetry = {
+  driverState: DriverStateLabel;
+  activeStates: DriverStateLabel[];
+  ear: number | null;
+  leftEar: number | null;
+  rightEar: number | null;
+  blinkRatePerMin: number | null;
+  blinkCount: number;
+  headPose: HeadPoseLabel | null;
+  detector: DetectorBackend;
+};
 
 export type SyntheticCues = {
   feedUsable: boolean;
@@ -31,6 +46,7 @@ export type FrameCues = {
   positive: PositiveCues;
   confidence: number;
   confidenceByBehavior?: Partial<Record<BehaviorCode, number>>;
+  telemetry?: VisionTelemetry;
 };
 
 export type FrameInput = {

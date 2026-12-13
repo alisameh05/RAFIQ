@@ -14,7 +14,8 @@ import {
   type KeyHandle, type PrivateStore, type QueueCounts,
 } from './private-store';
 import { GateRequest, parseSession, sessionDeviceId, sessionHref, type FinalizationPayload, type SessionRecord } from './session-contract';
-import { deriveCues, syntheticScenarioCues, VisionFrameScheduler, type BehaviorCode, type SyntheticScenario } from './vision-frame';
+import { deriveCues, syntheticScenarioCues, VisionFrameScheduler, type BehaviorCode, type FrameCues, type SyntheticScenario } from './vision-frame';
+import { deriveLiveHudState } from './live-telemetry';
 import { createWarningPolicy, LIVE_OBSERVATION_TIMING, type PolicyEvent, type PolicySnapshot } from './warning-policy';
 import { observeCamera } from './vision-client';
 import { takeVisionHandoff, type VisionHandoff } from './vision-handoff';
@@ -113,7 +114,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   onEndingChange?: (ending: boolean) => void;
   onEnded: (sessionId: string) => void;
 }) {
-  const monitoringSupported = fixture || liveRuntime;
+  const effectiveFixture = fixture && !liveRuntime;
+  const monitoringSupported = effectiveFixture || liveRuntime;
   const [record, setRecord] = useState<SessionRecord | null>(null);
   const [load, setLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -126,6 +128,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const [cameraClosedForEnd, setCameraClosedForEnd] = useState(false);
   const [error, setError] = useState('');
   const [snapshot, setSnapshot] = useState<PolicySnapshot>(() => createWarningPolicy().snapshot());
+  const [latestCues, setLatestCues] = useState<FrameCues | null>(null);
+  const [audioEnabled, setAudioEnabled] = useState(() => stored('rafiq-session-audio-' + sessionId) === 'true');
   const [announcement, setAnnouncement] = useState('');
   const [emergency, setEmergency] = useState<FixtureEmergency>({ state: 'waiting', deadlineMs: null });
   const [countdownSeconds, setCountdownSeconds] = useState(0);
@@ -152,9 +156,12 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const endButton = useRef<HTMLButtonElement>(null);
   const stayButton = useRef<HTMLButtonElement>(null);
   const confirmEndButton = useRef<HTMLButtonElement>(null);
-  const policy = useRef(createWarningPolicy(undefined, fixture ? undefined : LIVE_OBSERVATION_TIMING));
+  const policy = useRef(createWarningPolicy(undefined, effectiveFixture ? undefined : LIVE_OBSERVATION_TIMING));
   const scheduler = useRef(new VisionFrameScheduler(async (frame) => deriveCues(frame.cues)));
   const generation = useRef(0);
+  const hasLiveCameraLoss = useRef(false);
+  const audioEnabledRef = useRef(audioEnabled);
+  audioEnabledRef.current = audioEnabled;
   const emergencyFixture = useRef(createEmergencyFixture());
   const dispatch = useRef<EmergencyDispatch | null>(null);
   const simulatedMotion = useRef(false);
@@ -217,7 +224,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }, [load, record]);
 
   useEffect(() => {
-    if (fixture || load !== 'ready' || record?.state !== 'active' || record.versions.model !== bundlePin.sha256) return;
+    if (effectiveFixture || load !== 'ready' || record?.state !== 'active' || record.versions.model !== bundlePin.sha256) return;
     const next = takeVisionHandoff(accountId, sessionId);
     if (!next) return;
     const reveal = window.setTimeout(() => setHandoff(next), 0);
@@ -231,7 +238,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       window.removeEventListener('rafiq:camera-cleanup', close);
       close();
     };
-  }, [accountId, fixture, load, record, sessionId]);
+  }, [accountId, effectiveFixture, load, record, sessionId]);
 
   useEffect(() => {
     if (load !== 'ready' || !record) return;
@@ -261,7 +268,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     };
     // The private store is bound to the gate's current authorized driver and session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId, boundDeviceId, fixture, load, monitoringSupported, record, sessionId]);
+  }, [accountId, boundDeviceId, load, monitoringSupported, record, sessionId]);
 
   const clipCompleted = useEffectEvent(async (descriptor: ClipDescriptor, blob: Blob, signal: AbortSignal) => {
     const incident = clipIncidents.current.get(descriptor.incidentId);
@@ -349,7 +356,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const requestContact = useEffectEvent<GateRequest>((path, signal, method, body) => request(path, signal, method, body));
 
   useEffect(() => {
-    if (!syntheticDispatch || (!fixture && !liveRuntime) || !supervised) return;
+    if (!syntheticDispatch || !monitoringSupported || !supervised) return;
     const live = new EmergencyDispatch(
       sessionId, (path, signal, method, body) => requestContact(path, signal, method, body),
       setDispatchStatus, (deadlineMs) => emergencyFixture.current.extendCancellationWindow(deadlineMs),
@@ -369,7 +376,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       dispatch.current = null;
       live.close();
     };
-  }, [fixture, liveRuntime, sessionId, supervised, syntheticDispatch]);
+  }, [liveRuntime, monitoringSupported, sessionId, supervised, syntheticDispatch]);
 
   function stopTone() {
     if (!playingTone.current) return;
@@ -403,7 +410,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }
 
   function audibleWarning(level: number) {
-    if (stored('rafiq-session-audio-' + sessionId) !== 'true' || typeof AudioContext === 'undefined') return;
+    if (!audioEnabledRef.current || typeof AudioContext === 'undefined') return;
     const context = audio.current ??= new AudioContext();
     void context.resume().catch(() => undefined);
     stopTone();
@@ -450,7 +457,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     const instance = store.current;
     const session = recordRef.current;
     if ((!force && endingRef.current) || !instance || !key.current || !session) return;
-    if (!fixture) {
+    if (!effectiveFixture) {
       const previous = liveInterval.current;
       const atMs = Math.round(nowMs);
       const status: IntervalStatus = current.pauseReason === 'deliberate' ? 'deliberatePause'
@@ -579,7 +586,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       }
     }
     const current = policy.current.snapshot();
-    if (!fixture && !force) enqueueInterval(current, Math.max(...events.map((event) => event.atMs)));
+    if (!effectiveFixture && !force) enqueueInterval(current, Math.max(...events.map((event) => event.atMs)));
     setSnapshot(current);
     enqueueEvents(events, force);
   }
@@ -605,7 +612,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }
 
   useEffect(() => {
-    if (!fixture || load !== 'ready' || cameraClosedForEnd) return;
+    if (!effectiveFixture || load !== 'ready' || cameraClosedForEnd) return;
     let active = true;
     const timer = window.setInterval(() => {
       if (!active || processing.current) return;
@@ -626,6 +633,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         if (events.length === 0) setSnapshot(current);
         const latest = results.at(-1);
         if (latest) {
+          setLatestCues(latest.cues);
           evaluateSupervisedEmergency(latest.cues, latest.capturedAtMs, current);
         }
         enqueueInterval(current, performance.now());
@@ -639,11 +647,11 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     };
     // The fixture loop reads refs and local functions; it is fenced by load and end state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fixture, load, cameraClosedForEnd, supervised]);
+  }, [effectiveFixture, load, cameraClosedForEnd, supervised]);
 
   function clock() {
     const now = performance.now();
-    return fixture ? now : Math.max(0, now - monotonicOrigin.current);
+    return effectiveFixture ? now : Math.max(0, now - monotonicOrigin.current);
   }
 
   function markMissingFrames(now: number) {
@@ -659,6 +667,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     if (endIntent.current) return;
     markMissingFrames(frame.capturedAtMs);
     lastLiveFrame.current = frame.capturedAtMs;
+    setLatestCues(cues);
     const events = cues.feedUsable ? policy.current.restoreObservation(frame.capturedAtMs) : [];
     events.push(...policy.current.ingest({ ...frame, frameId: ++frameId.current, cues }));
     applyEvents(events);
@@ -671,6 +680,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   });
   const loseObservation = useEffectEvent(() => {
     if (endIntent.current) return;
+    hasLiveCameraLoss.current = true;
+    setLatestCues(null);
     const now = clock();
     markMissingFrames(now);
     applyEvents(policy.current.forceObservationLoss(now));
@@ -681,7 +692,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   });
 
   useEffect(() => {
-    if (fixture || !handoff || !video || load !== 'ready' || cameraClosedForEnd) return;
+    if (effectiveFixture || !handoff || !video || load !== 'ready' || cameraClosedForEnd) return;
     const stop = observeCamera(video, handoff.client, {
       clock: () => readClock(), generation: () => generation.current,
       onObservation: (frame, cues) => observe(frame, cues), onLoss: () => loseObservation(),
@@ -691,22 +702,25 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       stop();
       window.clearInterval(interval);
     };
-  }, [cameraClosedForEnd, fixture, handoff, load, video]);
+  }, [cameraClosedForEnd, effectiveFixture, handoff, load, video]);
 
   useEffect(() => {
     if (load !== 'ready' || ending || endingRef.current) return;
     if (camera.state === 'ready') {
-      if (fixture) applyEvents(policy.current.restoreObservation(clock()));
+      if (effectiveFixture) applyEvents(policy.current.restoreObservation(clock()));
       return;
     }
     if (camera.state === 'unchecked' || camera.state === 'requesting') return;
+    if (camera.state === 'checking' && !effectiveFixture && !hasLiveCameraLoss.current) return;
+    hasLiveCameraLoss.current = true;
+    setLatestCues(null);
     applyEvents(policy.current.forceObservationLoss(clock()));
     // Real camera loss is fenced by load and end state; the policy lives in a ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [camera.state, ending, fixture, load]);
+  }, [camera.state, ending, effectiveFixture, load]);
 
   useEffect(() => {
-    if (!fixture) return;
+    if (!effectiveFixture) return;
     const listener = (event: Event) => {
       const detail = (event as CustomEvent<{ scenario?: SyntheticScenario }>).detail;
       if (detail?.scenario) {
@@ -716,7 +730,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     };
     window.addEventListener('rafiq-fixture-cue', listener);
     return () => window.removeEventListener('rafiq-fixture-cue', listener);
-  }, [fixture]);
+  }, [effectiveFixture]);
 
   const revokeOnInterruption = useEffectEvent(() => {
     showEmergency(emergencyFixture.current.revoke(), performance.now());
@@ -926,8 +940,16 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }
 
   const preferred = stored('rafiq-session-camera-' + sessionId);
-  const audioEnabled = stored('rafiq-session-audio-' + sessionId) === 'true';
   const visibility = stored('rafiq-session-visibility-' + sessionId) === 'enhanced' ? 'enhanced' : 'default';
+  const hud = deriveLiveHudState({ snapshot, cues: latestCues, fixture: effectiveFixture, audioEnabled });
+  function toggleAudioAlerts() {
+    if (simulatedMotion.current || endIntent.current) return;
+    const next = !audioEnabled;
+    audioEnabledRef.current = next;
+    setAudioEnabled(next);
+    try { sessionStorage.setItem('rafiq-session-audio-' + sessionId, String(next)); } catch { /* storage may be unavailable */ }
+    if (!next) stopTone();
+  }
   const warningClasses = snapshot.classes.filter((entry) => entry.level > 0);
   const unavailableClasses = snapshot.classes.filter((entry) => !entry.available)
     .map((entry) => behaviorLabels[entry.behavior]);
@@ -984,7 +1006,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     </div>}
     {load === 'ready' && record && <>
       {!passive && <p className="session-timer" role="status">Session time {elapsedLabel(elapsed)}</p>}
-      {fixture && !passive && <p className="entry-notice">Synthetic cue fixture only. Camera frames are not analyzed by a model in this build.</p>}
+      {effectiveFixture && !passive && <p className="entry-notice">Synthetic cue fixture only. Camera frames are not analyzed by a model in this build.</p>}
       {passive && <p className="entry-notice">Passive supervised presentation. {delegated
         ? 'Only the designated supervisor may use the available controls.'
         : 'Interactive controls are withheld until stationary.'}</p>}
@@ -1023,10 +1045,21 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         </ul>}
         <p className="visually-hidden" role="status">{announcement}</p>
       </section>
+      <section className="live-telemetry" aria-labelledby="live-telemetry-heading" data-driver-state={hud.driverState}>
+        <h2 id="live-telemetry-heading">Live driver telemetry</h2>
+        <dl className="live-telemetry-grid">
+          <div><dt>Driver state</dt><dd>{hud.driverState}</dd></div>
+          <div><dt>Eye Aspect Ratio (EAR)</dt><dd>{hud.earDisplay}</dd></div>
+          <div><dt>Blink rate</dt><dd>{hud.blinkRateDisplay}</dd></div>
+          <div><dt>Head Pose</dt><dd>{hud.headPoseDisplay}</dd></div>
+          <div><dt>Confidence</dt><dd>{hud.confidenceDisplay}</dd></div>
+          <div><dt>Object detector</dt><dd>{hud.detectorDisplay}</dd></div>
+        </dl>
+      </section>
       <div hidden={passive}>{cameraClosedForEnd
         ? <p role="status">{ending ? 'Camera is off. Ending session…' : 'Camera is off.'}</p>
-        : fixture || handoff ? <CameraPreview preferredDeviceId={preferred || null} onChange={setCamera}
-          fixture={fixture} initialStream={handoff?.stream} registerVideo={setVideo}
+        : effectiveFixture || handoff ? <CameraPreview preferredDeviceId={preferred || null} onChange={setCamera}
+          fixture={effectiveFixture} initialStream={handoff?.stream} registerVideo={setVideo}
           registerStop={(stop) => { stopCamera.current = stop; }} />
           : <p>Camera is off. <Link href={sessionHref('summary', sessionId)}>Open session recovery</Link></p>}</div>
       {!passive && <section className="session-state" aria-labelledby="session-state-heading">
@@ -1034,7 +1067,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         <dl>
           <dt>Observation</dt><dd>{snapshot.paused
             ? snapshot.pauseReason === 'observationLoss' ? 'Unusable feed; monitoring paused' : 'Deliberate pause'
-            : fixture ? 'Synthetic cue injection at 10 Hz' : snapshot.viewUsable ? 'On-device camera analysis' : 'Waiting for observation'}</dd>
+            : effectiveFixture ? 'Synthetic cue injection at 10 Hz' : snapshot.viewUsable ? 'On-device camera analysis' : 'Waiting for observation'}</dd>
           <dt>Observable classes</dt><dd>{unavailableClasses.length === 0
             ? 'All five classes available'
             : `Unavailable: ${unavailableClasses.join(', ')}`}</dd>
@@ -1058,7 +1091,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             {counts.retryable} retryable, {counts.blocked} blocked</dd>
         </dl>
       </section>}
-      {fixture && !supervised && <section className="session-emergency" aria-labelledby="session-emergency-heading">
+      {effectiveFixture && !supervised && <section className="session-emergency" aria-labelledby="session-emergency-heading">
         <h2 id="session-emergency-heading">Emergency mode</h2>
         <p data-state={snapshot.emergencyQualified ? 'pending' : 'unavailable'}>
           Fixture drowsiness qualification: {snapshot.emergencyQualified
@@ -1076,7 +1109,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             disabled={keyState !== 'ready' || ending} onClick={() => void syncNow(false)}>Sync records now</button>
         </div>
       </section>}
-      {fixture && !passive && <section className="synthetic-cues" aria-labelledby="synthetic-cues-heading">
+      {effectiveFixture && !passive && <section className="synthetic-cues" aria-labelledby="synthetic-cues-heading">
         <h2 id="synthetic-cues-heading">Synthetic cue injection</h2>
         <p>Current fixture: {scenarioName}. These buttons inject labelled cues; they are not model results.</p>
         <div className="session-actions">
@@ -1091,6 +1124,10 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
           disabled={cameraClosedForEnd || !snapshot.paused || !snapshot.viewUsable}>Resume monitoring</button>}
         <button className="entry-action entry-secondary" type="button" onClick={acknowledge}
           disabled={cameraClosedForEnd || !snapshot.activeIncident}>Acknowledge warning</button>
+        {!passive && <button className="entry-action entry-secondary" type="button" aria-pressed={audioEnabled}
+          disabled={cameraClosedForEnd} onClick={toggleAudioAlerts}>
+          {audioEnabled ? 'Mute audio alerts' : 'Enable audio alerts'}
+        </button>}
         {!passive && <button ref={endButton} className="entry-action" type="button" disabled={!monitoringSupported || endingBlocked} onClick={openEndDialog}>End session</button>}
       </div>}
       {error && <p role="alert">{error}</p>}

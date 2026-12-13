@@ -16,3 +16,12 @@ export function resolveAccountApiOrigin(env: RuntimeEnv = process.env): string |
     return null;
   }
 }
+
+/**
+ * In local-live mode, monitoring must always default to the live laptop webcam
+ * and verified cpu-v1 vision bundle rather than synthetic cue fixtures.
+ */
+export function monitoringFixtureEnabled(env: RuntimeEnv = process.env): boolean {
+  if (isLocalLiveMode(env)) return false;
+  return env.RAFIQ_MONITORING_FIXTURE === '1';
+}

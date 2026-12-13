@@ -1,17 +1,28 @@
-import { FaceLandmarker, HandLandmarker, type NormalizedLandmark } from '@mediapipe/tasks-vision';
+import { FaceLandmarker, HandLandmarker } from '@mediapipe/tasks-vision';
 import { env } from 'onnxruntime-web/wasm';
-import { createNanoDet, type NanoDet, type NanoDetDetection } from './nanodet';
 import type { VerifiedVisionAssets } from './vision-assets';
 import type { VisionObservation, VisionWorkerReply, VisionWorkerRequest } from './vision-client';
+import {
+  ApproachTracker,
+  BlinkTracker,
+  computeEyeAspectRatio,
+  evaluateHeadPoseAndGaze,
+  evaluateObjectInteractions,
+  LEFT_EYE_EAR_INDICES,
+  RIGHT_EYE_EAR_INDICES,
+  summarizeDriverState,
+  withinFrame,
+  type HeadPoseLabel,
+  type Point,
+} from './vision-cues';
 import { BEHAVIOR_CODES } from './vision-frame';
+import { createResilientObjectDetector, type DetectorBackend, type ObjectDetection, type ObjectDetector } from './yolo';
 
 const handCadence = 160;
 const objectCadence = 360;
 const handFreshness = 330;
 const objectFreshness = 700;
 
-type Point = { x: number; y: number };
-type ToolContext = { classIds: readonly number[]; target: Point[]; maximum: number };
 type Sample<T> = { at: number; value: T };
 
 const scope = globalThis as unknown as {
@@ -19,47 +30,24 @@ const scope = globalThis as unknown as {
   postMessage: (reply: VisionWorkerReply) => void;
 };
 
-function within(point: Point, xmin: number, ymin: number, xmax: number, ymax: number) {
-  return point.x >= xmin && point.x <= xmax && point.y >= ymin && point.y <= ymax;
-}
-
-function distance(a: Point, b: Point) {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-function boxDistance(point: Point, box: NanoDetDetection['box']) {
-  return distance(point, {
-    x: Math.max(box[0], Math.min(box[2], point.x)),
-    y: Math.max(box[1], Math.min(box[3], point.y)),
-  });
-}
-
-function nearestInteraction(hands: Point[], objects: NanoDetDetection[], context: ToolContext) {
-  let nearest = Infinity;
-  let confidence = 0;
-  let objectNearTarget = false;
-  for (const object of objects) {
-    if (!context.classIds.includes(object.classId)) continue;
-    if (context.target.some((target) => boxDistance(target, object.box) <= context.maximum)) objectNearTarget = true;
-    for (const hand of hands) {
-      if (boxDistance(hand, object.box) > context.maximum * 0.65) continue;
-      for (const target of context.target) {
-        const candidate = Math.max(distance(hand, target), boxDistance(target, object.box));
-        if (candidate >= nearest) continue;
-        nearest = candidate;
-        confidence = object.score;
-      }
-    }
-  }
-  return { nearest, confidence, objectNearTarget };
-}
-
-function noObservation(): VisionObservation {
+function noObservation(detector: DetectorBackend = 'yolox'): VisionObservation {
   return {
     completed: { hands: false, objects: false },
     feedUsable: false,
     availability: { drowsiness: false, distraction: false, phoneUse: false, eating: false, drinking: false },
-    positive: {}, confidence: 0,
+    positive: {},
+    confidence: 0,
+    telemetry: {
+      driverState: 'Observation Lost',
+      activeStates: ['Observation Lost'],
+      ear: null,
+      leftEar: null,
+      rightEar: null,
+      blinkRatePerMin: null,
+      blinkCount: 0,
+      headPose: null,
+      detector,
+    },
   };
 }
 
@@ -86,10 +74,15 @@ class BrowserVision {
   private lastHandAttempt = -Infinity;
   private lastObjectAttempt = -Infinity;
   private handSample?: Sample<Point[]>;
-  private objectSample?: Sample<NanoDetDetection[]>;
-  private approaches = new Map<string, { lastOutsideAt: number; activeUntil: number }>();
+  private objectSample?: Sample<ObjectDetection[]>;
+  private readonly approaches = new ApproachTracker();
+  private readonly blinks = new BlinkTracker();
 
-  constructor(private face: FaceLandmarker, private hands: HandLandmarker, private detector: NanoDet) {}
+  constructor(
+    private readonly face: FaceLandmarker,
+    private readonly hands: HandLandmarker,
+    private readonly detector: ObjectDetector,
+  ) {}
 
   private timestamp() {
     this.lastMediaPipeTime = Math.max(this.lastMediaPipeTime + 1, performance.now());
@@ -105,39 +98,33 @@ class BrowserVision {
     const top = face[10];
     const chin = face[152];
     return Math.abs(left.x - right.x) >= 0.13 && chin.y - top.y >= 0.16
-      && [left, right, top, chin].every((point) => within(point, 0.12, 0.04, 0.88, 0.77));
+      && [left, right, top, chin].every((point) => withinFrame(point, 0.12, 0.04, 0.88, 0.77));
   }
 
-  private approachesMouth(kind: string, nearest: number, limit: number, now: number) {
-    const state = this.approaches.get(kind) ?? { lastOutsideAt: -Infinity, activeUntil: -Infinity };
-    if (nearest > limit && nearest <= limit * 3) state.lastOutsideAt = now;
-    if (nearest <= limit && now - state.lastOutsideAt <= 1_400) {
-      state.activeUntil = now + 2_600;
-      state.lastOutsideAt = -Infinity;
-    }
-    if (nearest > limit) state.activeUntil = -Infinity;
-    this.approaches.set(kind, state);
-    return now <= state.activeUntil;
+  private resetTrackers() {
+    this.lastHandAttempt = -Infinity;
+    this.lastObjectAttempt = -Infinity;
+    this.handSample = undefined;
+    this.objectSample = undefined;
+    this.approaches.clear();
+    this.blinks.reset();
   }
 
   async observe(bitmap: ImageBitmap, now: number, generation: number): Promise<VisionObservation> {
-    if (generation < this.generation || now <= this.lastCapturedAt) return noObservation();
+    if (generation < this.generation || now <= this.lastCapturedAt) {
+      return noObservation(this.detector.backend);
+    }
     this.lastCapturedAt = now;
     if (generation !== this.generation) {
       this.generation = generation;
-      this.lastHandAttempt = -Infinity;
-      this.lastObjectAttempt = -Infinity;
-      this.handSample = undefined;
-      this.objectSample = undefined;
-      this.approaches.clear();
+      this.resetTrackers();
     }
     if (!this.quality || !viewQuality(this.quality, bitmap)) {
-      this.handSample = undefined;
-      this.objectSample = undefined;
-      this.approaches.clear();
-      return noObservation();
+      this.resetTrackers();
+      return noObservation(this.detector.backend);
     }
 
+    const aspectRatio = bitmap.height > 0 ? bitmap.width / bitmap.height : 1;
     const timestamp = this.timestamp();
     const face = this.face.detectForVideo(bitmap, timestamp);
     if (now - this.lastHandAttempt >= handCadence) {
@@ -159,68 +146,93 @@ class BrowserVision {
       }
     }
 
-    const cues = noObservation();
+    const cues = noObservation(this.detector.backend);
     const behaviorConfidence: NonNullable<VisionObservation['confidenceByBehavior']> = {};
     cues.confidenceByBehavior = behaviorConfidence;
     const [landmarks] = face.faceLandmarks;
     const [expressions] = face.faceBlendshapes;
     const [pose] = face.facialTransformationMatrixes;
     const scores = new Map(expressions?.categories.map((category) => [category.categoryName, category.score]));
-    const left = scores.get('eyeBlinkLeft');
-    const right = scores.get('eyeBlinkRight');
-    const projected = (point: NormalizedLandmark | undefined) => point && within(point, 0.02, 0.02, 0.98, 0.98);
-    if (landmarks && projected(landmarks[33]) && projected(landmarks[263]) && left !== undefined && right !== undefined) {
-      cues.availability.drowsiness = true;
-      cues.positive.drowsiness = left >= 0.55 && right >= 0.55;
-      if (cues.positive.drowsiness) cues.confidence = behaviorConfidence.drowsiness = Math.min(left, right);
-    }
-    if (pose?.data.length === 16 && landmarks && projected(landmarks[1])) {
-      const yaw = Math.atan2(pose.data[8], pose.data[10]);
-      const pitch = Math.atan2(-pose.data[9], Math.hypot(pose.data[8], pose.data[10]));
-      const horizontal = Math.max(scores.get('eyeLookInLeft') ?? 0, scores.get('eyeLookOutLeft') ?? 0);
-      const otherEye = Math.max(scores.get('eyeLookInRight') ?? 0, scores.get('eyeLookOutRight') ?? 0);
-      const down = Math.min(scores.get('eyeLookDownLeft') ?? 0, scores.get('eyeLookDownRight') ?? 0);
-      const gaze = Math.max(Math.min(horizontal, otherEye), down);
-      cues.availability.distraction = true;
-      cues.positive.distraction = Math.abs(yaw) >= 0.43 || Math.abs(pitch) >= 0.38 || gaze >= 0.65;
-      if (cues.positive.distraction) {
-        behaviorConfidence.distraction = Math.max(gaze, 0.6);
-        cues.confidence = Math.max(cues.confidence, behaviorConfidence.distraction);
+
+    let ear: number | null = null;
+    let leftEar: number | null = null;
+    let rightEar: number | null = null;
+    let blinkRatePerMin: number | null = null;
+    let blinkCount = 0;
+    let headPose: HeadPoseLabel | null = null;
+
+    if (landmarks) {
+      leftEar = computeEyeAspectRatio(landmarks, LEFT_EYE_EAR_INDICES, aspectRatio);
+      rightEar = computeEyeAspectRatio(landmarks, RIGHT_EYE_EAR_INDICES, aspectRatio);
+      if (leftEar !== null && rightEar !== null) {
+        const eyeMetrics = this.blinks.update(leftEar, rightEar, now);
+        ear = eyeMetrics.ear;
+        leftEar = eyeMetrics.leftEar;
+        rightEar = eyeMetrics.rightEar;
+        blinkRatePerMin = eyeMetrics.blinkRatePerMin;
+        blinkCount = eyeMetrics.blinkCount;
+        const leftBlinkScore = scores.get('eyeBlinkLeft') ?? 0;
+        const rightBlinkScore = scores.get('eyeBlinkRight') ?? 0;
+        const blendshapeClosure = leftBlinkScore >= 0.55 && rightBlinkScore >= 0.55 && ear < 0.24;
+        cues.availability.drowsiness = true;
+        cues.positive.drowsiness = eyeMetrics.drowsy || blendshapeClosure;
+        if (cues.positive.drowsiness) {
+          behaviorConfidence.drowsiness = Math.max(eyeMetrics.confidence, blendshapeClosure ? Math.min(leftBlinkScore, rightBlinkScore) : 0);
+          cues.confidence = behaviorConfidence.drowsiness;
+        }
+      }
+
+      const poseResult = evaluateHeadPoseAndGaze(landmarks, scores, pose?.data, aspectRatio);
+      if (poseResult) {
+        headPose = poseResult.headPose;
+        cues.availability.distraction = true;
+        cues.positive.distraction = poseResult.distracted;
+        if (poseResult.distracted) {
+          behaviorConfidence.distraction = poseResult.confidence;
+          cues.confidence = Math.max(cues.confidence, poseResult.confidence);
+        }
       }
     }
 
     const hands = this.handSample && now - this.handSample.at <= handFreshness ? this.handSample.value : undefined;
     const objects = this.objectSample && now - this.objectSample.at <= objectFreshness ? this.objectSample.value : undefined;
     cues.completed = { hands: hands !== undefined, objects: objects !== undefined };
-    cues.feedUsable = cues.availability.drowsiness || cues.availability.distraction;
-    if (!hands || !objects || !landmarks || !projected(landmarks[13])
-      || !projected(landmarks[234]) || !projected(landmarks[454])) return cues;
-    const mouth = landmarks[13];
-    const width = distance(landmarks[234], landmarks[454]);
-    const behaviors = {
-      phoneUse: { classIds: [67], target: [landmarks[234], landmarks[454], landmarks[152]], maximum: width * 0.9 },
-      eating: { classIds: [42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55], target: [mouth], maximum: width * 0.36 },
-      drinking: { classIds: [39, 40, 41], target: [mouth], maximum: width * 0.39 },
-    };
-    for (const behavior of BEHAVIOR_CODES) {
-      if (behavior === 'drowsiness' || behavior === 'distraction') continue;
-      const context = behaviors[behavior];
-      const interaction = nearestInteraction(hands, objects, context);
-      const available = hands.length > 0 || !interaction.objectNearTarget;
-      cues.availability[behavior] = available;
-      if (!available) {
-        this.approaches.delete(behavior);
-        continue;
-      }
-      const positive = behavior === 'phoneUse' ? interaction.nearest <= context.maximum
-        : this.approachesMouth(behavior, interaction.nearest, context.maximum, now);
-      cues.positive[behavior] = positive;
-      if (positive) {
-        behaviorConfidence[behavior] = interaction.confidence;
-        cues.confidence = Math.max(cues.confidence, interaction.confidence);
+
+    if (hands && objects && landmarks) {
+      const interaction = evaluateObjectInteractions(landmarks, hands, objects, this.approaches, now, aspectRatio);
+      for (const behavior of BEHAVIOR_CODES) {
+        if (behavior === 'drowsiness' || behavior === 'distraction') continue;
+        cues.availability[behavior] = interaction.availability[behavior];
+        if (!interaction.availability[behavior]) continue;
+        const positive = interaction.positive[behavior];
+        cues.positive[behavior] = positive;
+        if (positive) {
+          const score = interaction.confidence[behavior] ?? 0;
+          behaviorConfidence[behavior] = score;
+          cues.confidence = Math.max(cues.confidence, score);
+        }
       }
     }
-    cues.feedUsable ||= cues.availability.phoneUse || cues.availability.eating || cues.availability.drinking;
+
+    cues.feedUsable = cues.availability.drowsiness || cues.availability.distraction
+      || cues.availability.phoneUse || cues.availability.eating || cues.availability.drinking;
+
+    const { driverState, activeStates } = summarizeDriverState(cues.feedUsable, cues.positive);
+    if (cues.feedUsable && cues.confidence === 0 && driverState === 'Normal') {
+      cues.confidence = cues.completed.hands && cues.completed.objects ? 0.9 : 0.78;
+    }
+
+    cues.telemetry = {
+      driverState,
+      activeStates,
+      ear,
+      leftEar,
+      rightEar,
+      blinkRatePerMin,
+      blinkCount,
+      headPose,
+      detector: this.detector.backend,
+    };
     return cues;
   }
 }
@@ -248,7 +260,10 @@ async function initialize(assets: VerifiedVisionAssets) {
       baseOptions: { modelAssetBuffer: new Uint8Array(assets.handModel), delegate: 'CPU' },
       canvas: new OffscreenCanvas(1, 1), runningMode: 'VIDEO', numHands: 2,
     });
-    const detector = await createNanoDet(new Uint8Array(assets.objectModel));
+    const detector = await createResilientObjectDetector({
+      primaryModel: new Uint8Array(assets.yoloModel),
+      fallbackModel: new Uint8Array(assets.objectModel),
+    });
     return new BrowserVision(face, hands, detector);
   } catch (error) {
     hands?.close();

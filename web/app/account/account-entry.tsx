@@ -1,6 +1,6 @@
 import { auth } from '@clerk/nextjs/server';
 import { notFound, redirect } from 'next/navigation';
-import { accountApiOrigin, accountEntryEnabled, localLiveRuntime, profileIdentityEnabled, publishedSupportContact, socialEntryOrigin } from '../account-entry/config';
+import { accountApiOrigin, accountEntryEnabled, localLiveRuntime, monitoringFixture, profileIdentityEnabled, publishedSupportContact, socialEntryOrigin } from '../account-entry/config';
 import type { AppleLinkResult } from '../account-entry/apple-link-return';
 import { signInPath, type EntryContext, type PrivateDestination } from '../account-entry/return';
 import { EntryIdentity, EntryShell } from '../account-entry/shell';
@@ -26,6 +26,6 @@ export async function AccountEntry({ entry, destination, linkId, appleLinkResult
     whatIfSourceId={whatIfSourceId} whatIfRunId={whatIfRunId} benchmarkReleaseId={benchmarkReleaseId}
     chatProvider={chatProvider}
     defaultSupportContact={publishedSupportContact()}
-    monitoringFixture={process.env.RAFIQ_MONITORING_FIXTURE === '1'}
+    monitoringFixture={monitoringFixture()}
     liveRuntime={localLiveRuntime()} /></EntryShell></EntryIdentity>;
 }
