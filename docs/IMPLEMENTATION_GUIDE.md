@@ -201,6 +201,9 @@ Phase 5 local implementation starts with [the validated R calculation](https://g
 
 ### Phase 9 — Qualification, campus rehearsal and public promotion
 
+- Local-live unified `/mcp`, D23 Client Gallery, and J1–J8 readiness evidence: [PHASE_9_LOCAL_READINESS_VERIFICATION.md](PHASE_9_LOCAL_READINESS_VERIFICATION.md)
+- Local setup & client instructions: [LOCAL_LIVE.md](LOCAL_LIVE.md)
+
 **Days 6–18 · Platform and release, study coordinator, all slice owners and Ali Sameh.** Collect real release evidence while implementation proceeds, then qualify and deploy the coordinated candidate. Modules M01–M10. Requirements FR-01–FR-22, NFR-01–NFR-06 and SM-01–SM-05. Pen all 45 IDs. [PRD release evidence](PRD.md#7-success-and-release-evidence) · [TRD measurable gates](TRD.md#8-measurable-acceptance-and-release-gates) · [Production deployment](DOCKER.md#11-production-deployment)
 
 | Slice | Blocked by | End-to-end behavior and evidence |

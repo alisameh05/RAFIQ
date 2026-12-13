@@ -66,10 +66,12 @@ from fixture.database import (
     DATA_LIFECYCLE_SCHEMA_REVISIONS,
     EMERGENCY_OUTCOMES_SCHEMA_REVISIONS,
     EMERGENCY_SCHEMA_REVISIONS,
+    MCP_LIVE_SCHEMA_REVISIONS,
     PREFERENCES_SCHEMA_REVISIONS, PROFILE_SCHEMA_REVISIONS,
     RECORDING_SCHEMA_REVISIONS, RESEND_SCHEMA_REVISIONS, SESSION_SCHEMA_REVISIONS, SYNC_SCHEMA_REVISIONS,
     OVERVIEW_SCHEMA_REVISIONS, STUDY_SCHEMA_REVISIONS, engine_for, schema_revision,
 )
+from fixture.mcp_pg_routes import register_mcp_routes
 from fixture.data_lifecycle import record_denial, recovery_open, terminal_receipt
 from fixture.emergency_contacts import (
     Contact, ContactCapacity, ContactInput, ContactUnavailable, EmergencySettings, LocationConsent,
@@ -105,6 +107,8 @@ class AccountSettings:
     local_fixture: bool = False
     benchmark_registry: str | None = None
     local_live: bool = False
+    api_origin: str = "http://127.0.0.1:8000"
+    mcp_public_origin: str | None = None
 
     @property
     def monitoring_enabled(self) -> bool:
@@ -119,6 +123,15 @@ class AccountSettings:
         web_origin = env.get("RAFIQ_WEB_ORIGIN", "")
         if web_origin != "http://127.0.0.1:3000" or not local_mode:
             web_origin = https_origin(web_origin)
+        raw_api_origin = (env.get("RAFIQ_ACCOUNT_API_ORIGIN") or "").strip()
+        if not raw_api_origin:
+            api_origin = "http://127.0.0.1:8000" if local_mode else "https://api.rafiq.example"
+        elif local_mode and raw_api_origin == "http://127.0.0.1:8000":
+            api_origin = raw_api_origin
+        else:
+            api_origin = https_origin(raw_api_origin)
+        raw_public_mcp = (env.get("RAFIQ_MCP_PUBLIC_ORIGIN") or "").strip()
+        mcp_public_origin = https_origin(raw_public_mcp) if raw_public_mcp else None
         issuer = https_origin(env.get("CLERK_ISSUER", ""))
         secret = env.get("CLERK_SECRET_KEY", "")
         required_version = env.get("RAFIQ_CONTROLLED_USE_VERSION", "")
@@ -132,7 +145,8 @@ class AccountSettings:
         benchmark_registry = env.get("RAFIQ_BENCHMARK_REGISTRY") or None
         return cls(web_origin, issuer, verification_key(env.get("CLERK_JWT_KEY", "")), secret,
                    required_version, support_contact, local_fixture=local_fixture,
-                   benchmark_registry=benchmark_registry, local_live=local_live)
+                   benchmark_registry=benchmark_registry, local_live=local_live,
+                   api_origin=api_origin, mcp_public_origin=mcp_public_origin)
 
 
 class Account(BaseModel):
@@ -398,8 +412,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(CORSMiddleware, allow_origins=[settings.web_origin], allow_methods=["GET", "PATCH", "PUT", "POST", "DELETE"],
-                       allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Range"],
-                       expose_headers=["X-Request-Id", "Retry-After", "Accept-Ranges", "Content-Range"])
+                       allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Range", "X-RAFIQ-Review"],
+                       expose_headers=["X-Request-Id", "Retry-After", "Accept-Ranges", "Content-Range", "X-RAFIQ-Review", "Content-Disposition"])
 
     @app.middleware("http")
     async def prevent_caching(request: Request, call_next):
@@ -486,6 +500,12 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 | {"cursor", "limit", "from", "before", "actorId", "action", "outcome"}
             )
             title = "Check the administration request"
+        elif request.url.path.startswith("/api/v1/mcp/"):
+            allowed_fields = {"decision", "attempt", "scopes"}
+            title = "Check the MCP authorization request"
+        elif request.url.path.startswith("/api/v1/reports"):
+            allowed_fields = {"format"}
+            title = "Check the report export request"
         elif profile:
             allowed_fields = {"displayName"}
             title = "Check the display name"
@@ -549,6 +569,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                     scrub_adoption_driver(connection, row["id"])
                 if schema_revision(connection, "api") in ADMIN_AUDIT_SCHEMA_REVISIONS:
                     scrub_admin_audit_driver(connection, row["id"])
+                if schema_revision(connection, "api") in MCP_LIVE_SCHEMA_REVISIONS:
+                    connection.execute(text("SELECT rafiq_fixture.mcp_clear_driver_state(:owner)"), {"owner": row["id"]})
                 chat_store.clear_owner(owner_id=row["id"])
             else:
                 chat_store.clear_subject(subject=identity.subject)
@@ -1437,6 +1459,18 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             chat_store.clear_subject(subject=clerk_subject)
         if on_admin_lifecycle_change is not None:
             on_admin_lifecycle_change(account_id, clerk_subject, action)
+
+    if settings.monitoring_enabled:
+        register_mcp_routes(
+            app,
+            engine=engine,
+            settings=settings,
+            verify_driver=verified_identity,
+            account_access=account_access,
+            require_conditions=require_account_conditions,
+            unavailable_problem=unavailable,
+            problem_factory=AccountProblem,
+        )
 
     register_admin_routes(
         app,

@@ -60,6 +60,15 @@ PRIVATE_DRIVER_TABLES = (
     "what_if_runs",
     "chat_connections",
     "chat_link_states",
+    "mcp_clients",
+    "mcp_oauth_requests",
+    "mcp_grants",
+    "mcp_tokens",
+    "mcp_report_jobs",
+    "mcp_report_submissions",
+    "mcp_report_snapshots",
+    "mcp_report_exports",
+    "mcp_report_export_requests",
 )
 
 

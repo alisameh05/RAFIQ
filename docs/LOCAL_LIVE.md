@@ -79,7 +79,31 @@ Invoke-WebRequest http://127.0.0.1:8000/internal/readyz
 
 Open `http://127.0.0.1:3000` in Chrome on Windows 11, sign up / verify email / sign in, accept controlled-use conditions, enable recording consent, run a monitoring session with consented clip upload & byte-range playback, and test Supervised Emergency Mode with your approved test recipient.
 
-## 6. Optional dev tunnel for live Clerk & Resend webhooks
+## 6. Unified live MCP server, D23 Client Gallery, and D17/D18 reports
+
+In `local-live`, the main FastAPI backend mounts Streamable HTTP `/mcp` and OAuth 2.0 Protected Resource discovery directly on `http://127.0.0.1:8000` alongside `/api/v1/*`:
+
+- Metadata & discovery: `http://127.0.0.1:8000/.well-known/oauth-protected-resource/mcp` and `http://127.0.0.1:8000/.well-known/oauth-authorization-server`
+- Dynamic Client Registration & OAuth endpoints: `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token`
+- Streamable HTTP MCP endpoint: `http://127.0.0.1:8000/mcp` (independent `driving:read` and `reports:author` grants backed by live Supabase PostgreSQL + Clerk authentication)
+- Background renderer (`report-worker` in `compose.local-live.yaml`): claims MCP report publication jobs and renders matching PDF (`weasyprint`) and Word (`.docx`) exports for D18.
+
+To connect a local MCP client (Claude Desktop, Cursor, VS Code, or MCP Inspector):
+
+1. Start the `local-live` stack (`.\ops\local-live\start.ps1`) and sign in at `http://127.0.0.1:3000`.
+2. Open **Connections** (`/account/connections`) to view the live MCP endpoint (`http://127.0.0.1:8000/mcp`), manage active `driving:read` / `reports:author` grants, and copy client-specific setup snippets from the **Local MCP Client Gallery** (including an optional HTTPS dev-tunnel URL for remote MCP clients).
+3. Approve requested scopes on the D24 consent page (`/account/mcp-authorize?ticket=...`) when prompted by the client's OAuth flow, then review authored reports and PDF/Word exports under **Reports** (`/account/reports`).
+4. To verify end-to-end with the reference client against live data (using synthetic test records):
+
+```bash
+python ops/validation/mcp_reference_client.py --endpoint http://127.0.0.1:8000/mcp --exercise-reads
+```
+
+For local readiness evidence across journeys J1–J8, see [PHASE_9_LOCAL_READINESS_VERIFICATION.md](PHASE_9_LOCAL_READINESS_VERIFICATION.md).
+
+## 7. Optional dev tunnel for live Clerk, Resend & remote MCP clients
+
+Set `RAFIQ_MCP_PUBLIC_ORIGIN` in `.env.local` to your HTTPS tunnel origin (for example `https://rafiq-dev.example.trycloudflare.com`) and restart `api` + `report-worker` so OAuth metadata and `resource` validation advertise the tunnel URL in addition to `127.0.0.1:8000`.
 
 Base `local-live` operation requires **no** public tunnel. When you want to verify live inbound signed webhooks (`POST /webhooks/clerk` and `POST /webhooks/resend` -> `accepted` transitioning to `delivered`/`failed`):
 

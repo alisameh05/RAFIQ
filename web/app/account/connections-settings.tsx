@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { privatePath } from '../account-entry/return';
 import {
   CHAT_RETURN_PROVIDER_KEY,
   chatConnectionPath,
@@ -16,10 +17,12 @@ import {
   type ChatConnection,
   type ChatProvider,
 } from './chat-connection-contract';
+import { McpClientGallery } from './mcp-client-gallery';
 import {
   parseMcpConnection,
   type McpConnection,
   type McpGrant,
+  type McpScope,
 } from './mcp-connection-contract';
 import { GateProblem, type GateRequest } from './session-contract';
 
@@ -33,6 +36,17 @@ type PendingChatAction = { item: ChatConnection; kind: ChatActionKind };
 type ChatFocusTarget =
   | { kind: 'provider'; provider: ChatProvider }
   | { kind: 'action'; provider: ChatProvider; action: ChatActionKind };
+
+type PendingMcpRevoke = {
+  grant: McpGrant;
+  clientName: string;
+  hasOtherScope: boolean;
+};
+
+type McpFocusTarget =
+  | { kind: 'opener'; clientId: string; scope: McpScope }
+  | { kind: 'surviving'; clientId: string; scope: McpScope }
+  | { kind: 'heading' };
 
 const QUALIFICATION_TEXT = {
   qualified: { label: 'Qualified', state: 'ready', cue: '✓ ' },
@@ -190,12 +204,21 @@ export function ConnectionsSettings({ active, generation, request }: {
   const [chat, setChat] = useState<SectionLoad<ChatConnection[]>>({ status: 'loading' });
   const [chatAttempt, setChatAttempt] = useState(0);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [pendingMcpRevoke, setPendingMcpRevoke] = useState<PendingMcpRevoke | null>(null);
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpError, setMcpError] = useState('');
+  const [mcpOutcome, setMcpOutcome] = useState('');
   const [pendingAction, setPendingAction] = useState<PendingChatAction | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
   const [dialogError, setDialogError] = useState('');
   const [rowOutcome, setRowOutcome] = useState<{ provider: ChatProvider; message: string } | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const mcpDialogRef = useRef<HTMLDialogElement>(null);
+  const mcpCancelRef = useRef<HTMLButtonElement>(null);
+  const mcpMutationController = useRef<AbortController | null>(null);
+  const nextMcpFocusRef = useRef<McpFocusTarget | null>(null);
+
   const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const mutationController = useRef<AbortController | null>(null);
@@ -226,6 +249,7 @@ export function ConnectionsSettings({ active, generation, request }: {
 
   useEffect(() => () => {
     mutationController.current?.abort();
+    mcpMutationController.current?.abort();
   }, []);
 
   useEffect(() => {
@@ -255,6 +279,37 @@ export function ConnectionsSettings({ active, generation, request }: {
       controller.abort();
     };
   }, [active, generation, chatAttempt]);
+
+  useLayoutEffect(() => {
+    if (!active || mcp.status !== 'ready') return;
+    const target = nextMcpFocusRef.current;
+    if (!target || pendingMcpRevoke) return;
+    nextMcpFocusRef.current = null;
+    const esc = (v: string) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(v) : v);
+    if (target.kind === 'opener') {
+      rootRef.current?.querySelector<HTMLElement>(
+        `[data-mcp-revoke="${esc(`${target.clientId}:${target.scope}`)}"]`,
+      )?.focus();
+      return;
+    }
+    if (target.kind === 'surviving') {
+      const surviving = rootRef.current?.querySelector<HTMLElement>(
+        `[data-mcp-revoke="${esc(`${target.clientId}:${target.scope}`)}"]`,
+      );
+      if (surviving) {
+        surviving.focus();
+        return;
+      }
+    }
+    rootRef.current?.querySelector<HTMLElement>('#connections-mcp-heading')?.focus();
+  }, [active, mcp, pendingMcpRevoke]);
+
+  useLayoutEffect(() => {
+    if (active && pendingMcpRevoke && !mcpDialogRef.current?.open) {
+      mcpDialogRef.current?.showModal();
+      mcpCancelRef.current?.focus();
+    }
+  }, [active, pendingMcpRevoke]);
 
   useLayoutEffect(() => {
     if (!active || chat.status !== 'ready') return;
@@ -290,6 +345,78 @@ export function ConnectionsSettings({ active, generation, request }: {
       cancelButtonRef.current?.focus();
     }
   }, [active, pendingAction]);
+
+  function openMcpRevokeDialog(grant: McpGrant, clientName: string, hasOtherScope: boolean) {
+    if (mcpMutationController.current || mcpBusy) return;
+    setMcpError('');
+    setMcpOutcome('');
+    setPendingMcpRevoke({ grant, clientName, hasOtherScope });
+  }
+
+  function closeMcpRevokeDialog(restoreOpener: boolean) {
+    if (mcpMutationController.current || mcpBusy) return;
+    const current = pendingMcpRevoke;
+    if (mcpDialogRef.current?.open) mcpDialogRef.current.close();
+    setPendingMcpRevoke(null);
+    setMcpError('');
+    if (restoreOpener && current) {
+      nextMcpFocusRef.current = {
+        kind: 'opener',
+        clientId: current.grant.clientId,
+        scope: current.grant.scope,
+      };
+    }
+  }
+
+  async function confirmMcpRevoke() {
+    if (!pendingMcpRevoke || mcpMutationController.current || mcpBusy) return;
+    const { grant, clientName, hasOtherScope } = pendingMcpRevoke;
+    const controller = new AbortController();
+    mcpMutationController.current = controller;
+    const { signal } = controller;
+    setMcpBusy(true);
+    setMcpError('');
+
+    try {
+      await request(`/connections/mcp/grants/${encodeURIComponent(grant.grantId)}`, signal, 'DELETE');
+      if (signal.aborted) return;
+      try {
+        const refreshed = parseMcpConnection(await request('/connections/mcp', signal));
+        if (signal.aborted) return;
+        setMcp({ status: 'ready', data: refreshed });
+      } catch (refreshError) {
+        if (signal.aborted) return;
+        if (refreshError instanceof GateProblem && refreshError.status === 401) return;
+        setMcp((prev) => {
+          if (prev.status !== 'ready') return prev;
+          return {
+            status: 'ready',
+            data: {
+              ...prev.data,
+              grants: prev.data.grants.filter((entry) => entry.grantId !== grant.grantId),
+            },
+          };
+        });
+      }
+      if (mcpDialogRef.current?.open) mcpDialogRef.current.close();
+      setPendingMcpRevoke(null);
+      setMcpError('');
+      const scopeLabel = grant.scope === 'driving:read' ? 'Read driving data' : 'Author reports';
+      setMcpOutcome(`${scopeLabel} revoked for ${clientName}.`);
+      const otherScope: McpScope = grant.scope === 'driving:read' ? 'reports:author' : 'driving:read';
+      nextMcpFocusRef.current = hasOtherScope
+        ? { kind: 'surviving', clientId: grant.clientId, scope: otherScope }
+        : { kind: 'heading' };
+    } catch {
+      if (signal.aborted) return;
+      setMcpError(`Couldn’t revoke ${grant.scope === 'driving:read' ? 'read access' : 'report authoring'} for ${clientName}. Try again.`);
+    } finally {
+      if (mcpMutationController.current === controller) {
+        mcpMutationController.current = null;
+      }
+      setMcpBusy(false);
+    }
+  }
 
   function openActionDialog(item: ChatConnection, kind: ChatActionKind) {
     if (mutationController.current || dialogBusy) return;
@@ -426,7 +553,7 @@ export function ConnectionsSettings({ active, generation, request }: {
   return (
     <div className="connections-settings" ref={rootRef}>
       <section className="connections-section" aria-labelledby="connections-mcp-heading">
-        <h2 id="connections-mcp-heading">MCP clients</h2>
+        <h2 id="connections-mcp-heading" tabIndex={-1}>MCP clients</h2>
         {mcp.status === 'loading' && <p role="status">Checking MCP connections…</p>}
         {mcp.status === 'failed' && (
           <div className="connections-error">
@@ -464,7 +591,7 @@ export function ConnectionsSettings({ active, generation, request }: {
             <details className="connections-disclosure">
               <summary>Setup instructions</summary>
               <ol>
-                <li>Add the HTTPS endpoint as a remote Streamable HTTP server in a compatible client.</li>
+                <li>Add the endpoint as a remote Streamable HTTP server in a compatible client.</li>
                 <li>Start the RAFIQ authorization flow from that client and sign in.</li>
                 <li>Review the two permissions independently and return to the client.</li>
               </ol>
@@ -474,8 +601,16 @@ export function ConnectionsSettings({ active, generation, request }: {
               </p>
             </details>
             <p className="connections-note">
-              An authorized external agent can request approved driving-data reads or report authoring.
+              An authorized external agent can request approved driving-data reads or report authoring.{' '}
+              <Link href={privatePath('reports')} prefetch={false}>View reports</Link>
             </p>
+            <McpClientGallery
+              localEndpoint={mcp.data.endpoint}
+              configuredTunnelEndpoint={mcp.data.tunnelEndpoint}
+            />
+            {mcpOutcome && (
+              <p id="mcp-revocation-status" className="profile-status" role="status">{mcpOutcome}</p>
+            )}
             {mcpClients.length === 0 ? (
               <p>No MCP clients have access.</p>
             ) : (
@@ -490,16 +625,46 @@ export function ConnectionsSettings({ active, generation, request }: {
                       <div>
                         <dt>Read driving data</dt>
                         <dd data-state={client.read ? 'ready' : 'pending'}>
+                          <span aria-hidden="true">{client.read ? '✓ ' : '○ '}</span>
                           {client.read ? 'Active' : 'No active grant'}
                         </dd>
                       </div>
                       <div>
                         <dt>Author reports</dt>
                         <dd data-state={client.author ? 'ready' : 'pending'}>
+                          <span aria-hidden="true">{client.author ? '✓ ' : '○ '}</span>
                           {client.author ? 'Active' : 'No active grant'}
                         </dd>
                       </div>
                     </dl>
+                    {(client.read || client.author) && (
+                      <div className="connections-actions">
+                        {client.read && (
+                          <button
+                            type="button"
+                            className="entry-action entry-secondary"
+                            aria-label={`Revoke read access for ${client.clientName}`}
+                            data-mcp-revoke={`${client.clientId}:driving:read`}
+                            aria-disabled={mcpBusy}
+                            onClick={() => !mcpBusy && openMcpRevokeDialog(client.read!, client.clientName, Boolean(client.author))}
+                          >
+                            Revoke read access
+                          </button>
+                        )}
+                        {client.author && (
+                          <button
+                            type="button"
+                            className="entry-action entry-secondary"
+                            aria-label={`Revoke report authoring for ${client.clientName}`}
+                            data-mcp-revoke={`${client.clientId}:reports:author`}
+                            aria-disabled={mcpBusy}
+                            onClick={() => !mcpBusy && openMcpRevokeDialog(client.author!, client.clientName, Boolean(client.read))}
+                          >
+                            Revoke report authoring
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -544,6 +709,57 @@ export function ConnectionsSettings({ active, generation, request }: {
           )
         )}
       </section>
+
+      <dialog
+        ref={mcpDialogRef}
+        className="profile-dialog"
+        role="alertdialog"
+        aria-labelledby="mcp-revoke-dialog-title"
+        aria-describedby="mcp-revoke-dialog-description"
+        onCancel={(event) => {
+          event.preventDefault();
+          closeMcpRevokeDialog(true);
+        }}
+      >
+        {pendingMcpRevoke && (() => {
+          const isRead = pendingMcpRevoke.grant.scope === 'driving:read';
+          return (
+            <>
+              <h2 id="mcp-revoke-dialog-title">
+                {isRead
+                  ? `Revoke read access for ${pendingMcpRevoke.clientName}?`
+                  : `Revoke report authoring for ${pendingMcpRevoke.clientName}?`}
+              </h2>
+              <p id="mcp-revoke-dialog-description">
+                {isRead
+                  ? `The client loses access to approved driving summaries, analytics, and event details through this grant.${pendingMcpRevoke.hasOtherScope ? ' A separately granted report-authoring permission stays active.' : ''}`
+                  : `This client loses permission to author reports. A report in progress can be blocked from publication.${pendingMcpRevoke.hasOtherScope ? ' A separate read grant stays active.' : ''}`}
+              </p>
+              {mcpError && <p role="alert" className="entry-error">{mcpError}</p>}
+              {mcpBusy && <p role="status" className="profile-status">Revoking…</p>}
+              <div className="profile-actions">
+                <button
+                  ref={mcpCancelRef}
+                  type="button"
+                  className="entry-action entry-secondary"
+                  aria-disabled={mcpBusy}
+                  onClick={() => closeMcpRevokeDialog(true)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="entry-action deletion-action"
+                  aria-disabled={mcpBusy}
+                  onClick={() => void confirmMcpRevoke()}
+                >
+                  {isRead ? 'Revoke read access' : 'Revoke report authoring'}
+                </button>
+              </div>
+            </>
+          );
+        })()}
+      </dialog>
 
       <dialog
         ref={dialogRef}

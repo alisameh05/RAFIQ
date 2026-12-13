@@ -23,6 +23,10 @@ import { clearPrivateMemory, clearPrivateStores, clearPrivateStoreForOwner } fro
 import { clearLocalClips } from './clip-private-store';
 import { PrivacySettings } from './privacy-settings';
 import { ConnectionsSettings } from './connections-settings';
+import { McpAuthorization } from './mcp-authorization';
+import { ReportsList } from './reports-list';
+import { ReportDetail } from './report-detail';
+import { boundedReportExport } from './report-contract';
 import { ChatConnectionSettings } from './chat-connection-settings';
 import { TemporaryChat } from './temporary-chat';
 import { isChatProvider, rememberReturnProvider } from './chat-connection-contract';
@@ -67,6 +71,8 @@ type GateProps = {
   whatIfRunId?: string;
   benchmarkReleaseId?: string;
   chatProvider?: string;
+  mcpTicket?: string;
+  reportId?: string;
   defaultSupportContact?: string;
 };
 
@@ -76,7 +82,8 @@ function isAnalysisEntry(view: View) {
 
 function isSettingsEntry(view: View) {
   return view === 'profile' || view === 'monitoring' || view === 'privacy' || view === 'connections'
-    || view === 'chat-connection' || view === 'chat' || view === 'sessions'
+    || view === 'chat-connection' || view === 'chat' || view === 'mcp-authorize'
+    || view === 'reports' || view === 'report' || view === 'sessions'
     || view === 'clips' || view === 'replay' || view === 'emergency-contacts' || view === 'overview' || isAnalysisEntry(view);
 }
 
@@ -133,13 +140,13 @@ export function AccountGate(props: GateProps) {
   }, [isLoaded, sessionId, userId]);
 
   if (!isLoaded) return <p role="status">Checking account status…</p>;
-  if (!userId || !sessionId) return <><h1>Sign in to continue</h1><Link href={signInPath(props.entry, false, props.whatIfRunId)}>Sign in</Link></>;
+  if (!userId || !sessionId) return <><h1>Sign in to continue</h1><Link href={signInPath(props.entry, false, props.whatIfRunId, props.mcpTicket)}>Sign in</Link></>;
   return <SignedInGate key={JSON.stringify([sessionId, userId, props.entry, props.destination, props.linkId])}
     {...props} userId={userId} sessionId={sessionId} />;
 }
 
 function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId, identityManagementEnabled,
-  appleOrigin, appleLinkResult, monitoringFixture = false, liveRuntime = false, fromReadiness, whatIfSourceId, whatIfRunId, benchmarkReleaseId, chatProvider, defaultSupportContact }: GateProps & {
+  appleOrigin, appleLinkResult, monitoringFixture = false, liveRuntime = false, fromReadiness, whatIfSourceId, whatIfRunId, benchmarkReleaseId, chatProvider, mcpTicket, reportId, defaultSupportContact }: GateProps & {
   userId: string;
   sessionId: string;
 }) {
@@ -250,7 +257,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           currentAccount.current = account.accountId;
           if (!pendingOverviewReturn(account.accountId, sessionId)) forgetOverviewReturn();
           if (isSettingsEntry(target)) setSettingsAccountId(account.accountId);
-          if (target === 'privacy') setPrivacyEmail(typeof account.registeredEmail === 'string' ? account.registeredEmail : '');
+          if (target === 'privacy' || target === 'mcp-authorize') {
+            setPrivacyEmail(typeof account.registeredEmail === 'string' ? account.registeredEmail : '');
+          }
           if (target === 'monitoring') {
             setPreferencesDraft((current) => current?.accountId === account.accountId ? current : null);
           }
@@ -274,7 +283,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiOrigin, attempt, destination, entry, clerk, sessionId, userId]);
 
-  async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown, options?: GateRequestOptions, responseMode: 'json' | 'clip' | 'studyAggregate' | 'datasetCsv' = 'json') {
+  async function request(path: string, signal: AbortSignal, method = 'GET', body?: unknown, options?: GateRequestOptions, responseMode: 'json' | 'clip' | 'studyAggregate' | 'datasetCsv' | 'reportPdf' | 'reportDocx' = 'json') {
     if (hasPendingSignOut(sessionId)) throw new GateProblem('authentication_required');
     if (!apiOrigin) throw new Error();
     const chatInference = method === 'POST' && path.startsWith('/connections/chat/') && path.endsWith('/messages');
@@ -309,6 +318,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       ? await boundedStudyAggregate(response, deadline, jobIdFromExportPath(path))
       : response.ok && responseMode === 'datasetCsv'
         ? await boundedDatasetCsv(response, deadline)
+      : response.ok && (responseMode === 'reportPdf' || responseMode === 'reportDocx')
+        ? await boundedReportExport(response, deadline, responseMode === 'reportPdf' ? 'pdf' : 'docx')
       : responseMode === 'clip' && response.ok ? await boundedClipBlob(response, deadline)
       : response.status === 204 ? {} : await response.json().catch((error) => {
       if (response.ok) throw error;
@@ -328,7 +339,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     return result;
   }
 
-  async function requestPrivateView(path: string, signal: AbortSignal, method?: string, body?: unknown, options?: GateRequestOptions, responseMode: 'json' | 'clip' | 'studyAggregate' | 'datasetCsv' = 'json') {
+  async function requestPrivateView(path: string, signal: AbortSignal, method?: string, body?: unknown, options?: GateRequestOptions, responseMode: 'json' | 'clip' | 'studyAggregate' | 'datasetCsv' | 'reportPdf' | 'reportDocx' = 'json') {
     const scope = requestScope.current?.signal;
     if (!scope || suspendedPage.current) throw new DOMException('Private view is inactive', 'AbortError');
     const scopedSignal = AbortSignal.any([scope, signal]);
@@ -350,7 +361,15 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           || path.startsWith('/analysis/studio/'));
       const rejectedDeletion = (method === 'DELETE' || path.endsWith('/deletion'))
         && error instanceof GateProblem && error.status === 404;
-      const optionalConnectionError = (path === '/connections/mcp' || path.startsWith('/connections/chat'))
+      const optionalConnectionError = (
+          path === '/connections/mcp'
+          || path.startsWith('/connections/mcp/')
+          || path.startsWith('/connections/chat')
+          || path.startsWith('/mcp/')
+          || path === '/reports'
+          || path.startsWith('/reports?')
+          || path.startsWith('/reports/')
+        )
         && error instanceof GateProblem && error.status !== 401
         && !['authentication_required', 'verification_required', 'account_restricted', 'controlled_use_required'].includes(error.code);
       if (!scopedSignal.aborted && !unavailablePage && !unavailableDashboardSession
@@ -368,6 +387,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     requestPrivateView(path, signal, 'GET', undefined, undefined, 'studyAggregate');
   const requestDatasetDownload = (path: string, signal: AbortSignal): Promise<Blob> =>
     requestPrivateView(path, signal, 'GET', undefined, undefined, 'datasetCsv');
+  const requestReportDownload = (path: string, signal: AbortSignal, format: 'pdf' | 'docx'): Promise<Blob> =>
+    requestPrivateView(path, signal, 'GET', undefined, undefined, format === 'pdf' ? 'reportPdf' : 'reportDocx');
 
   function clearPrivateView(next: View, contact?: string) {
     if (next === 'signIn' || next === 'signingOut' || next === 'restricted' || next === 'accountDeleted') forgetOverviewReturn();
@@ -425,7 +446,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         setProfileDraft(null);
         setPreferencesDraft(null);
         clearPrivateView('checking');
-        window.location.replace(accountPath(scopedEntry.current));
+        window.location.replace(accountPath(scopedEntry.current, false, mcpTicket));
         return true;
       case 'resource_unavailable':
         clearPrivateView('unavailableLink');
@@ -437,7 +458,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
 
   async function loadConditions(signal: AbortSignal) {
     if (destination) {
-      window.location.replace(accountPath(scopedEntry.current));
+      window.location.replace(accountPath(scopedEntry.current, false, mcpTicket));
       return;
     }
     setView('onboarding');
@@ -462,7 +483,12 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   async function openDestination(target: PrivateDestination, accountId: string, signal: AbortSignal) {
     if (isSettingsEntry(target)) {
       if (destination === target) setView(target);
-      else window.location.replace(privatePath(target));
+      else {
+        const suffix = target === 'mcp-authorize' && mcpTicket ? `?ticket=${encodeURIComponent(mcpTicket)}`
+          : target === 'report' && reportId ? `?id=${encodeURIComponent(reportId)}`
+            : '';
+        window.location.replace(privatePath(target) + suffix);
+      }
       return;
     }
     const method = linkId === undefined && target === 'readiness' ? 'POST' : 'GET';
@@ -1120,6 +1146,35 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     </div>;
   }
 
+  if ((destination === 'mcp-authorize' || destination === 'reports' || destination === 'report')
+    && (view === destination || view === 'checking' || view === 'unavailable')) {
+    const layoutCurrent = destination === 'mcp-authorize' ? 'mcp-authorize' : destination === 'report' ? 'report' : 'reports';
+    return <div ref={panel} className="driver-private">
+      <SettingsLayout current={layoutCurrent} heading={heading} title={privateTitles[destination]}
+        accountEmail={destination === 'mcp-authorize' ? privacyEmail : undefined}>
+        {view === 'mcp-authorize' && settingsAccountId ? (
+          <McpAuthorization key={settingsAccountId + ':' + (mcpTicket ?? '')}
+            ticket={mcpTicket} accountEmail={privacyEmail} request={requestSessionView} />
+        ) : view === 'reports' && settingsAccountId ? (
+          <ReportsList key={settingsAccountId} active={sessionReadsActive}
+            generation={privateReadGeneration} request={requestSessionView} />
+        ) : view === 'report' && settingsAccountId ? (
+          <ReportDetail key={settingsAccountId + ':' + (reportId ?? '')}
+            reportId={reportId} active={sessionReadsActive}
+            generation={privateReadGeneration} request={requestSessionView}
+            download={requestReportDownload} />
+        ) : view === 'checking' ? (
+          <p role="status">Checking account status…</p>
+        ) : (
+          <>
+            <p role="alert">Couldn’t check account access.</p>
+            <button className="entry-action" type="button" onClick={retry}>Retry</button>
+          </>
+        )}
+      </SettingsLayout>
+    </div>;
+  }
+
   if (view === 'privacy' || view === 'sessions') {
     return <div ref={panel} className="driver-private">
       <SettingsLayout current={view} heading={heading}>
@@ -1246,7 +1301,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       {view === 'unavailable' && <button className="entry-action" onClick={retry}>Retry account check</button>}
       <div className="entry-actions">
         <button className="entry-action entry-secondary" onClick={() => void exit(
-          view === 'signIn' ? signInPath(scopedEntry.current, false, whatIfRunId)
+          view === 'signIn' ? signInPath(scopedEntry.current, false, whatIfRunId, mcpTicket)
             : view === 'verification' || view === 'restricted' ? signInPath('account') : '/',
           view === 'signIn',
         )}>

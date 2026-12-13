@@ -3,13 +3,13 @@ import { notFound, redirect } from 'next/navigation';
 import { connection } from 'next/server';
 import { accountEntryEnabled, socialEntryOrigin, publishedSupportContact, signupOpen } from '../../account-entry/config';
 import { socialResult } from '../../account-entry/social-return';
-import { accountPath, entryContext, privatePath, whatIfRunReference } from '../../account-entry/return';
+import { accountPath, entryContext, mcpTicketReference, privatePath, whatIfRunReference } from '../../account-entry/return';
 import { EntryIdentity, EntryShell } from '../../account-entry/shell';
 import { DriverAccess } from '../driver-access';
 
 type Props = {
   params: Promise<{ step?: string[] }>;
-  searchParams: Promise<{ entry?: string | string[]; google?: string | string[]; apple?: string | string[]; runId?: string | string[] }>;
+  searchParams: Promise<{ entry?: string | string[]; google?: string | string[]; apple?: string | string[]; runId?: string | string[]; ticket?: string | string[] }>;
 };
 
 export async function generateMetadata({ params }: Props) {
@@ -26,7 +26,9 @@ export default async function SignInPage({ params, searchParams }: Props) {
   const query = await searchParams;
   const entry = entryContext(query.entry);
   const runId = whatIfRunReference(entry, query.runId);
-  const comparison = runId ? privatePath('what-if') + '?runId=' + runId : undefined;
+  const ticket = mcpTicketReference(entry, query.ticket);
+  const comparison = runId ? privatePath('what-if') + '?runId=' + runId
+    : ticket ? privatePath('mcp-authorize') + '?ticket=' + encodeURIComponent(ticket) : undefined;
   if ((await auth()).userId) redirect(comparison ?? accountPath(entry));
   const [googleOrigin, appleOrigin] = recover ? [] : await Promise.all([socialEntryOrigin('google'), socialEntryOrigin('apple')]);
 
