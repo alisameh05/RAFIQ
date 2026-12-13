@@ -12,6 +12,7 @@ from sqlalchemy.engine import Connection
 
 from fixture.clips import MAX_CLIP_BYTES, ClipProblem, clip_response, utc
 from fixture.data_lifecycle import SESSION_RETENTION, session_eligibility
+from fixture.storage import StorageDenied, StorageUnavailable, SupabaseClipStorage
 
 CLIP_SOURCE = f"""
     FROM rafiq_fixture.clips AS c
@@ -131,10 +132,13 @@ def byte_bounds(header: str, length: int):
     return None
 
 
-def read_clip_content(connection: Connection, owner: UUID, clip_id: UUID, header: str | None):
+def read_clip_content(connection: Connection, owner: UUID, clip_id: UUID, header: str | None,
+                      *, storage: SupabaseClipStorage | None = None):
     params = {"owner": owner, "clip_id": clip_id}
     row = connection.execute(text(f"""
-        SELECT c.state, octet_length(c.content) AS length,
+        SELECT c.state, c.session_id,
+               CASE WHEN c.content IS NOT NULL THEN octet_length(c.content) ELSE c.byte_length END AS length,
+               c.content IS NOT NULL AS has_inline_content,
                LEAST(c.expires_at, s.ended_at + {SESSION_RETENTION}) AS expires_at {CLIP_SOURCE}
           AND c.id = :clip_id AND c.expires_at > statement_timestamp()
         FOR SHARE OF c, s, i
@@ -156,13 +160,27 @@ def read_clip_content(connection: Connection, owner: UUID, clip_id: UUID, header
         raise ClipProblem(416, "range_not_satisfiable", "Range not satisfiable",
                           headers={**headers, "Content-Range": f"bytes */{length}"})
     start, end = bounds
-    params.update({"start": start + 1, "count": end - start + 1})
-    content = connection.execute(text(f"""
-        SELECT substring(c.content FROM :start FOR :count) {CLIP_SOURCE}
-          AND c.id = :clip_id AND c.expires_at > statement_timestamp()
-    """), params).scalar_one_or_none()
-    if content is None or not connection.execute(text("SELECT :expiry > clock_timestamp()"),
-                                                 {"expiry": row["expires_at"]}).scalar_one():
+    if row["has_inline_content"]:
+        params.update({"start": start + 1, "count": end - start + 1})
+        content = connection.execute(text(f"""
+            SELECT substring(c.content FROM :start FOR :count) {CLIP_SOURCE}
+              AND c.id = :clip_id AND c.expires_at > statement_timestamp()
+        """), params).scalar_one_or_none()
+        if content is None:
+            raise unavailable()
+    else:
+        if storage is None:
+            raise unavailable()
+        try:
+            content = storage.get_clip_range(
+                owner, row["session_id"], clip_id, start=start, end=end, max_bytes=MAX_CLIP_BYTES,
+            )
+        except StorageDenied:
+            raise unavailable() from None
+        except StorageUnavailable:
+            raise ClipProblem(503, "clip_storage_unavailable", "Clip storage is unavailable") from None
+    if not connection.execute(text("SELECT :expiry > clock_timestamp()"),
+                              {"expiry": row["expires_at"]}).scalar_one():
         raise unavailable()
     headers["Content-Length"] = str(len(content))
     if header is not None:

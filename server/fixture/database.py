@@ -1,4 +1,5 @@
 import os
+import sys
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -87,6 +88,15 @@ def database_role(mode: str | None, role: str) -> str:
             "admin_support": "rafiq_validation_admin_support",
             "admin_metrics": "rafiq_validation_admin_metrics",
         },
+        "local-live": {
+            "api": "rafiq_local_api",
+            "worker": "rafiq_local_worker",
+            "migrate": "rafiq_local_migration",
+            "callback": "rafiq_local_callback",
+            "admin_auth": "rafiq_local_admin_auth",
+            "admin_support": "rafiq_local_admin_support",
+            "admin_metrics": "rafiq_local_admin_metrics",
+        },
     }
     try:
         return names[mode][role]
@@ -95,28 +105,37 @@ def database_role(mode: str | None, role: str) -> str:
 
 
 def database_url(mode: str | None, raw_url: str):
-    if mode not in ("local-fixture", "hosted-validation"):
+    if mode not in ("local-fixture", "hosted-validation", "local-live"):
         raise RuntimeError("The synthetic fixture requires an explicit fixture mode")
     url = make_url(raw_url)
-    if mode == "hosted-validation" and (
-        url.drivername != "postgresql+psycopg" or not url.host
-        or url.query.get("sslmode") != "verify-full" or not url.query.get("sslrootcert")
-    ):
-        raise RuntimeError("Hosted fixture database connections require verified PostgreSQL TLS")
+    if mode in ("hosted-validation", "local-live"):
+        if url.drivername != "postgresql+psycopg" or not url.host:
+            raise RuntimeError("Remote database connections require postgresql+psycopg with an explicit host")
+        sslmode = url.query.get("sslmode")
+        if mode == "hosted-validation" and (sslmode != "verify-full" or not url.query.get("sslrootcert")):
+            raise RuntimeError("Hosted fixture database connections require verified PostgreSQL TLS")
+        if mode == "local-live" and (
+            sslmode not in ("require", "verify-ca", "verify-full")
+            or (sslmode in ("verify-ca", "verify-full") and not url.query.get("sslrootcert"))
+        ):
+            raise RuntimeError("Local-live database connections require TLS PostgreSQL")
     return url
 
 
 def engine_for(role: str):
+    mode = os.environ.get("RAFIQ_MODE")
+    connect_args: dict[str, object] = {
+        "connect_timeout": 5 if mode == "local-live" else 3,
+        "options": "-c statement_timeout=5000",
+        "keepalives_idle": 2,
+        "keepalives_interval": 1,
+        "keepalives_count": 3,
+    }
+    if sys.platform != "win32":
+        connect_args["tcp_user_timeout"] = 5000
     return create_engine(
-        database_url(os.environ.get("RAFIQ_MODE"), os.environ[f"RAFIQ_{role.upper()}_DATABASE_URL"]),
-        connect_args={
-            "connect_timeout": 3,
-            "options": "-c statement_timeout=5000",
-            "keepalives_idle": 2,
-            "keepalives_interval": 1,
-            "keepalives_count": 3,
-            "tcp_user_timeout": 5000,
-        },
+        database_url(mode, os.environ[f"RAFIQ_{role.upper()}_DATABASE_URL"]),
+        connect_args=connect_args,
         hide_parameters=True,
         pool_pre_ping=True,
         pool_timeout=3,

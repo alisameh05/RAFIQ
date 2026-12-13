@@ -26,10 +26,11 @@ export type RequestAdmission = (sessionId: string, signal: AbortSignal, payload:
 const consentChanged = 'The clip choice changed. Review the current choice before starting.';
 const conditionsChanged = 'The controlled-use conditions changed. Check the current conditions before starting.';
 
-export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
+export function SessionReadiness({ accountId, fixture, liveRuntime = false, acceptedVersion, request,
   requestPreferences, requestRecordingConsent, requestAcceptedVersion, requestAdmission, onCancel, onAdmitted }: {
   accountId: string;
   fixture: boolean;
+  liveRuntime?: boolean;
   acceptedVersion: string;
   request: GateRequest;
   requestPreferences: (signal: AbortSignal) => Promise<Preferences>;
@@ -40,6 +41,7 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
   /** Return true when the next screen assumes ownership of the client and stream. */
   onAdmitted: (sessionId: string, operatingMode: OperatingMode, client?: VisionClient, stream?: MediaStream) => boolean | void;
 }) {
+  const monitoringSupported = fixture || liveRuntime;
   const [camera, setCamera] = useState<CameraReadiness>({ state: 'unchecked', message: 'Camera is off.' });
   const [load, setLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [preferences, setPreferences] = useState<Preferences | null>(null);
@@ -134,8 +136,8 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
       if (controller.signal.aborted || departing.current) return;
       setPreferences(nextPreferences);
       setConsent(nextConsent);
-      setChoice(fixture && nextConsent.settings.enabled && !pendingRecordingWithdrawal(accountId) ? 'saved'
-        : fixture || nextConsent.revision !== 'consent-0' ? 'decline' : 'unresolved');
+      setChoice(monitoringSupported && nextConsent.settings.enabled && !pendingRecordingWithdrawal(accountId) ? 'saved'
+        : monitoringSupported || nextConsent.revision !== 'consent-0' ? 'decline' : 'unresolved');
       setLoad('ready');
     }, () => {
       if (!controller.signal.aborted) setLoad('failed');
@@ -143,7 +145,7 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
     return () => controller.abort();
     // Requests are fenced by the gate's Clerk session and this explicit retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId, attempt, fixture]);
+  }, [accountId, attempt, fixture, liveRuntime]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -209,7 +211,7 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
   const snapshot = recordingSnapshotForSession(accountId, consent ?? undefined);
   const cameraReady = camera.state === 'ready';
   const recordingReady = Boolean(consent && (choice === 'decline' || (choice === 'saved' && snapshot)));
-  const supervised = fixture && operatingMode === 'supervised';
+  const supervised = monitoringSupported && operatingMode === 'supervised';
   const canStart = !starting && cameraReady && recordingReady && Boolean(preferences) && Boolean(acceptedVersion)
     && visionReady && load === 'ready' && online && keyReady && (!supervised || supervisor === 'authorized');
 
@@ -365,7 +367,7 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
       : initialization.state === 'failed' ? 'Monitoring couldn’t start. Retry setup.'
       : 'Waiting for verified monitoring files.', ready: visionReady, announce: true },
     { label: 'Connection', value: online ? 'Online for session admission.' : 'Offline. A new session needs an online admission.', ready: online },
-    { label: 'Private key', value: !fixture ? 'Private record setup is unavailable in this environment.'
+    { label: 'Private key', value: !monitoringSupported ? 'Private record setup is unavailable in this environment.'
       : keyReady ? 'Driver-bound key ready and wrapped.' : 'Preparing the driver-bound private key…', ready: keyReady },
   ];
 
@@ -406,9 +408,9 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
           onClick={() => { setLoad('loading'); setAttempt((value) => value + 1); }}>Retry</button>
       </div>}
     </section>
-    {fixture && load === 'ready' && deviceId && <PrivateKeyPanel accountId={accountId}
+    {monitoringSupported && load === 'ready' && deviceId && <PrivateKeyPanel accountId={accountId}
       deviceId={deviceId} request={request} onReady={() => setReadyDevice(deviceId)} />}
-    {fixture ? <fieldset className="recording-choice" disabled={load !== 'ready' || starting || admissionUncertain}>
+    {monitoringSupported ? <fieldset className="recording-choice" disabled={load !== 'ready' || starting || admissionUncertain}>
       <legend>Session type</legend>
       <label className="monitoring-choice">
         <input type="radio" name="operating-mode" checked={operatingMode === 'stationary'}
@@ -418,7 +420,7 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
       <label className="monitoring-choice">
         <input type="radio" name="operating-mode" checked={supervised}
           onChange={() => setOperatingMode('supervised')} />
-        <span>Supervised simulator</span>
+        <span>{fixture ? 'Supervised simulator' : 'Supervised (live Emergency Mode)'}</span>
       </label>
       {supervised && <>
         <p>While stationary, authorize the designated supervisor on this device for this session.</p>
@@ -431,18 +433,20 @@ export function SessionReadiness({ accountId, fixture, acceptedVersion, request,
           onClick={() => setSupervisor(supervisor === 'authorized' ? 'revoked' : 'authorized')}>
           {supervisor === 'authorized' ? 'Revoke supervisor access' : 'Authorize supervisor'}
         </button>
-        <p>Emergency Mode simulates the countdown. Live contact delivery is unavailable.</p>
+        <p>{fixture
+          ? 'Emergency Mode simulates the countdown. Live contact delivery is unavailable.'
+          : 'Emergency Mode dispatches a real email alert after the cancellation window.'}</p>
       </>}
     </fieldset> : <p>Session type: Stationary. Approved supervised setup is unavailable.</p>}
     <fieldset className="recording-choice" disabled={load !== 'ready' || starting || admissionUncertain}>
       <legend>Recording for this session</legend>
-      {fixture && snapshot
+      {monitoringSupported && snapshot
         ? <label className="monitoring-choice">
           <input type="radio" name="session-recording" checked={choice === 'saved'}
             onChange={() => setChoice('saved')} />
           <span>Save incident clips using the saved choice</span>
         </label>
-        : !fixture && load === 'ready'
+        : !monitoringSupported && load === 'ready'
           ? <p>Incident clip storage is unavailable in this environment. <Link href={privatePath('privacy')}
             prefetch={false}>Manage recording consent</Link></p>
           : null}

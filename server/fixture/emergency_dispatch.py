@@ -1,8 +1,9 @@
 """Request-scoped authority and ordered synthetic contact attempts."""
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from secrets import token_urlsafe
 from typing import Literal, Protocol
@@ -31,6 +32,31 @@ class SyntheticRecipient(Protocol):
     def now(self) -> datetime: ...
     def accepts(self, channel: Channel, destination: str) -> bool: ...
     def send(self, *, attempt_id: UUID, session_id: UUID, channel: Channel, destination: str, message: str) -> None: ...
+
+
+@dataclass(frozen=True)
+class LiveEmergencyRecipient:
+    """Real-clock recipient policy that restricts live Resend sends to approved test addresses."""
+
+    allowed_recipients: frozenset[str]
+
+    @classmethod
+    def from_environment(cls, env: Mapping[str, str]) -> "LiveEmergencyRecipient":
+        raw = env.get("RAFIQ_RESEND_ALLOWED_RECIPIENTS", "")
+        allowed = frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
+        return cls(allowed_recipients=allowed)
+
+    def allows_driver(self, owner: UUID) -> bool:
+        return True
+
+    def now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
+    def accepts(self, channel: Channel, destination: str) -> bool:
+        return channel == "email" and destination.strip().lower() in self.allowed_recipients
+
+    def send(self, *, attempt_id: UUID, session_id: UUID, channel: Channel, destination: str, message: str) -> None:
+        raise RuntimeError("Live emergency alerts require ResendAlert")
 
 
 @dataclass(frozen=True)

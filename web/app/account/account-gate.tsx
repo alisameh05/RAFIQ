@@ -60,6 +60,7 @@ type GateProps = {
   appleOrigin?: string;
   appleLinkResult?: AppleLinkResult;
   monitoringFixture?: boolean;
+  liveRuntime?: boolean;
   fromReadiness?: boolean;
   whatIfSourceId?: string;
   whatIfRunId?: string;
@@ -137,7 +138,7 @@ export function AccountGate(props: GateProps) {
 }
 
 function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId, identityManagementEnabled,
-  appleOrigin, appleLinkResult, monitoringFixture = false, fromReadiness, whatIfSourceId, whatIfRunId, benchmarkReleaseId, chatProvider, defaultSupportContact }: GateProps & {
+  appleOrigin, appleLinkResult, monitoringFixture = false, liveRuntime = false, fromReadiness, whatIfSourceId, whatIfRunId, benchmarkReleaseId, chatProvider, defaultSupportContact }: GateProps & {
   userId: string;
   sessionId: string;
 }) {
@@ -494,13 +495,13 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         return;
       }
       if (target === 'dashboard') sessionStorage.removeItem(returnKey);
-      setSyntheticDispatch(monitoringFixture && context.syntheticDispatch === true);
+      setSyntheticDispatch((monitoringFixture || liveRuntime) && (context.syntheticDispatch === true || context.emergencyDispatch === true));
       if (target === 'session') {
         if (endingSession.current) return;
         const mode = context.operatingMode;
         if (mode !== undefined && mode !== 'stationary' && mode !== 'supervised') throw new Error();
         const admitted = admittedSupervision.current;
-        const active = monitoringFixture && routeSession && mode === 'supervised'
+        const active = (monitoringFixture || liveRuntime) && routeSession && mode === 'supervised'
           && context.sessionId === routeSession && context.state === 'active' && !signal.aborted
           && ((admitted?.sessionId === routeSession && admitted.signal === signal)
             || takeSupervisorHandoff(accountId, routeSession, sessionId));
@@ -904,7 +905,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         <p>Supervisor authorization ended with the monitoring tab. Open session recovery while stationary.</p>
         <Link href={sessionHref('summary', id)}>Open session recovery</Link>
       </> : view === 'session' && id ? <LiveSession sessionId={id} accountId={currentAccount.current ?? ''}
-        boundDeviceId={contextDeviceId} fixture={monitoringFixture} supervised={supervision === 'supervised'}
+        boundDeviceId={contextDeviceId} fixture={monitoringFixture} liveRuntime={liveRuntime} supervised={supervision === 'supervised'}
         syntheticDispatch={syntheticDispatch}
         request={(async (path, signal, method, body, options) => {
           try {
@@ -934,7 +935,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     const id = sessionIdFromLocation();
     return <div ref={panel} className="driver-private">
       {view === 'summary' && id ? <SessionSummary sessionId={id} accountId={currentAccount.current ?? ''} boundDeviceId={contextDeviceId}
-        request={requestSessionView} active={sessionReadsActive} fixture={monitoringFixture} headingRef={heading} />
+        request={requestSessionView} active={sessionReadsActive} fixture={monitoringFixture} liveRuntime={liveRuntime} headingRef={heading} />
         : <>
           <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>
           {view === 'checking' ? <p role="status">Checking account status…</p>
@@ -1202,7 +1203,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           onClick={() => window.dispatchEvent(new Event('rafiq:camera-cleanup'))}>Emergency contacts</Link></p>
         <ReadinessPreferences request={requestPreferences} />
         {currentAccount.current && <SessionReadiness accountId={currentAccount.current} fixture={monitoringFixture}
-          acceptedVersion={acceptedVersion} request={request as GateRequest}
+          liveRuntime={liveRuntime} acceptedVersion={acceptedVersion} request={request as GateRequest}
           requestPreferences={requestPreferences} requestRecordingConsent={requestRecordingConsent}
           requestAcceptedVersion={requestAcceptedVersion} requestAdmission={requestAdmission} onCancel={leaveReadiness}
           onAdmitted={(id, operatingMode, client, stream) => {
@@ -1218,6 +1219,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
             }
             const accountId = currentAccount.current;
             if (!accountId || !client || !stream) return false;
+            if (operatingMode === 'supervised') {
+              offerSupervisorHandoff(accountId, id, sessionId);
+            }
             offerVisionHandoff(accountId, id, { client, stream });
             router.push(sessionHref('session', id));
             return true;

@@ -1,0 +1,100 @@
+name: rafiq-local-live
+
+services:
+  migrate:
+    build: { context: ./server, target: api }
+    image: ${RAFIQ_LOCAL_LIVE_API_IMAGE:-rafiq-local-live-api:local}
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      RAFIQ_MODE: local-live
+      RAFIQ_MIGRATE_DATABASE_URL: ${RAFIQ_MIGRATE_DATABASE_URL:?configure .env.local from .env.local.example}
+
+  api:
+    image: ${RAFIQ_LOCAL_LIVE_API_IMAGE:-rafiq-local-live-api:local}
+    pull_policy: never
+    environment:
+      RAFIQ_MODE: local-live
+      RAFIQ_API_SURFACE: accounts
+      RAFIQ_WEB_ORIGIN: ${RAFIQ_WEB_ORIGIN:-http://127.0.0.1:3000}
+      RAFIQ_CONTROLLED_USE_VERSION: ${RAFIQ_CONTROLLED_USE_VERSION:-controlled-use-1}
+      RAFIQ_SUPPORT_CONTACT: ${RAFIQ_SUPPORT_CONTACT:-support@example.net}
+      RAFIQ_API_DATABASE_URL: ${RAFIQ_API_DATABASE_URL:?configure .env.local from .env.local.example}
+      RAFIQ_CALLBACK_DATABASE_URL: ${RAFIQ_CALLBACK_DATABASE_URL:-}
+      RAFIQ_ADMIN_AUTH_DATABASE_URL: ${RAFIQ_ADMIN_AUTH_DATABASE_URL:-}
+      RAFIQ_ADMIN_SUPPORT_DATABASE_URL: ${RAFIQ_ADMIN_SUPPORT_DATABASE_URL:-}
+      RAFIQ_ADMIN_METRICS_DATABASE_URL: ${RAFIQ_ADMIN_METRICS_DATABASE_URL:-}
+      RAFIQ_ADMIN_MFA_KEY: ${RAFIQ_ADMIN_MFA_KEY:-}
+      RAFIQ_SUPABASE_URL: ${RAFIQ_SUPABASE_URL:?configure .env.local from .env.local.example}
+      RAFIQ_SUPABASE_SECRET_KEY: ${RAFIQ_SUPABASE_SECRET_KEY:?configure .env.local from .env.local.example}
+      RAFIQ_SUPABASE_STORAGE_BUCKET: ${RAFIQ_SUPABASE_STORAGE_BUCKET:-rafiq-clips}
+      CLERK_ISSUER: ${CLERK_ISSUER:?configure .env.local from .env.local.example}
+      CLERK_JWT_KEY: ${CLERK_JWT_KEY:?configure .env.local from .env.local.example}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:?configure .env.local from .env.local.example}
+      CLERK_INSTANCE_ID: ${CLERK_INSTANCE_ID:-}
+      CLERK_WEBHOOK_SIGNING_SECRET: ${CLERK_WEBHOOK_SIGNING_SECRET:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RAFIQ_RESEND_FROM: ${RAFIQ_RESEND_FROM:-}
+      RAFIQ_RESEND_SUBJECT: ${RAFIQ_RESEND_SUBJECT:-RAFIQ drowsiness alert}
+      RAFIQ_RESEND_ALLOWED_RECIPIENTS: ${RAFIQ_RESEND_ALLOWED_RECIPIENTS:-}
+      RESEND_WEBHOOK_SIGNING_SECRET: ${RESEND_WEBHOOK_SIGNING_SECRET:-}
+    ports: ["127.0.0.1:8000:8000"]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/internal/readyz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    build: { context: ./server, target: worker }
+    init: true
+    stop_grace_period: 20s
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      RAFIQ_MODE: local-live
+      RAFIQ_WORKER_DATABASE_URL: ${RAFIQ_WORKER_DATABASE_URL:?configure .env.local from .env.local.example}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-m", "fixture.worker", "--check-health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  web:
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?configure .env.local from .env.local.example}
+    environment:
+      RAFIQ_MODE: local-live
+      RAFIQ_ACCOUNT_ENTRY: ${RAFIQ_ACCOUNT_ENTRY:-true}
+      RAFIQ_SIGNUP_MODE: ${RAFIQ_SIGNUP_MODE:-test-open}
+      RAFIQ_CLERK_PROFILE_ENABLED: ${RAFIQ_CLERK_PROFILE_ENABLED:-true}
+      RAFIQ_GOOGLE_SIGN_IN: ${RAFIQ_GOOGLE_SIGN_IN:-false}
+      RAFIQ_APPLE_SIGN_IN: "false"
+      RAFIQ_MONITORING_FIXTURE: "0"
+      RAFIQ_WEB_ORIGIN: ${RAFIQ_WEB_ORIGIN:-http://127.0.0.1:3000}
+      RAFIQ_ACCOUNT_API_ORIGIN: ${RAFIQ_ACCOUNT_API_ORIGIN:-http://127.0.0.1:8000}
+      RAFIQ_SUPPORT_CONTACT: ${RAFIQ_SUPPORT_CONTACT:-support@example.net}
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?configure .env.local from .env.local.example}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:?configure .env.local from .env.local.example}
+      CLERK_JWT_KEY: ${CLERK_JWT_KEY:?configure .env.local from .env.local.example}
+      CLERK_TELEMETRY_DISABLED: "1"
+    ports: ["127.0.0.1:3000:3000"]
+    init: true
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 12

@@ -1,5 +1,6 @@
 import 'server-only';
 import { headers } from 'next/headers';
+import { isLocalLiveMode, resolveAccountApiOrigin } from './runtime-mode';
 import type { SocialProvider } from './social-return';
 
 export function accountEntryEnabled() {
@@ -39,13 +40,10 @@ export function publishedSupportContact(): string | undefined {
   return contact && /^[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9.-]{1,189}$/.test(contact) ? contact : undefined;
 }
 
+export function localLiveRuntime(): boolean {
+  return isLocalLiveMode(process.env);
+}
+
 export function accountApiOrigin(): string | null {
-  const origin = process.env.RAFIQ_ACCOUNT_API_ORIGIN;
-  if (origin === 'http://127.0.0.1:8000' && process.env.NODE_ENV !== 'production') return origin;
-  try {
-    const url = new URL(origin ?? '');
-    return url.protocol === 'https:' && url.origin === origin ? origin : null;
-  } catch {
-    return null;
-  }
+  return resolveAccountApiOrigin(process.env);
 }

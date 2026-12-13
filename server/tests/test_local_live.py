@@ -1,0 +1,422 @@
+"""Tests at the highest observable seams for the `local-live` runtime profile."""
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from time import time
+from uuid import uuid4
+
+import httpx
+import jwt
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from fixture.accounts import AccountSettings, create_account_app, from_environment
+from fixture.database import engine_for
+from fixture.emergency_dispatch import LiveEmergencyRecipient
+from fixture.emergency_receipts import ResendChannel
+from fixture.resend_alert import ResendAlert
+from fixture.storage import StorageDenied, StorageUnavailable, SupabaseClipStorage
+
+LOCAL_WEB = "http://127.0.0.1:3000"
+CLERK_DEV_ISSUER = "https://rafiq-dev.clerk.accounts.dev"
+SUPABASE_ORIGIN = "https://exampleproj.supabase.co"
+SUPABASE_SECRET = "sb_secret_local_live_test_key_0123456789"
+
+
+def _rsa_pair():
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_pem = private_key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("ascii")
+    return private_key, public_pem
+
+
+def test_local_live_settings_require_loopback_web_and_clerk_dev_secret():
+    _, public_pem = _rsa_pair()
+    base = {
+        "RAFIQ_MODE": "local-live",
+        "RAFIQ_WEB_ORIGIN": LOCAL_WEB,
+        "CLERK_ISSUER": CLERK_DEV_ISSUER,
+        "CLERK_JWT_KEY": public_pem,
+        "CLERK_SECRET_KEY": "sk_test_local_live_example",
+        "RAFIQ_CONTROLLED_USE_VERSION": "controlled-use-1",
+        "RAFIQ_SUPPORT_CONTACT": "support@example.net",
+    }
+    settings = AccountSettings.from_environment(base)
+    assert settings.local_live is True
+    assert settings.local_fixture is False
+    assert settings.monitoring_enabled is True
+    assert settings.web_origin == LOCAL_WEB
+
+    for bad in (
+        {"CLERK_SECRET_KEY": "sk_live_production_disallowed"},
+        {"RAFIQ_WEB_ORIGIN": "http://untrusted.example:3000"},
+        {"CLERK_ISSUER": "http://clerk.example.test"},
+    ):
+        with pytest.raises(ValueError):
+            AccountSettings.from_environment({**base, **bad})
+
+
+def test_supabase_clip_storage_validates_config_and_streams_range_without_leaking_keys():
+    with pytest.raises(ValueError):
+        SupabaseClipStorage.from_environment({
+            "RAFIQ_SUPABASE_URL": "http://exampleproj.supabase.co",
+            "RAFIQ_SUPABASE_SECRET_KEY": SUPABASE_SECRET,
+        })
+    with pytest.raises(ValueError):
+        SupabaseClipStorage.from_environment({
+            "RAFIQ_SUPABASE_URL": SUPABASE_ORIGIN,
+            "RAFIQ_SUPABASE_SECRET_KEY": "sb_publishable_not_a_secret",
+        })
+    with pytest.raises(ValueError):
+        SupabaseClipStorage.from_environment({
+            "RAFIQ_SUPABASE_URL": SUPABASE_ORIGIN,
+            "RAFIQ_SUPABASE_SECRET_KEY": SUPABASE_SECRET,
+            "RAFIQ_SUPABASE_STORAGE_BUCKET": "../escape",
+        })
+
+    objects: dict[str, bytes] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == f"Bearer {SUPABASE_SECRET}"
+        assert request.headers["apikey"] == SUPABASE_SECRET
+        key = request.url.path.removeprefix("/storage/v1/object/rafiq-clips/")
+        if request.method == "POST":
+            assert request.headers["content-type"] == "video/webm"
+            objects[key] = request.content
+            return httpx.Response(200, json={"Key": f"rafiq-clips/{key}"})
+        if request.method == "GET":
+            if key not in objects:
+                return httpx.Response(404, json={"error": "not_found"})
+            data = objects[key]
+            range_header = request.headers.get("range", "")
+            assert range_header.startswith("bytes=")
+            start_s, end_s = range_header.removeprefix("bytes=").split("-")
+            start, end = int(start_s), int(end_s)
+            slice_bytes = data[start : end + 1]
+            return httpx.Response(
+                206,
+                content=slice_bytes,
+                headers={"Content-Range": f"bytes {start}-{end}/{len(data)}"},
+            )
+        if request.method == "DELETE":
+            objects.pop(key, None)
+            return httpx.Response(200, json={"message": "Deleted"})
+        return httpx.Response(405)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        storage = SupabaseClipStorage.from_environment(
+            {
+                "RAFIQ_SUPABASE_URL": SUPABASE_ORIGIN,
+                "RAFIQ_SUPABASE_SECRET_KEY": SUPABASE_SECRET,
+                "RAFIQ_SUPABASE_STORAGE_BUCKET": "rafiq-clips",
+            },
+            client=client,
+        )
+        assert storage is not None
+        owner, session_id, clip_id = uuid4(), uuid4(), uuid4()
+        payload = b"WEBM-CLIP-PAYLOAD-BYTES"
+        storage.put_clip(owner, session_id, clip_id, payload)
+        assert f"{owner}/{session_id}/{clip_id}.webm" in objects
+        partial = storage.get_clip_range(owner, session_id, clip_id, start=5, end=16, max_bytes=1024)
+        assert partial == payload[5:17]
+        storage.delete_clip(owner, session_id, clip_id)
+        with pytest.raises(StorageDenied):
+            storage.get_clip_range(owner, session_id, clip_id, start=0, end=3, max_bytes=1024)
+
+
+def test_live_emergency_recipient_enforces_approved_test_allowlist():
+    empty = LiveEmergencyRecipient.from_environment({})
+    assert empty.allows_driver(uuid4()) is True
+    assert empty.now().tzinfo == timezone.utc
+    assert empty.accepts("email", "anyone@example.net") is False
+
+    recipient = LiveEmergencyRecipient.from_environment({
+        "RAFIQ_RESEND_ALLOWED_RECIPIENTS": " Test-One@Example.Net , second@example.org ",
+    })
+    assert recipient.accepts("email", "test-one@example.net") is True
+    assert recipient.accepts("email", "SECOND@example.org") is True
+    assert recipient.accepts("email", "unapproved@example.net") is False
+
+
+def test_from_environment_rejects_incomplete_local_live_storage_or_resend_config(monkeypatch):
+    _, public_pem = _rsa_pair()
+    base = {
+        "RAFIQ_MODE": "local-live",
+        "RAFIQ_WEB_ORIGIN": LOCAL_WEB,
+        "CLERK_ISSUER": CLERK_DEV_ISSUER,
+        "CLERK_JWT_KEY": public_pem,
+        "CLERK_SECRET_KEY": "sk_test_local_live_example",
+        "RAFIQ_CONTROLLED_USE_VERSION": "controlled-use-1",
+        "RAFIQ_API_DATABASE_URL": "postgresql+psycopg://rafiq_local_api:secret@db.example.supabase.co:5432/postgres?sslmode=require",
+        "RAFIQ_SUPABASE_URL": SUPABASE_ORIGIN,
+        "RAFIQ_SUPABASE_SECRET_KEY": SUPABASE_SECRET,
+    }
+    for key, value in base.items():
+        monkeypatch.setenv(key, value)
+    for drop in ("RAFIQ_CALLBACK_DATABASE_URL", "RESEND_API_KEY", "RESEND_WEBHOOK_SIGNING_SECRET",
+                 "CLERK_INSTANCE_ID", "CLERK_WEBHOOK_SIGNING_SECRET", "RAFIQ_ADMIN_AUTH_DATABASE_URL"):
+        monkeypatch.delenv(drop, raising=False)
+
+    # Valid local-live without optional tunnel webhooks or Resend boots cleanly.
+    app = from_environment()
+    assert app is not None
+
+    # Resend key without sender fails fast.
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_12345")
+    monkeypatch.delenv("RAFIQ_RESEND_FROM", raising=False)
+    with pytest.raises(ValueError):
+        from_environment()
+
+    # Storage URL without secret fails fast in local-live.
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.delenv("RAFIQ_SUPABASE_SECRET_KEY", raising=False)
+    with pytest.raises(ValueError):
+        from_environment()
+
+
+@pytest.mark.skipif(not os.environ.get("RAFIQ_API_DATABASE_URL"), reason="Requires PostgreSQL database")
+def test_local_live_clips_use_private_supabase_storage_and_resend_dispatch(monkeypatch):
+    from resend_fixture import RESEND_TEST_SECRET, ResendInbox, resend_receipt
+    from test_accounts import CONDITIONS
+    from test_clips import enable_recording, valid_webm
+    from test_sync import registration, sync_item
+
+    private_key, public_pem = _rsa_pair()
+    settings = AccountSettings.from_environment({
+        "RAFIQ_MODE": "local-live",
+        "RAFIQ_WEB_ORIGIN": LOCAL_WEB,
+        "CLERK_ISSUER": CLERK_DEV_ISSUER,
+        "CLERK_JWT_KEY": public_pem,
+        "CLERK_SECRET_KEY": "sk_test_local_live_example",
+        "RAFIQ_CONTROLLED_USE_VERSION": "controlled-use-1",
+        "RAFIQ_SUPPORT_CONTACT": "support@example.net",
+    })
+
+    subjects, users = {}, {}
+
+    def issue_session(email: str):
+        subject = f"user_{uuid4().hex}"
+        sid = f"sess_{uuid4().hex}"
+        now = int(time())
+        subjects[sid] = (subject, "active", now * 1000)
+        users[subject] = {"id": subject, "email": email, "verified": True}
+        token = jwt.encode(
+            {"iss": CLERK_DEV_ISSUER, "azp": LOCAL_WEB, "sub": subject, "sid": sid,
+             "iat": now, "nbf": now - 1, "exp": now + 60},
+            private_key,
+            algorithm="RS256",
+        )
+        return subject, {"Authorization": f"Bearer {token}"}
+
+    def clerk_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.lstrip("/")
+        if path.startswith("v1/"):
+            path = path[3:]
+        identifier = path.rsplit("/", 1)[1]
+        if path.startswith("sessions/"):
+            entry = subjects.get(identifier)
+            if entry is None:
+                return httpx.Response(404)
+            sub, status, created_at = entry
+            return httpx.Response(200, json={"id": identifier, "user_id": sub, "status": status, "created_at": created_at})
+        user = users.get(identifier)
+        if user is None:
+            return httpx.Response(404)
+        return httpx.Response(200, json={
+            "id": user["id"],
+            "banned": False,
+            "locked": False,
+            "primary_email_address_id": "idn_1",
+            "email_addresses": [{
+                "id": "idn_1",
+                "email_address": user["email"],
+                "verification": {"status": "verified"},
+            }],
+        })
+
+    bucket_objects: dict[str, bytes] = {}
+
+    def storage_handler(request: httpx.Request) -> httpx.Response:
+        key = request.url.path.removeprefix("/storage/v1/object/rafiq-clips/")
+        if request.method == "POST":
+            bucket_objects[key] = request.content
+            return httpx.Response(200, json={"Key": f"rafiq-clips/{key}"})
+        if request.method == "GET":
+            if key not in bucket_objects:
+                return httpx.Response(404)
+            data = bucket_objects[key]
+            rng = request.headers.get("range", "")
+            if rng.startswith("bytes="):
+                s_str, e_str = rng.removeprefix("bytes=").split("-")
+                s, e = int(s_str), int(e_str)
+                return httpx.Response(206, content=data[s : e + 1], headers={"Content-Range": f"bytes {s}-{e}/{len(data)}"})
+            return httpx.Response(200, content=data)
+        if request.method == "DELETE":
+            bucket_objects.pop(key, None)
+            return httpx.Response(200, json={"message": "Deleted"})
+        return httpx.Response(405)
+
+    migrate = engine_for("migrate")
+    api_engine = engine_for("api")
+    callback_engine = engine_for("callback")
+    try:
+        with migrate.begin() as conn:
+            conn.execute(text("""
+                INSERT INTO rafiq_fixture.controlled_use_publication (singleton, version, conditions)
+                VALUES (true, 'controlled-use-1', CAST(:conditions AS jsonb))
+                ON CONFLICT (singleton) DO NOTHING
+            """), {"conditions": json.dumps(CONDITIONS)})
+            conn.execute(text("UPDATE rafiq_fixture.emergency_channel_qualification SET status = 'eligible' WHERE channel = 'email'"))
+
+        with (
+            httpx.Client(transport=httpx.MockTransport(clerk_handler), base_url="https://api.clerk.com/v1/") as clerk_http,
+            httpx.Client(transport=httpx.MockTransport(storage_handler)) as storage_http,
+            ResendInbox() as inbox,
+        ):
+            clip_storage = SupabaseClipStorage(SUPABASE_ORIGIN, SUPABASE_SECRET, "rafiq-clips", client=storage_http)
+            live_recipient = LiveEmergencyRecipient(frozenset({"approved-test@example.net"}))
+            resend_channel = ResendChannel(inbox.alert, callback_engine, RESEND_TEST_SECRET)
+            app = create_account_app(
+                settings,
+                api_engine,
+                clerk_http,
+                clip_storage=clip_storage,
+                live_recipient=live_recipient,
+                resend_channel=resend_channel,
+            )
+            with TestClient(app) as client:
+                assert client.get("/internal/readyz").status_code == 200
+                _, headers_a = issue_session("driver-a@example.net")
+                _, headers_b = issue_session("driver-b@example.net")
+                for h in (headers_a, headers_b):
+                    assert client.put("/api/v1/account/controlled-use", headers=h,
+                                      json={"version": "controlled-use-1", "accepted": True}).status_code == 200
+
+                consent = enable_recording(client, headers_a)
+                session_id = str(uuid4())
+                device_id = session_id
+                tab_id = str(uuid4())
+                assert client.put(f"/api/v1/sessions/{session_id}", headers=headers_a, json={
+                    "deviceId": device_id,
+                    "startedAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                    "versions": {"catalog": "cpu-v1", "model": "a" * 64, "policy": "policy-1"},
+                    "readiness": {
+                        "cameraReady": True, "assetsReady": True, "stationary": True,
+                        "recordingDecision": "granted", "operatingMode": "supervised", "supervisorDelegated": True,
+                    },
+                    "consentRevision": consent["revision"],
+                    "monitoringTabId": tab_id,
+                }).status_code == 201
+
+                ctx = client.get("/api/v1/account/session-context", headers=headers_a,
+                                 params={"sessionId": session_id, "destination": "session"})
+                assert ctx.status_code == 200
+                assert ctx.json()["emergencyDispatch"] is True
+
+                # Register incident + clip, upload to private Supabase Storage, and replay via byte-range.
+                incident_id = str(uuid4())
+                key = registration(session_id, key_id=session_id)
+                assert client.put("/api/v1/device-keys", headers=headers_a, json=key).status_code == 200
+                item = {**sync_item(incident_id, versions={"catalog": "cpu-v1", "model": "a" * 64, "policy": "policy-1"}), "kind": "incident"}
+                assert client.put(f"/api/v1/sessions/{session_id}/sync", headers=headers_a,
+                                  json={"keyId": key["keyId"], "items": [item]}).status_code == 200
+                assert client.put(f"/api/v1/sessions/{session_id}/incidents/{incident_id}", headers=headers_a,
+                                  params={"behaviors": "drowsiness"}).status_code == 200
+
+                clip_id = str(uuid4())
+                webm = valid_webm(5)
+                assert client.put(f"/api/v1/clips/{clip_id}", headers=headers_a, json={
+                    "incidentId": incident_id,
+                    "consentRevision": consent["revision"],
+                    "capturedAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                    "durationMs": 5000,
+                    "byteLength": len(webm),
+                    "truncated": False,
+                }).status_code == 201
+
+                uploaded = client.put(f"/api/v1/clips/{clip_id}/content", headers={**headers_a, "Content-Type": "video/webm"}, content=webm)
+                assert uploaded.status_code == 200
+                assert uploaded.json()["state"] == "available"
+                assert len(bucket_objects) == 1
+                assert SUPABASE_ORIGIN not in uploaded.text and SUPABASE_SECRET not in uploaded.text
+
+                # Byte-range playback succeeds for owner, fails 404 for cross-driver, and 401 unauthenticated.
+                part = client.get(f"/api/v1/clips/{clip_id}/content", headers={**headers_a, "Range": "bytes=0-15"})
+                assert part.status_code == 206
+                assert part.content == webm[:16]
+                assert part.headers["content-range"] == f"bytes 0-15/{len(webm)}"
+                assert client.get(f"/api/v1/clips/{clip_id}/content", headers=headers_b).status_code == 404
+                assert client.get(f"/api/v1/clips/{clip_id}/content").status_code == 401
+
+                # Delete clip removes both DB access and Storage object.
+                assert client.delete(f"/api/v1/clips/{clip_id}", headers=headers_a).status_code == 204
+                assert bucket_objects == {}
+                assert client.get(f"/api/v1/clips/{clip_id}/content", headers=headers_a).status_code == 404
+
+                # Emergency email contact: unapproved recipient denied, approved recipient accepted via Resend + confirmed via webhook.
+                bad_contact_id = str(uuid4())
+                assert client.put(f"/api/v1/emergency/contacts/{bad_contact_id}", headers=headers_a, json={
+                    "name": "Unapproved", "email": "stranger@example.net",
+                }).status_code == 201
+                seq_resp = client.put(f"/api/v1/sessions/{session_id}/emergency/sequences/{uuid4()}", headers=headers_a, json={
+                    "monitoringTabId": tab_id, "incidentId": incident_id,
+                })
+                assert seq_resp.status_code == 200
+                assert client.delete(f"/api/v1/emergency/contacts/{bad_contact_id}", headers=headers_a).status_code == 204
+
+                good_contact_id = str(uuid4())
+                assert client.put(f"/api/v1/emergency/contacts/{good_contact_id}", headers=headers_a, json={
+                    "name": "Approved Test", "email": "approved-test@example.net",
+                }).status_code == 201
+                seq_id = str(uuid4())
+                seq = client.put(f"/api/v1/sessions/{session_id}/emergency/sequences/{seq_id}", headers=headers_a, json={
+                    "monitoringTabId": tab_id, "incidentId": incident_id,
+                }).json()
+                target = {
+                    "monitoringTabId": tab_id,
+                    "sequenceId": seq_id,
+                    "contactId": good_contact_id,
+                    "destinationVersion": seq["attempts"][0]["destinationVersion"] if seq["attempts"] else str(uuid4()),
+                    "channel": "email",
+                    "countdownStartedAt": seq["countdownStartedAt"],
+                }
+                settings_resp = client.get("/api/v1/emergency/settings", headers=headers_a).json()
+                target["destinationVersion"] = settings_resp["contacts"][0]["destinationVersion"]
+                # Advance past cancellation window via DB update for deterministic test.
+                with migrate.begin() as conn:
+                    conn.execute(text("""
+                        UPDATE rafiq_fixture.emergency_sequences
+                        SET started_at = started_at - interval '20 seconds'
+                        WHERE id = :seq
+                    """), {"seq": seq_id})
+                seq_ready = client.get(f"/api/v1/sessions/{session_id}/emergency/sequences/{seq_id}", headers=headers_a).json()
+                target["countdownStartedAt"] = seq_ready["countdownStartedAt"]
+                prep = client.post(f"/api/v1/sessions/{session_id}/emergency/confirmation", headers=headers_a, json=target)
+                assert prep.status_code == 200
+                attempt = client.post(f"/api/v1/sessions/{session_id}/emergency/attempts", headers=headers_a, json={
+                    "challenge": prep.json()["challenge"],
+                    "target": target,
+                    "observedAt": datetime.now(timezone.utc).isoformat(),
+                    "usableCamera": True,
+                    "supervisorAuthorized": True,
+                    "qualifyingDrowsiness": True,
+                    "uncanceled": True,
+                    "location": None,
+                })
+                assert attempt.status_code == 202
+                assert attempt.json()["state"] == "accepted"
+                assert len(inbox.messages) == 1
+                assert resend_receipt(client, inbox.messages[0], "email.delivered", datetime.now(timezone.utc)).status_code == 200
+                saved = client.get(f"/api/v1/sessions/{session_id}/emergency/attempts", headers=headers_a,
+                                   params={"incidentId": incident_id}).json()["attempts"][0]
+                assert saved["state"] == "delivered"
+    finally:
+        migrate.dispose()
+        api_engine.dispose()
+        callback_engine.dispose()

@@ -266,7 +266,7 @@ export class EmergencyDispatch {
     const age = location ? Date.now() - Date.parse(location.sample.capturedAt) : Infinity;
     countdown.unacknowledged = choice;
     await this.request(this.base + '/attempts',
-      AbortSignal.any([scope.signal, AbortSignal.timeout(2_000)]), 'POST', {
+      AbortSignal.any([scope.signal, AbortSignal.timeout(7_000)]), 'POST', {
         target, challenge: challenge.challenge, observedAt: observation.observedAt,
         usableCamera: true, qualifyingDrowsiness: true, supervisorAuthorized: true, uncanceled: true,
         location: channel === 'email' && location?.permission.state === 'granted' && age >= 0 && age < maxLocationAgeMs
