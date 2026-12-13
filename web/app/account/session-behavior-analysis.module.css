@@ -30,7 +30,8 @@
 }
 .breakdown strong {
   grid-column: 3;
-  white-space: nowrap;
+  /* The auto track keeps one line when space allows; wrapping also covers 400% page zoom, which keeps desktop media queries. */
+  overflow-wrap: anywhere;
 }
 .track, .dotTrack, .binTrack {
   display: block;
@@ -84,7 +85,6 @@
   .breakdown strong {
     grid-column: 2;
     grid-row: 1;
-    white-space: normal;
     text-align: end;
   }
 }
