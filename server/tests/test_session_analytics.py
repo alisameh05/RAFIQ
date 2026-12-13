@@ -13,7 +13,7 @@ from sqlalchemy.exc import ProgrammingError
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from fixture.analytics_jobs import MAX_R_BYTES, canonical
+from fixture.analytics_jobs import BEHAVIOR_ANALYSIS_VERSION, MAX_R_BYTES, canonical
 from fixture.analytics_worker import claim_analysis, process_analysis_claim, run_r
 from fixture.database import engine_for
 from fixture.overview_worker import claim_overview, process_overview_claim
@@ -206,7 +206,7 @@ def test_backfills_legacy_job_without_losing_its_ready_kpis_or_request_key(accou
         snapshot = connection.execute(text("""
             SELECT snapshot FROM rafiq_fixture.session_analysis_jobs WHERE id = :id
         """), {"id": old_job}).scalar_one()
-        assert snapshot.pop("behaviorAnalysisVersion") == 1
+        assert snapshot.pop("behaviorAnalysisVersion") == BEHAVIOR_ANALYSIS_VERSION
         encoded = canonical(snapshot)
         old_revision = "sha256:" + sha256(encoded.encode()).hexdigest()
         connection.execute(text("""

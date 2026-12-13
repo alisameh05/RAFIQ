@@ -780,6 +780,7 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
         })
         assert fallback.status_code == 201
     credentials_by_driver = {
+        "dataset-anonymous": {},
         "analytics-a": analytics_a, "analytics-b": analytics_b,
         "studio-a": studio_a, "studio-b": studio_b,
         "replay-a": replay_a, "replay-b": replay_b,
@@ -789,6 +790,25 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
         "dispatch-a": dispatch_a, "dispatch-b": dispatch_b, "outcomes-a": outcomes_a,
         "j4-a": j4_a, "j4-b": j4_b,
     }
+
+    # Issue #186: one driver records a real browser session, the other proves
+    # isolation, and the empty credential proves the unauthenticated denial.
+    # They are created on first use with 30-minute identities because CI runs
+    # this spec after the longer journeys, past the five-minute startup tokens.
+    dataset_lock = Lock()
+    dataset_state = {}
+
+    def setup_dataset():
+        def lasting_credentials():
+            return identity(claims={"exp": int(datetime.now(timezone.utc).timestamp()) + 1800})
+
+        with dataset_lock:
+            if not dataset_state:
+                dataset_state["a"], dataset_state["owner"] = admitted_driver(client, lasting_credentials)
+                dataset_state["b"], _ = admitted_driver(client, lasting_credentials)
+                credentials_by_driver["dataset-a"] = dataset_state["a"]
+                credentials_by_driver["dataset-b"] = dataset_state["b"]
+            return dataset_state["owner"]
 
     def j7_credentials(subject: str | None = None):
         return identity(subject=subject, claims={"exp": int(datetime.now(timezone.utc).timestamp()) + 1800})
@@ -1278,6 +1298,8 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             # The two fixture labels select real, independently authenticated
             # API credentials. Ownership and pagination are decided by FastAPI.
             driver = self.headers.get("X-RAFIQ-Fixture-Driver")
+            if driver in ("dataset-a", "dataset-b"):
+                setup_dataset()
             if driver not in credentials_by_driver or not self.path.startswith("/api/v1/"):
                 self.send_content(404, b"{}")
                 return
@@ -1558,7 +1580,33 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
         def do_PATCH(self):
             self.relay()
 
+        def dataset_lifecycle(self):
+            # Synthetic lifecycle transitions for the dataset driver only. Each one
+            # changes the same columns the retention and restriction rules read.
+            action, _, session_id = self.path.removeprefix("/fixture/dataset/").partition("/")
+            dataset_owner = setup_dataset()
+            with published_conditions.begin() as connection:
+                if action in ("suspend", "reinstate") and not session_id:
+                    connection.execute(text("""
+                        UPDATE rafiq_fixture.driver_accounts SET restricted = :restricted WHERE id = :owner
+                    """), {"restricted": action == "suspend", "owner": dataset_owner})
+                elif action == "expire" and session_id:
+                    changed = connection.execute(text("""
+                        UPDATE rafiq_fixture.sessions SET ended_at = statement_timestamp() - interval '2161 hours'
+                        WHERE id = CAST(:session AS uuid) AND driver_id = :owner AND state = 'ended'
+                    """), {"session": session_id, "owner": dataset_owner}).rowcount
+                    if changed != 1:
+                        self.send_content(404, b"{}")
+                        return
+                else:
+                    self.send_content(404, b"{}")
+                    return
+            self.send_content(204, b"")
+
         def do_PUT(self):
+            if self.path.startswith("/fixture/dataset/"):
+                self.dataset_lifecycle()
+                return
             if self.path in ("/fixture/benchmark-mode/approved", "/fixture/benchmark-mode/pending",
                              "/fixture/benchmark-mode/withheld"):
                 nonlocal benchmark_mode
@@ -1686,6 +1734,9 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
             if self.path.startswith("/api/v1/emergency/") or self.path.startswith("/api/v1/admin/") or (
                 self.headers.get("X-RAFIQ-Fixture-Driver") in ("supervision-a", "dispatch-a", "outcomes-a")
                 and self.path.startswith((SESSIONS + "/", DEVICE_KEYS))
+            ) or (
+                self.headers.get("X-RAFIQ-Fixture-Driver") in ("dataset-a", "dataset-b", "dataset-anonymous")
+                and self.path.startswith((SESSIONS + "/", DEVICE_KEYS, "/api/v1/account", "/api/v1/recording-consent"))
             ) or (
                 self.headers.get("X-RAFIQ-Fixture-Driver") in ("j7-a", "j7-a-reauth", "j7-b", "j7-signup")
                 and self.path.startswith(("/api/v1/connections/chat/", "/api/v1/account/"))

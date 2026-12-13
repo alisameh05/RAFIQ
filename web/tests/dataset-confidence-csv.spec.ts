@@ -156,11 +156,26 @@ test('D07 displays R confidence distributions with accessible table and download
 
   await page.setViewportSize({ width: 320, height: 800 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  // 400% zoom at a desktop width keeps desktop media queries, so the layout must reflow intrinsically.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.evaluate(() => { document.documentElement.style.zoom = '4'; });
+  const overflow = await page.evaluate(() => {
+    const scrolls = (element: Element | null): boolean => !!element && element !== document.documentElement
+      && (['auto', 'scroll'].includes(getComputedStyle(element).overflowX) || scrolls(element.parentElement));
+    return {
+      fits: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+      // Content inside a keyboard-scrollable region may extend past the viewport; the page itself may not.
+      wide: [...document.querySelectorAll('main *')]
+        .filter((element) => element.getBoundingClientRect().right > document.documentElement.clientWidth + 1
+          && !scrolls(element.parentElement))
+        .map((element) => element.tagName + ':' + (element.textContent ?? '').slice(0, 40)),
+    };
+  });
+  expect(overflow.wide).toEqual([]);
+  expect(overflow.fits).toBe(true);
 });
 
-test('D09 displays R confidence distributions per behavior category with accessible data table', async ({ page }) => {
-  await signInFixture(page, 'd09-confidence');
-  await installAnalysisAccount(page);
+async function routeOverview(page: Page, resultOverrides: Record<string, unknown> = {}) {
   const sessionId = randomUUID();
   const metrics = {
     sessions: 1, monitoredMs: 900000, usableMs: 900000, coverage: 1, incidents: 1,
@@ -200,9 +215,16 @@ test('D09 displays R confidence distributions per behavior category with accessi
         },
         confidenceDistributions: sampleConfidenceDistributions,
         provenance: { methodVersion: 'personal-overview-v2', inputRevision: 'r1', independentRerun: true, observationUnit: 'session' },
+        ...resultOverrides,
       },
     } });
   });
+}
+
+test('D09 displays R confidence distributions per behavior category with accessible data table', async ({ page }) => {
+  await signInFixture(page, 'd09-confidence');
+  await installAnalysisAccount(page);
+  await routeOverview(page);
 
   await page.goto(analysisFixtureOrigin! + '/account/overview');
   const main = page.getByRole('main');
@@ -212,6 +234,42 @@ test('D09 displays R confidence distributions per behavior category with accessi
   await expect(table.getByRole('row', { name: /Normal 4 0\.200 0\.350 0\.500 0\.500 0\.650 0\.800 0 1 1 1 1/ })).toBeVisible();
   await expect(table.getByRole('row', { name: /Eating Unavailable/ })).toBeVisible();
   await expect(table.getByRole('row', { name: /Distracted 0/ })).toBeVisible();
+  // A version 2 result predates time-of-day buckets and says so instead of failing.
+  await expect(main.getByRole('heading', { name: 'Time of day' })).toBeVisible();
+  await expect(main.getByText('Time-of-day patterns are unavailable for this result.')).toBeVisible();
+
+  await page.setViewportSize({ width: 320, height: 800 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test('D09 shows R time-of-day rates with an exact-value table and distinct unavailable states', async ({ page }) => {
+  await signInFixture(page, 'd09-time-of-day');
+  await installAnalysisAccount(page);
+  await routeOverview(page, {
+    timeOfDay: [
+      { fromHour: 0, throughHour: 6, monitoredMs: 1800000, usableMs: 1800000, incidents: 2, sessions: 1,
+        observableSessions: 1, coverage: 1, incidentRate: 4 },
+      { fromHour: 6, throughHour: 12, monitoredMs: 1800000, usableMs: 1800000, incidents: 0, sessions: 1,
+        observableSessions: 0, coverage: 1, incidentRate: null },
+      { fromHour: 12, throughHour: 18, monitoredMs: 0, usableMs: 0, incidents: 0, sessions: 0,
+        observableSessions: 0, coverage: null, incidentRate: null },
+      { fromHour: 18, throughHour: 24, monitoredMs: 3000000, usableMs: 1800000, incidents: 2, sessions: 1,
+        observableSessions: 1, coverage: 0.6, incidentRate: 2.4 },
+    ],
+    provenance: { methodVersion: 'personal-overview-v3', inputRevision: 'r1', independentRerun: true, observationUnit: 'session' },
+  });
+
+  await page.goto(analysisFixtureOrigin! + '/account/overview');
+  const main = page.getByRole('main');
+  const section = main.locator('section', { has: page.getByRole('heading', { name: 'Time of day' }) });
+  await expect(section.getByRole('list', { name: 'Time-of-day rates' }).getByRole('listitem')).toHaveCount(4);
+  await section.getByText('View time-of-day data').click();
+  const table = section.getByRole('table', { name: 'Time-of-day exact values' });
+  await expect(table.getByRole('row', { name: /^00:00–06:00 4 incidents per monitored hour/ })).toBeVisible();
+  await expect(table.getByRole('row', { name: /^06:00–12:00 Unavailable · No usable observations for the selected behaviors/ })).toBeVisible();
+  await expect(table.getByRole('row', { name: /^12:00–18:00 Unavailable · No monitored exposure/ })).toBeVisible();
+  await expect(table.getByRole('row', { name: /^18:00–24:00 2\.4 incidents per monitored hour.*Low coverage/ })).toBeVisible();
+  await expect(section.getByText(/Local clock time in /)).toBeVisible();
 
   await page.setViewportSize({ width: 320, height: 800 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
@@ -253,13 +311,11 @@ async function installSyntheticCamera(page: Page) {
   });
 }
 
-test('D03 enqueues encrypted datasetRecord items to IndexedDB and syncs them before finalization', async ({ page }) => {
-  await signInFixture(page, 'd03-dataset-sync');
-  await installSyntheticCamera(page);
+async function routeLiveRecording(page: Page) {
   const sessions = new Map<string, Record<string, unknown>>();
   const sessionDevices = new Map<string, string>();
   const syncedItems: Array<{ itemId: string; kind: string; schemaVersion: string; endMs: number | null }> = [];
-  const finalizations: Array<{ requiredItemIds: string[] }> = [];
+  const finalizations: Array<{ requiredItemIds: string[]; elapsedMs: number }> = [];
 
   await page.route(analysisFixtureApi + '/**', async (route: Route) => {
     if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
@@ -322,7 +378,7 @@ test('D03 enqueues encrypted datasetRecord items to IndexedDB and syncs them bef
         } });
       }
       if (route.request().method() === 'PUT' && match[2] === '/finalization') {
-        const body = route.request().postDataJSON() as { endedAt: string; requiredItemIds: string[] };
+        const body = route.request().postDataJSON() as { endedAt: string; requiredItemIds: string[]; elapsedMs: number };
         finalizations.push(body);
         const rec = { ...sessions.get(sid), state: 'ended', endedAt: body.endedAt, finalizationKind: 'normal' };
         sessions.set(sid, rec);
@@ -335,6 +391,10 @@ test('D03 enqueues encrypted datasetRecord items to IndexedDB and syncs them bef
     return route.fulfill({ status: 200, headers: corsHeaders, json: {} });
   });
 
+  return { syncedItems, finalizations };
+}
+
+async function recordDrowsySession(page: Page, beforeEnd: () => Promise<void> = async () => {}) {
   const main = page.getByRole('main');
   await page.goto(analysisFixtureOrigin! + '/account/readiness');
   await main.getByRole('button', { name: 'Enable camera' }).click();
@@ -346,10 +406,36 @@ test('D03 enqueues encrypted datasetRecord items to IndexedDB and syncs them bef
   await expect(telemetry).toHaveAttribute('data-driver-state', 'Normal', { timeout: 6_000 });
   await main.getByRole('button', { name: 'Synthetic drowsiness', exact: true }).click();
   await expect(telemetry).toHaveAttribute('data-driver-state', 'Drowsy', { timeout: 6_000 });
+  await beforeEnd();
 
   await main.getByRole('button', { name: 'End session' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'End session' }).click();
   await expect(page).toHaveURL(/\/account\/summary\?session=/, { timeout: 10_000 });
+}
+
+// Record each local item's plaintext as the app encrypts it, so the test reads the exact stored bounds.
+async function capturePlaintextItems(page: Page) {
+  const captured: unknown[] = [];
+  await page.exposeFunction('__rafiqRecordPlaintext', (text: string) => { captured.push(JSON.parse(text)); });
+  await page.addInitScript(() => {
+    const record = (window as unknown as { __rafiqRecordPlaintext: (text: string) => void }).__rafiqRecordPlaintext;
+    const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+    crypto.subtle.encrypt = (algorithm, key, data) => {
+      const bytes = data instanceof ArrayBuffer ? new Uint8Array(data)
+        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      const text = new TextDecoder().decode(bytes);
+      if (text.startsWith('{')) void record(text);
+      return encrypt(algorithm, key, data);
+    };
+  });
+  return captured;
+}
+
+test('D03 enqueues encrypted datasetRecord items to IndexedDB and syncs them before finalization', async ({ page }) => {
+  await signInFixture(page, 'd03-dataset-sync');
+  await installSyntheticCamera(page);
+  const { syncedItems, finalizations } = await routeLiveRecording(page);
+  await recordDrowsySession(page);
 
   const datasetSynced = syncedItems.filter((item) => item.kind === 'datasetRecord');
   expect(datasetSynced.length).toBeGreaterThanOrEqual(2);
@@ -358,4 +444,26 @@ test('D03 enqueues encrypted datasetRecord items to IndexedDB and syncs them bef
     expect(row.schemaVersion).toBe('local-item-1');
     expect(finalizations[0].requiredItemIds).toContain(row.itemId);
   }
+});
+
+test('D03 live observation intervals tile the whole session from zero to the finalized elapsed time', async ({ page }) => {
+  await signInFixture(page, 'd03-interval-tiling');
+  await installSyntheticCamera(page);
+  const items = await capturePlaintextItems(page);
+  const { syncedItems, finalizations } = await routeLiveRecording(page);
+  const intervalCount = () => (items as Array<{ kind: string }>).filter((item) => item.kind === 'observationInterval').length;
+  // Run past at least two interval boundaries so contiguity between intervals is exercised.
+  await recordDrowsySession(page, () => expect.poll(intervalCount, { timeout: 10_000 }).toBeGreaterThanOrEqual(2));
+
+  expect(finalizations).toHaveLength(1);
+  const { elapsedMs, requiredItemIds } = finalizations[0];
+  const intervals = (items as Array<{ itemId: string; kind: string; startMs: number; endMs: number }>)
+    .filter((item) => item.kind === 'observationInterval' && requiredItemIds.includes(item.itemId))
+    .sort((left, right) => left.startMs - right.startMs);
+  expect(intervals.length).toBeGreaterThanOrEqual(2);
+  expect(syncedItems.filter((item) => item.kind === 'observationInterval')).toHaveLength(intervals.length);
+  // The server analysis requires one contiguous timeline: [0, elapsedMs] with no gaps or overlaps.
+  expect(intervals[0].startMs).toBe(0);
+  intervals.slice(1).forEach((interval, index) => expect(interval.startMs).toBe(intervals[index].endMs));
+  expect(intervals.at(-1)!.endMs).toBe(elapsedMs);
 });

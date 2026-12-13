@@ -344,7 +344,11 @@ test('J4 local journey verifies first use, syncing handoff, session detail, clip
   await page.getByLabel('From', { exact: true }).fill(j4.yesterdayDate);
   await page.getByLabel('Through', { exact: true }).fill(j4.yesterdayDate);
   await page.getByRole('button', { name: 'Apply' }).press('Enter');
-  await expect(findings.getByText('Prior period · 0 incidents per monitored hour')).toBeVisible({ timeout: 30_000 });
+  // The previous result stays visible while the new job is pending and also has a zero prior rate,
+  // so wait for the selected range itself before reading the comparison.
+  await expect(findings.getByText(j4.yesterdayDate + ' through ' + j4.yesterdayDate, { exact: true }))
+    .toBeVisible({ timeout: 30_000 });
+  await expect(findings.getByText('Prior period · 0 incidents per monitored hour')).toBeVisible();
   await expect(findings.getByText('Absolute change · +4 incidents per monitored hour')).toBeVisible();
   await expect(page.getByText('2,610,000 usable ms / 2,700,000 monitored ms')).toBeVisible();
 

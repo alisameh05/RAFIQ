@@ -7,7 +7,7 @@ import shutil
 import pytest
 
 from fixture.analytics_worker import run_r
-from fixture.overview_worker import OverviewSource, validate_overview
+from fixture.overview_worker import OverviewSource, local_clock_ms, validate_overview
 from fixture.personal_overview import METHOD, OverviewRequest, preceding_period, resolve_period
 
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "personal_overview.R"
@@ -54,7 +54,7 @@ def session(identifier, minutes, day, events):
         detections.append({"detectionId": "a", "behavior": "drowsiness", "startMs": 70000, "endMs": 80000})
         incidents.append({"incidentId": "one", "startMs": 70000, "endMs": 80000, "detectionIds": ["a"]})
     return {
-        "sessionId": identifier, "localDate": day, "elapsedMs": elapsed,
+        "sessionId": identifier, "localDate": day, "localStartMs": 0, "elapsedMs": elapsed,
         "versions": {"catalog": "c1", "model": "m1", "policy": "p1"},
         "intervals": [{"startMs": 0, "endMs": elapsed, "state": "usable",
                        "observableBehaviors": ["drowsiness", "phoneUse"]}],
@@ -70,7 +70,7 @@ def test_r_pools_exposure_and_matches_any_behavior_without_double_counting():
         "behaviors": ["drowsiness", "phoneUse", "eating"], "compare": True,
     }
     sources = [session("a", 15, "2026-10-03", 2), session("b", 30, "2026-10-05", 1)]
-    request = {"schemaVersion": 1, "kind": "personalOverview", "methodVersion": "personal-overview-v2",
+    request = {"schemaVersion": 1, "kind": "personalOverview", "methodVersion": METHOD,
                "inputRevision": "fixture", "inputs": {"scope": scope}}
 
     def run(behaviors):
@@ -302,3 +302,71 @@ def test_overview_pools_confidence_distributions_across_selected_sessions():
         "min": None, "q1": None, "median": None, "mean": None, "q3": None, "max": None,
         "bins": None,
     }
+
+
+def test_overview_method_is_versioned_for_time_of_day_patterns():
+    assert METHOD == "personal-overview-v3"
+
+
+def test_local_clock_uses_the_displayed_zone_offset_at_session_start():
+    assert local_clock_ms("2026-10-03T22:30:00+00:00", "UTC") == 81_000_000
+    assert local_clock_ms("2026-10-03T22:30:00.250000+00:00", "UTC") == 81_000_250
+    # Both 01:30s at the autumn transition map to the same local wall-clock offset.
+    assert local_clock_ms("2026-11-01T05:30:00+00:00", "America/New_York") == 5_400_000
+    assert local_clock_ms("2026-11-01T06:30:00+00:00", "America/New_York") == 5_400_000
+    assert local_clock_ms("2026-10-03T23:59:59.999000+00:00", "UTC") == 86_399_999
+    with pytest.raises(ValueError):
+        local_clock_ms("2026-10-03T22:30:00", "UTC")
+
+
+TIME_OF_DAY_HOURS = [(0, 6), (6, 12), (12, 18), (18, 24)]
+
+
+def incident_at(source, key, start):
+    source["detections"].append({"detectionId": key, "behavior": "drowsiness", "startMs": start, "endMs": start + 1})
+    source["incidents"].append({"incidentId": key, "startMs": start, "endMs": start + 1, "detectionIds": [key]})
+
+
+@pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript is required")
+def test_time_of_day_wraps_midnight_skips_deliberate_pauses_and_assigns_incidents_by_local_start():
+    night = session("night", 90, "2026-10-03", 0)
+    night["localStartMs"] = 23 * 3_600_000
+    night["intervals"] = [interval(0, 1_800_000), interval(1_800_000, 2_400_000, "deliberatePause", ()),
+                          interval(2_400_000, 3_600_000, "observationLoss", ()), interval(3_600_000, 5_400_000)]
+    for key, start in (("e1", 600_000), ("e2", 1_799_999), ("n1", 3_600_000), ("n2", 4_500_000)):
+        incident_at(night, key, start)
+    noon = session("noon", 60, "2026-10-03", 0)
+    noon["localStartMs"] = 41_400_000
+    incident_at(noon, "a1", 2_700_000)
+
+    rows = analyze([night, noon])["timeOfDay"]
+    assert [(row["fromHour"], row["throughHour"]) for row in rows] == TIME_OF_DAY_HOURS
+    assert [row["monitoredMs"] for row in rows] == [1_800_000, 1_800_000, 1_800_000, 3_000_000]
+    assert [row["usableMs"] for row in rows] == [1_800_000, 1_800_000, 1_800_000, 1_800_000]
+    assert [row["incidents"] for row in rows] == [2, 0, 1, 2]
+    assert [row["sessions"] for row in rows] == [1, 1, 1, 1]
+    assert [row["observableSessions"] for row in rows] == [1, 1, 1, 1]
+    assert [row["coverage"] for row in rows] == [1, 1, 1, 0.6]
+    assert rows[0]["incidentRate"] == 4 and rows[1]["incidentRate"] == 0 and rows[2]["incidentRate"] == 2
+    assert rows[3]["incidentRate"] == pytest.approx(2.4, abs=1e-9)
+
+
+@pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript is required")
+def test_time_of_day_keeps_exposure_but_withholds_rates_without_selected_observation():
+    blind = session("blind", 30, "2026-10-03", 0)
+    blind["localStartMs"] = 7 * 3_600_000
+    blind["intervals"] = [interval(0, 1_800_000, behaviors=())]
+    incident_at(blind, "x", 60_000)
+    rows = analyze([blind])["timeOfDay"]
+    assert rows[1] == {"fromHour": 6, "throughHour": 12, "monitoredMs": 1_800_000, "usableMs": 1_800_000,
+                       "incidents": 0, "sessions": 1, "observableSessions": 0, "coverage": 1,
+                       "incidentRate": None}
+    assert all(row["monitoredMs"] == 0 and row["coverage"] is None and row["incidentRate"] is None
+               for index, row in enumerate(rows) if index != 1)
+
+    # A session spanning a full local day contributes to every bucket once.
+    day = session("day", 24 * 60 + 60, "2026-10-03", 0)
+    day["localStartMs"] = 23 * 3_600_000
+    rows = analyze([day])["timeOfDay"]
+    assert [row["monitoredMs"] for row in rows] == [21_600_000, 21_600_000, 21_600_000, 25_200_000]
+    assert all(row["sessions"] == 1 for row in rows)

@@ -328,10 +328,15 @@ def test_r_worker_computes_exact_confidence_distributions_for_session_and_overvi
 
         ov = client.post(OVERVIEW, headers=headers, json={"scope": {"timeZone": "UTC"}})
         assert ov.status_code == 202
-        with worker.begin() as conn:
-            ov_claim = claim_overview(conn)
-        assert ov_claim is not None
-        assert process_overview_claim(worker, ov_claim) == "ready"
+        # Other drivers' queued overviews may be claimed first in a shared database.
+        while True:
+            with worker.begin() as conn:
+                ov_claim = claim_overview(conn)
+            assert ov_claim is not None
+            outcome = process_overview_claim(worker, ov_claim)
+            if str(ov_claim.job_id) == ov.json()["jobId"]:
+                break
+        assert outcome == "ready"
         ready_ov = client.post(OVERVIEW, headers=headers, json={"scope": {"timeZone": "UTC"}}).json()
         ov_dists = {row["behavior"]: row for row in ready_ov["result"]["confidenceDistributions"]}
         pooled_normal = np.array([0.25, 0.55, 0.85])
@@ -341,5 +346,271 @@ def test_r_worker_computes_exact_confidence_distributions_for_session_and_overvi
         assert ov_dists["normal"]["q3"] == pytest.approx(float(np.quantile(pooled_normal, 0.75)), abs=1e-6)
         assert ov_dists["distraction"]["count"] == 1
         assert ov_dists["distraction"]["mean"] == pytest.approx(0.65, abs=1e-6)
+    finally:
+        worker.dispose()
+
+
+def _process_job(worker, job_id, runner=None):
+    """Claim jobs until the requested one is processed with the optional runner."""
+    while True:
+        with worker.begin() as conn:
+            claim = claim_analysis(conn)
+        assert claim is not None
+        if str(claim.job_id) == job_id:
+            options = {} if runner is None else {"runner": runner}
+            return process_analysis_claim(worker, claim, **options)
+        assert process_analysis_claim(worker, claim) == "ready"
+
+
+def test_ready_analysis_without_confidence_distributions_backfills_on_a_fresh_request(accounts, published_conditions):
+    from hashlib import sha256
+
+    from fixture.analytics_jobs import BEHAVIOR_ANALYSIS_VERSION, canonical
+    from fixture.analytics_worker import run_r
+
+    client, session, _ = accounts
+    headers, owner = admitted_driver(client, session)
+    worker, admin = engine_for("worker"), engine_for("migrate")
+    try:
+        rows = [
+            {"atMs": 500, "behavior": "Normal", "confidence": 0.25, "alert": "OFF"},
+            {"atMs": 2500, "behavior": "Drowsy", "confidence": 0.75, "alert": "ON"},
+        ]
+        _, path, *_ = _build_session_with_dataset(client, headers, owner, dataset_rows=rows)
+        analytics = path + "/analytics"
+        old_key = {**headers, "Idempotency-Key": str(uuid4())}
+        old_job = client.post(analytics, headers=old_key, json={"schemaVersion": 1}).json()["job"]["jobId"]
+        assert BEHAVIOR_ANALYSIS_VERSION == 2
+        # Recreate the stored shape of a job published before confidence distributions existed.
+        with admin.begin() as conn:
+            snapshot = conn.execute(text("""
+                SELECT snapshot FROM rafiq_fixture.session_analysis_jobs WHERE id = :id
+            """), {"id": old_job}).scalar_one()
+            columns = snapshot.pop("datasetRows")
+            snapshot["behaviorAnalysisVersion"] = 1
+            snapshot["datasetRows"] = [
+                {"atMs": at, "behavior": label, "confidence": score}
+                for at, label, score in zip(columns["atMs"], columns["behavior"], columns["confidence"], strict=True)
+            ]
+            encoded = canonical(snapshot)
+            old_revision = "sha256:" + sha256(encoded.encode()).hexdigest()
+            conn.execute(text("""
+                UPDATE rafiq_fixture.session_analysis_jobs SET snapshot = CAST(:snapshot AS jsonb),
+                    input_revision = :revision WHERE id = :id
+            """), {"id": old_job, "snapshot": encoded, "revision": old_revision})
+
+        def legacy_runner(payload, timeout):
+            response = run_r(payload, timeout)
+            response["result"]["behaviorAnalysis"].pop("confidenceDistributions")
+            return response
+
+        assert _process_job(worker, old_job, legacy_runner) == "ready"
+        prior = client.get(analytics, headers=headers).json()
+        assert prior["job"]["jobId"] == old_job
+        assert prior["result"]["behaviorAnalysis"]["confidenceDistributions"] is None
+
+        refreshed = client.post(analytics, headers={**headers, "Idempotency-Key": str(uuid4())},
+                                json={"schemaVersion": 1})
+        assert refreshed.status_code == 202, refreshed.json()
+        new_job = refreshed.json()["job"]["jobId"]
+        assert new_job != old_job and refreshed.json()["previousResult"] == prior["result"]
+        assert client.get(analytics, headers=headers).json()["previousResult"] == prior["result"]
+        assert _process_job(worker, new_job) == "ready"
+        current = client.get(analytics, headers=headers).json()
+        assert current["job"]["jobId"] == new_job
+        dists = {row["behavior"]: row for row in current["result"]["behaviorAnalysis"]["confidenceDistributions"]}
+        assert dists["normal"]["count"] == 1 and dists["drowsiness"]["mean"] == pytest.approx(0.75, abs=1e-6)
+        assert current["result"]["metrics"] == prior["result"]["metrics"]
+        # The original request key still resolves the job it created.
+        assert client.post(analytics, headers=old_key, json={"schemaVersion": 1}).json()["job"]["jobId"] == old_job
+    finally:
+        worker.dispose()
+        admin.dispose()
+
+
+def test_dataset_row_cap_is_enforced_at_the_boundary(accounts, published_conditions, monkeypatch):
+    import fixture.analytics_jobs as analytics_jobs
+
+    client, session, _ = accounts
+    headers, owner = admitted_driver(client, session)
+    monkeypatch.setattr(analytics_jobs, "MAX_DATASET_ROWS", 3)
+    at_cap = [{"atMs": 500 + 1000 * index, "behavior": "Normal", "confidence": 0.5, "alert": "OFF"}
+              for index in range(3)]
+    _, path, *_ = _build_session_with_dataset(client, headers, owner, dataset_rows=at_cap)
+    accepted = client.post(path + "/analytics", headers={**headers, "Idempotency-Key": str(uuid4())},
+                           json={"schemaVersion": 1})
+    assert accepted.status_code == 202, accepted.json()
+    over = [*at_cap, {"atMs": 4500, "behavior": "Drowsy", "confidence": 0.9, "alert": "ON"}]
+    _, path, *_ = _build_session_with_dataset(client, headers, owner, dataset_rows=over)
+    rejected = client.post(path + "/analytics", headers={**headers, "Idempotency-Key": str(uuid4())},
+                           json={"schemaVersion": 1})
+    assert rejected.status_code == 413 and rejected.json()["code"] == "analytics_input_too_large"
+
+
+def _long_session(rows):
+    elapsed = rows * 1000
+    labels = ["Normal", "Drowsy", "Distracted", "Using Phone", "Eating", "Drinking"]
+    return {
+        "sessionId": str(uuid4()), "versions": VERSIONS, "elapsedMs": elapsed,
+        "startedAt": "2026-10-03T00:00:00+00:00", "endedAt": "2026-10-03T12:00:00+00:00",
+        "intervals": [
+            {"startMs": 0, "endMs": elapsed // 2, "state": "usable", "reason": None,
+             "observableBehaviors": ["drowsiness", "distraction", "phoneUse", "eating", "drinking"]},
+            {"startMs": elapsed // 2, "endMs": elapsed // 2 + 60_000, "state": "observationLoss",
+             "reason": "poorLight", "observableBehaviors": []},
+            {"startMs": elapsed // 2 + 60_000, "endMs": elapsed, "state": "usable", "reason": None,
+             "observableBehaviors": ["drowsiness", "phoneUse"]},
+        ],
+        "detections": [], "incidents": [], "warnings": [], "emergencies": [],
+        "datasetRows": {
+            "atMs": [index * 1000 for index in range(rows)],
+            "behavior": [labels[index % len(labels)] for index in range(rows)],
+            # Seventeen significant digits exercise the widest JSON number encoding.
+            "confidence": [((index * 7919) % 10007) / 10007 + 1e-17 * (index % 3) for index in range(rows)],
+        },
+    }
+
+
+def test_twelve_monitored_hours_of_one_hertz_rows_fit_the_snapshot_and_r_budgets():
+    import shutil
+    from time import monotonic
+
+    from fixture.analytics_jobs import (
+        BEHAVIORS, FORMAT_VERSION, MAX_DATASET_ROWS, MAX_R_INPUT_BYTES, MAX_SNAPSHOT_BYTES, METHOD_VERSION,
+        canonical,
+    )
+    from fixture.analytics_worker import R_TIMEOUT_SECONDS, run_r, validate_response
+
+    assert MAX_DATASET_ROWS == 12 * 3600
+    session = _long_session(MAX_DATASET_ROWS)
+    columns = canonical(session["datasetRows"]).encode()
+    # Items keep their previous 1 MiB allowance inside the snapshot budget.
+    assert len(columns) + 1024 * 1024 <= MAX_SNAPSHOT_BYTES
+    request = {
+        "schemaVersion": FORMAT_VERSION, "kind": "sessionDetail", "methodVersion": METHOD_VERSION,
+        "lease": {"jobId": str(uuid4()), "leaseGeneration": 1, "leaseExpiresAt": "2026-10-03T12:00:00+00:00",
+                  "inputRevision": "sha256:" + "0" * 64},
+        "inputs": {"session": session, "filter": {"behaviors": BEHAVIORS}},
+    }
+    payload = canonical(request).encode()
+    assert len(payload) <= MAX_R_INPUT_BYTES
+    if shutil.which("Rscript") is None:
+        pytest.skip("Rscript is required")
+    started = monotonic()
+    response = run_r(payload, R_TIMEOUT_SECONDS)
+    # The worker runs R twice inside one timeout budget.
+    assert monotonic() - started < R_TIMEOUT_SECONDS / 2
+    elapsed = session["elapsedMs"]
+    usable = elapsed - 60_000
+    exposed = {code: usable if code in ("drowsiness", "phoneUse") else elapsed // 2 for code in BEHAVIORS}
+    _, analysis = validate_response(response, request, (session, elapsed, usable, exposed),
+                                    require_behavior_analysis=True)
+    counts = {row["behavior"]: row["count"] for row in analysis["confidenceDistributions"]}
+    assert counts["normal"] == sum(1 for index in range(MAX_DATASET_ROWS) if index % 6 == 0
+                                   and not elapsed // 2 <= index * 1000 < elapsed // 2 + 60_000)
+
+
+def test_overview_input_beyond_its_total_budget_fails_without_retrying(accounts, published_conditions, monkeypatch):
+    import fixture.overview_worker as overview_worker
+
+    client, session, _ = accounts
+    headers, owner = admitted_driver(client, session)
+    worker = engine_for("worker")
+    try:
+        rows = [{"atMs": 500, "behavior": "Normal", "confidence": 0.4, "alert": "OFF"}]
+        _, path, *_ = _build_session_with_dataset(client, headers, owner, dataset_rows=rows)
+        job = client.post(path + "/analytics", headers={**headers, "Idempotency-Key": str(uuid4())},
+                          json={"schemaVersion": 1}).json()["job"]["jobId"]
+        assert _process_job(worker, job) == "ready"
+        pending = client.post(OVERVIEW, headers=headers, json={"scope": {"timeZone": "UTC"}})
+        assert pending.status_code == 202
+        monkeypatch.setattr(overview_worker, "MAX_OVERVIEW_INPUT_BYTES", 256)
+        while True:
+            with worker.begin() as conn:
+                claim = claim_overview(conn)
+            assert claim is not None
+            outcome = process_overview_claim(worker, claim)
+            if str(claim.job_id) == pending.json()["jobId"]:
+                break
+        assert outcome == "failed"
+        assert client.post(OVERVIEW, headers=headers, json={"scope": {"timeZone": "UTC"}}).json()["state"] == "failed"
+    finally:
+        worker.dispose()
+
+
+def test_run_r_rejects_a_stream_beyond_the_total_budget_before_starting_r(tmp_path):
+    from fixture.analytics_worker import run_r
+
+    marker = tmp_path / "started"
+    script = tmp_path / "never.R"
+    script.write_text(f'file.create("{marker.as_posix()}")\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        run_r(iter([b"x" * 600, b"y" * 600]), 5, script=script, max_total_bytes=1000)
+    assert not marker.exists()
+
+
+PRE_DATASET_REVISION = "0034_admin_audit"
+
+
+def test_sync_before_dataset_schema_rejects_dataset_items_cleanly(accounts, published_conditions, monkeypatch):
+    import fixture.sync as sync
+
+    client, session, _ = accounts
+    headers, owner = admitted_driver(client, session)
+    device, raw_key = str(uuid4()), os.urandom(32)
+    key = registration(device, raw_key=raw_key)
+    assert client.put(DEVICE_KEYS, headers=headers, json=key).status_code == 200
+    session_id = str(uuid4())
+    started = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    assert client.put(f"{SESSIONS}/{session_id}", headers=headers,
+                      json=start_body(device=device, startedAt=started)).status_code == 201
+    item_id = str(uuid4())
+    item = {"itemId": item_id, "sessionId": session_id, "schemaVersion": "local-item-1", "versions": VERSIONS,
+            "captureTime": started, "kind": "datasetRecord", "atMs": 1000, "behavior": "Normal", "ear": 0.3,
+            "headPose": "Forward", "confidence": 0.8, "alert": "OFF"}
+    payload = _encrypt_item(owner, session_id, device, key["keyId"], raw_key, item)
+    batch = {"keyId": key["keyId"], "items": [{**sync_item(item_id, payload=payload, end_ms=1000),
+                                                "kind": "datasetRecord"}]}
+    monkeypatch.setattr(sync, "schema_revision", lambda connection, role: PRE_DATASET_REVISION)
+    rejected = client.put(f"{SESSIONS}/{session_id}/sync", headers=headers, json=batch)
+    assert rejected.status_code == 503 and rejected.json()["code"] == "schema_upgrade_required"
+    monkeypatch.undo()
+    # Nothing from the rejected batch was retained, so the same UUID commits after the upgrade.
+    accepted = client.put(f"{SESSIONS}/{session_id}/sync", headers=headers, json=batch)
+    assert accepted.status_code == 200 and accepted.json()["receipts"][0]["status"] == "committed"
+
+
+def test_export_and_analytics_before_dataset_schema_use_legacy_detections(accounts, published_conditions,
+                                                                         monkeypatch):
+    import fixture.analytics_jobs as analytics_jobs
+    import fixture.dataset_export as dataset_export
+
+    client, session, _ = accounts
+    headers, owner = admitted_driver(client, session)
+    worker = engine_for("worker")
+    try:
+        _, path, *_ = _build_session_with_dataset(
+            client, headers, owner,
+            dataset_rows=[{"atMs": 500, "behavior": "Normal", "ear": 0.3, "headPose": "Forward",
+                           "confidence": 0.11, "alert": "OFF"}],
+            legacy_detections=[{"behavior": "drowsiness", "startMs": 1000, "endMs": 4000, "confidence": 0.66,
+                                "alert": "ON"}],
+        )
+        monkeypatch.setattr(dataset_export, "schema_revision", lambda connection, role: PRE_DATASET_REVISION)
+        monkeypatch.setattr(analytics_jobs, "schema_revision", lambda connection, role: PRE_DATASET_REVISION)
+        exported = client.get(path + "/export", headers=headers)
+        assert exported.status_code == 200 and exported.headers["content-type"].startswith("text/csv")
+        rows = list(DictReader(StringIO(exported.text)))
+        assert [(row["Behavior"], row["EAR"], row["Head_Pose"], row["Confidence"], row["Alert"]) for row in rows] == [
+            ("Drowsy", "", "", "0.66", "ON"),
+        ]
+        job = client.post(path + "/analytics", headers={**headers, "Idempotency-Key": str(uuid4())},
+                          json={"schemaVersion": 1}).json()["job"]["jobId"]
+        assert _process_job(worker, job) == "ready"
+        dists = {row["behavior"]: row for row in
+                 client.get(path + "/analytics", headers=headers).json()["result"]["behaviorAnalysis"]
+                 ["confidenceDistributions"]}
+        assert dists["drowsiness"]["count"] == 1 and dists["drowsiness"]["mean"] == pytest.approx(0.66, abs=1e-6)
+        assert dists["normal"]["count"] == 0
     finally:
         worker.dispose()
