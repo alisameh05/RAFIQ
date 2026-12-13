@@ -1,5 +1,5 @@
 import { InferenceSession, Tensor } from 'onnxruntime-web/wasm';
-import { createNanoDet, type NanoDetDetection } from './nanodet';
+import { areaSamples, createNanoDet, type AreaSample, type NanoDetDetection } from './nanodet';
 
 export type ObjectDetection = NanoDetDetection;
 export type DetectorBackend = 'yolox' | 'nanodet';
@@ -33,27 +33,12 @@ type YoloTransform = {
   sourceHeight: number;
 };
 
-type Sample = { index: number; weight: number };
-
-function areaSamples(source: number, destination: number): Sample[][] {
-  const scale = source / destination;
-  return Array.from({ length: destination }, (_, index) => {
-    const first = index * scale;
-    const last = Math.min(source, (index + 1) * scale);
-    const samples: Sample[] = [];
-    for (let pixel = Math.floor(first); pixel < last; pixel++) {
-      samples.push({ index: pixel, weight: (Math.min(pixel + 1, last) - Math.max(pixel, first)) / scale });
-    }
-    return samples;
-  });
-}
-
 class YoloXLetterbox {
   private readonly canvas = new OffscreenCanvas(1, 1);
   private readonly context = this.canvas.getContext('2d', { willReadFrequently: true });
   private transform: YoloTransform = { scale: 1, resizedWidth: 0, resizedHeight: 0, sourceWidth: 0, sourceHeight: 0 };
-  private columns: Sample[][] = [];
-  private rows: Sample[][] = [];
+  private columns: AreaSample[][] = [];
+  private rows: AreaSample[][] = [];
   private horizontal = new Float32Array(0);
   private readonly values = new Float32Array(3 * imageArea);
 

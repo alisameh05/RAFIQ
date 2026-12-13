@@ -49,8 +49,9 @@ export function deriveLiveHudState({ snapshot, cues, fixture, audioEnabled }: Li
 
   let confidence: number | null = null;
   if (usable && cues) {
-    if (warningClasses.length > 0 && cues.confidenceByBehavior) {
-      const scores = warningClasses.map((entry) => cues.confidenceByBehavior?.[entry.behavior] ?? cues.confidence);
+    if (warningClasses.length > 0) {
+      const scores = warningClasses.map((entry) =>
+        cues.confidenceByBehavior ? (cues.confidenceByBehavior[entry.behavior] ?? 0) : cues.confidence);
       confidence = Math.max(...scores);
     } else {
       confidence = cues.confidence;

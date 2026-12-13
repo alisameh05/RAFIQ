@@ -221,12 +221,12 @@ export function evaluateHeadPoseAndGaze(
   };
 }
 
-type ToolContext = { classIds: readonly number[]; target: Point[]; maximum: number; handObjectLimit: number };
+type ObjectInteractionContext = { classIds: readonly number[]; target: Point[]; maximum: number; handObjectLimit: number };
 
 function nearestObjectInteraction(
   hands: readonly Point[],
   objects: readonly ObjectDetection[],
-  context: ToolContext,
+  context: ObjectInteractionContext,
   aspectRatio: number,
 ) {
   let nearest = Infinity;
@@ -253,19 +253,21 @@ function nearestObjectInteraction(
   return { nearest, confidence, objectNearTarget };
 }
 
+type ApproachBehavior = 'eating' | 'drinking';
+
 /** Tracks hand-to-mouth approach transitions for eating and drinking actions. */
 export class ApproachTracker {
-  private states = new Map<string, { lastOutsideAt: number; sustainedNearSince: number; activeUntil: number }>();
+  private states = new Map<ApproachBehavior, { lastOutsideAt: number; sustainedNearSince: number; activeUntil: number }>();
 
   clear() {
     this.states.clear();
   }
 
-  delete(kind: string) {
+  delete(kind: ApproachBehavior) {
     this.states.delete(kind);
   }
 
-  evaluate(kind: string, nearest: number, limit: number, nowMs: number) {
+  evaluate(kind: ApproachBehavior, nearest: number, limit: number, nowMs: number) {
     const state = this.states.get(kind) ?? { lastOutsideAt: -Infinity, sustainedNearSince: -Infinity, activeUntil: -Infinity };
     if (nearest > limit && nearest <= limit * 4.5) {
       state.lastOutsideAt = nowMs;
@@ -312,7 +314,7 @@ export function evaluateObjectInteractions(
   }
   const faceWidth = Math.max(0.08, distanceScaled(leftCheek, rightCheek, aspectRatio));
   const upperTorso: Point = { x: chin.x, y: Math.min(0.95, chin.y + faceWidth * 0.65) };
-  const contexts: Record<'phoneUse' | 'eating' | 'drinking', ToolContext> = {
+  const contexts: Record<'phoneUse' | 'eating' | 'drinking', ObjectInteractionContext> = {
     phoneUse: {
       classIds: PHONE_CLASS_IDS,
       target: [leftCheek, rightCheek, chin, upperTorso],
@@ -343,7 +345,7 @@ export function evaluateObjectInteractions(
     const available = hands.length > 0 || !interaction.objectNearTarget;
     availability[behavior] = available;
     if (!available) {
-      approaches.delete(behavior);
+      if (behavior !== 'phoneUse') approaches.delete(behavior);
       continue;
     }
     const isPositive = behavior === 'phoneUse'

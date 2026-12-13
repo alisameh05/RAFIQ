@@ -35,14 +35,14 @@ type Transform = {
   top: number;
 };
 
-type Sample = { index: number; weight: number };
+export type AreaSample = { index: number; weight: number };
 
-function areaSamples(source: number, destination: number): Sample[][] {
+export function areaSamples(source: number, destination: number): AreaSample[][] {
   const scale = source / destination;
   return Array.from({ length: destination }, (_, index) => {
     const first = index * scale;
     const last = Math.min(source, (index + 1) * scale);
-    const samples: Sample[] = [];
+    const samples: AreaSample[] = [];
     for (let pixel = Math.floor(first); pixel < last; pixel++) {
       samples.push({ index: pixel, weight: (Math.min(pixel + 1, last) - Math.max(pixel, first)) / scale });
     }
@@ -54,8 +54,8 @@ class Letterbox {
   private readonly canvas = new OffscreenCanvas(1, 1);
   private readonly context = this.canvas.getContext('2d', { willReadFrequently: true });
   private transform: Transform = { width: 0, height: 0, left: 0, top: 0 };
-  private columns: Sample[][] = [];
-  private rows: Sample[][] = [];
+  private columns: AreaSample[][] = [];
+  private rows: AreaSample[][] = [];
   private horizontal = new Float32Array(0);
   private readonly values = new Float32Array(inputDimensions[1] * imageArea);
 

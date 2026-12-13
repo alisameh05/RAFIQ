@@ -422,6 +422,28 @@ test('local-live runtime never silently defaults to synthetic fixtures and D03 H
   expect(lossHud.earDisplay).toBe('Unavailable');
   expect(lossHud.headPoseDisplay).toBe('Unavailable');
   expect(lossHud.confidenceDisplay).toBe('Unavailable');
+
+  // Recovering warning hysteresis: real worker cues with Normal confidence (0.9) and no active drowsiness score must not show 90%.
+  const hysteresisHud = deriveLiveHudState({
+    snapshot: {
+      ...policy.snapshot(),
+      paused: false,
+      pauseReason: null,
+      viewUsable: true,
+      classes: [
+        { behavior: 'drowsiness', available: true, positive: false, dwellMs: 2100, level: 1, incidentId: 'inc-1' },
+        { behavior: 'distraction', available: true, positive: false, dwellMs: 0, level: 0, incidentId: null },
+        { behavior: 'phoneUse', available: true, positive: false, dwellMs: 0, level: 0, incidentId: null },
+        { behavior: 'eating', available: true, positive: false, dwellMs: 0, level: 0, incidentId: null },
+        { behavior: 'drinking', available: true, positive: false, dwellMs: 0, level: 0, incidentId: null },
+      ],
+    },
+    cues: { ...baseCues, confidenceByBehavior: {} },
+    fixture: false,
+    audioEnabled: false,
+  });
+  expect(hysteresisHud.driverState).toBe('Drowsy');
+  expect(hysteresisHud.confidenceDisplay).toBe('0%');
 });
 
 async function installSyntheticCamera(page: Page) {

@@ -1045,7 +1045,20 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         </ul>}
         <p className="visually-hidden" role="status">{announcement}</p>
       </section>
-      <section className="live-telemetry" aria-labelledby="live-telemetry-heading" data-driver-state={hud.driverState}>
+      {canInteract && <div className="session-actions">
+        <button className="entry-action entry-secondary" type="button" onClick={pauseMonitoring}
+          disabled={cameraClosedForEnd || snapshot.paused}>Pause monitoring</button>
+        {!passive && <button className="entry-action entry-secondary" type="button" onClick={resumeMonitoring}
+          disabled={cameraClosedForEnd || !snapshot.paused || !snapshot.viewUsable}>Resume monitoring</button>}
+        <button className="entry-action entry-secondary" type="button" onClick={acknowledge}
+          disabled={cameraClosedForEnd || !snapshot.activeIncident}>Acknowledge warning</button>
+        {!passive && <button className="entry-action entry-secondary" type="button" aria-pressed={audioEnabled}
+          disabled={cameraClosedForEnd} onClick={toggleAudioAlerts}>
+          {audioEnabled ? 'Mute audio alerts' : 'Enable audio alerts'}
+        </button>}
+        {!passive && <button ref={endButton} className="entry-action" type="button" disabled={!monitoringSupported || endingBlocked} onClick={openEndDialog}>End session</button>}
+      </div>}
+      {!passive && <section className="live-telemetry" aria-labelledby="live-telemetry-heading" data-driver-state={hud.driverState}>
         <h2 id="live-telemetry-heading">Live driver telemetry</h2>
         <dl className="live-telemetry-grid">
           <div><dt>Driver state</dt><dd>{hud.driverState}</dd></div>
@@ -1055,7 +1068,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
           <div><dt>Confidence</dt><dd>{hud.confidenceDisplay}</dd></div>
           <div><dt>Object detector</dt><dd>{hud.detectorDisplay}</dd></div>
         </dl>
-      </section>
+      </section>}
       <div hidden={passive}>{cameraClosedForEnd
         ? <p role="status">{ending ? 'Camera is off. Ending session…' : 'Camera is off.'}</p>
         : effectiveFixture || handoff ? <CameraPreview preferredDeviceId={preferred || null} onChange={setCamera}
@@ -1072,7 +1085,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             ? 'All five classes available'
             : `Unavailable: ${unavailableClasses.join(', ')}`}</dd>
           <dt>Camera</dt><dd>{cameraClosedForEnd ? 'Off' : camera.message}</dd>
-          <dt>Warning audio</dt><dd>{audioEnabled ? 'On per saved preference' : 'Off per saved preference'}</dd>
+          <dt>Warning audio</dt><dd>{hud.audioDisplay}</dd>
           <dt>Warning visibility</dt><dd>{visibility === 'enhanced'
             ? 'Enhanced (larger border and text); non-color cue and text always shown'
             : 'Default; non-color cue and text always shown'}</dd>
@@ -1103,7 +1116,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       {!passive && <section className="session-records" aria-labelledby="session-records-heading">
         <h2 id="session-records-heading">Session records</h2>
         <p role="status" data-state={keyState}>{syncMessage}</p>
-        {fixture && <p>Encrypted local fixture records are for engineering tests.</p>}
+        {effectiveFixture && <p>Encrypted local fixture records are for engineering tests.</p>}
         <div className="session-actions">
           <button className="entry-action entry-secondary" type="button"
             disabled={keyState !== 'ready' || ending} onClick={() => void syncNow(false)}>Sync records now</button>
@@ -1117,19 +1130,6 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             aria-pressed={scenarioName === item.name} onClick={() => changeScenario(item.name)}>{item.label}</button>)}
         </div>
       </section>}
-      {canInteract && <div className="session-actions">
-        <button className="entry-action entry-secondary" type="button" onClick={pauseMonitoring}
-          disabled={cameraClosedForEnd || snapshot.paused}>Pause monitoring</button>
-        {!passive && <button className="entry-action entry-secondary" type="button" onClick={resumeMonitoring}
-          disabled={cameraClosedForEnd || !snapshot.paused || !snapshot.viewUsable}>Resume monitoring</button>}
-        <button className="entry-action entry-secondary" type="button" onClick={acknowledge}
-          disabled={cameraClosedForEnd || !snapshot.activeIncident}>Acknowledge warning</button>
-        {!passive && <button className="entry-action entry-secondary" type="button" aria-pressed={audioEnabled}
-          disabled={cameraClosedForEnd} onClick={toggleAudioAlerts}>
-          {audioEnabled ? 'Mute audio alerts' : 'Enable audio alerts'}
-        </button>}
-        {!passive && <button ref={endButton} className="entry-action" type="button" disabled={!monitoringSupported || endingBlocked} onClick={openEndDialog}>End session</button>}
-      </div>}
       {error && <p role="alert">{error}</p>}
       <dialog ref={dialog} className="profile-dialog" onKeyDown={trapDialogFocus}
         onClose={() => {
