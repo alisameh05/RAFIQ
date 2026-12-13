@@ -103,7 +103,7 @@ const FRAME_MAX_AGE_MS = 700;
 export function observeCamera(video: HTMLVideoElement, client: VisionClient, options: {
   clock: () => number;
   generation: () => number;
-  onObservation: (frame: VisionFrame, cues: FrameCues) => void;
+  onObservation: (frame: VisionFrame, cues: VisionObservation) => void;
   onLoss: () => void;
 }) {
   type QueuedFrame = VisionFrame & { bitmap: ImageBitmap; capturedAt: number };

@@ -6,6 +6,8 @@ import { createVisionClient, type VisionClient } from '../../account/vision-clie
 
 export function VisionVerification() {
   const [status, setStatus] = useState('Idle');
+  const [telemetry, setTelemetry] = useState('');
+  const [completed, setCompleted] = useState('');
   const [ready, setReady] = useState(false);
   const client = useRef<VisionClient | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -41,6 +43,8 @@ export function VisionVerification() {
     try {
       const bitmap = await createImageBitmap(file);
       const output = await instance.observe(bitmap, { capturedAtMs: performance.now(), generation: 0 });
+      setTelemetry(output.telemetry ? JSON.stringify(output.telemetry) : '');
+      setCompleted(JSON.stringify(output.completed));
       setStatus(output.completed.hands && output.completed.objects
         ? 'Face, hand and object analysis completed' : 'Observation incomplete');
     } catch {
@@ -54,5 +58,7 @@ export function VisionVerification() {
     <label>Reference image<input type="file" accept="image/png" disabled={!ready}
       onChange={(event) => { const file = event.target.files?.[0]; if (file) void inspect(file); }} /></label>
     <p role="status">{status}</p>
+    {telemetry && <p data-testid="vision-telemetry">{telemetry}</p>}
+    {completed && <p data-testid="vision-completed">{completed}</p>}
   </main>;
 }

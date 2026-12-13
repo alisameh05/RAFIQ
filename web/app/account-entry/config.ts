@@ -1,6 +1,6 @@
 import 'server-only';
 import { headers } from 'next/headers';
-import { isLocalLiveMode, resolveAccountApiOrigin } from './runtime-mode';
+import { isLocalLiveMode, monitoringFixtureEnabled, resolveAccountApiOrigin } from './runtime-mode';
 import type { SocialProvider } from './social-return';
 
 export function accountEntryEnabled() {
@@ -42,6 +42,10 @@ export function publishedSupportContact(): string | undefined {
 
 export function localLiveRuntime(): boolean {
   return isLocalLiveMode(process.env);
+}
+
+export function monitoringFixture(): boolean {
+  return monitoringFixtureEnabled(process.env);
 }
 
 export function accountApiOrigin(): string | null {

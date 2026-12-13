@@ -35,6 +35,15 @@
       "bytes": 7819105,
       "sha256": "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
     },
+    "yoloModel": {
+      "filename": "yolox_nano.onnx",
+      "source": "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx",
+      "revision": "0.1.1rc0",
+      "license": "Apache-2.0",
+      "licenseFile": "apache-2.0.txt",
+      "bytes": 3659407,
+      "sha256": "c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d"
+    },
     "objectModel": {
       "filename": "nanodet.onnx",
       "source": "https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_nanodet/object_detection_nanodet_2022nov.onnx",
@@ -105,8 +114,8 @@
       "filename": "NOTICES.txt",
       "source": null,
       "revision": "RAFIQ cpu-v1",
-      "bytes": 922,
-      "sha256": "ebed191156c07cf33274a8fca71b54b34e0e21881eddf18ba4e61e2d529a829a"
+      "bytes": 1322,
+      "sha256": "70bae041f4503b239777a71215e47d961ac0076b81c0b144a8d5c0e1fa50c5eb"
     }
   }
 }

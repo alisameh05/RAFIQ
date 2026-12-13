@@ -2,7 +2,7 @@ import type { Versions } from './session-contract';
 import bundlePin from './vision-bundle-pin.json';
 
 export const visionAssetRoles = [
-  'faceModel', 'handModel', 'objectModel', 'mediaPipeLoader', 'mediaPipeWasm', 'onnxLoader', 'onnxWasm',
+  'faceModel', 'handModel', 'yoloModel', 'objectModel', 'mediaPipeLoader', 'mediaPipeWasm', 'onnxLoader', 'onnxWasm',
   'apacheLicense', 'onnxLicense', 'onnxNotices', 'bundleNotices',
 ] as const;
 

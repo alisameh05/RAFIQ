@@ -495,13 +495,14 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         return;
       }
       if (target === 'dashboard') sessionStorage.removeItem(returnKey);
-      setSyntheticDispatch((monitoringFixture || liveRuntime) && (context.syntheticDispatch === true || context.emergencyDispatch === true));
+      const monitoringActive = monitoringFixture || liveRuntime;
+      setSyntheticDispatch(monitoringActive && (context.syntheticDispatch === true || context.emergencyDispatch === true));
       if (target === 'session') {
         if (endingSession.current) return;
         const mode = context.operatingMode;
         if (mode !== undefined && mode !== 'stationary' && mode !== 'supervised') throw new Error();
         const admitted = admittedSupervision.current;
-        const active = (monitoringFixture || liveRuntime) && routeSession && mode === 'supervised'
+        const active = monitoringActive && routeSession && mode === 'supervised'
           && context.sessionId === routeSession && context.state === 'active' && !signal.aborted
           && ((admitted?.sessionId === routeSession && admitted.signal === signal)
             || takeSupervisorHandoff(accountId, routeSession, sessionId));
@@ -1207,7 +1208,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           requestPreferences={requestPreferences} requestRecordingConsent={requestRecordingConsent}
           requestAcceptedVersion={requestAcceptedVersion} requestAdmission={requestAdmission} onCancel={leaveReadiness}
           onAdmitted={(id, operatingMode, client, stream) => {
-            if (monitoringFixture) {
+            if (monitoringFixture && !liveRuntime) {
               const accountId = currentAccount.current;
               if (operatingMode === 'supervised' && accountId) {
                 offerSupervisorHandoff(accountId, id, sessionId);

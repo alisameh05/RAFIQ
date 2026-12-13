@@ -66,7 +66,7 @@ export type LocalItem =
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CODE = /^[a-z][a-zA-Z0-9]{0,39}$/;
-const VERSION = /^\S{1,32}$/;
+const VERSION = /^\S{1,64}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);

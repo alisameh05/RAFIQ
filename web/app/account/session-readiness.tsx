@@ -41,7 +41,8 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
   /** Return true when the next screen assumes ownership of the client and stream. */
   onAdmitted: (sessionId: string, operatingMode: OperatingMode, client?: VisionClient, stream?: MediaStream) => boolean | void;
 }) {
-  const monitoringSupported = fixture || liveRuntime;
+  const effectiveFixture = fixture && !liveRuntime;
+  const monitoringSupported = effectiveFixture || liveRuntime;
   const [camera, setCamera] = useState<CameraReadiness>({ state: 'unchecked', message: 'Camera is off.' });
   const [load, setLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [preferences, setPreferences] = useState<Preferences | null>(null);
@@ -145,13 +146,13 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
     return () => controller.abort();
     // Requests are fenced by the gate's Clerk session and this explicit retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId, attempt, fixture, liveRuntime]);
+  }, [accountId, attempt, effectiveFixture, liveRuntime]);
 
   useEffect(() => {
     const controller = new AbortController();
     const cleanup = () => controller.abort();
     visionCleanup.current = cleanup;
-    void verifyVisionAssets(fixture, controller.signal).then((result) => {
+    void verifyVisionAssets(effectiveFixture, controller.signal).then((result) => {
       if (!controller.signal.aborted && !departing.current) {
         setAssets(result);
         setInitialization({ state: result.state === 'verified' ? 'initializing' : 'waiting' });
@@ -162,7 +163,7 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
       }
     });
     return cleanup;
-  }, [assetAttempt, fixture]);
+  }, [assetAttempt, effectiveFixture]);
 
   useEffect(() => {
     if (assets?.state !== 'verified') return;
@@ -257,7 +258,7 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
         setError('The camera or connection changed. Recheck readiness and try again.');
         return;
       }
-      if (!fixture && !await validateCamera.current?.(controller.signal)) {
+      if (!effectiveFixture && !await validateCamera.current?.(controller.signal)) {
         setError('The camera view changed. Correct the framing and recheck the view before starting.');
         startButton.current?.focus();
         return;
@@ -322,8 +323,8 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
       } catch {
         // D03 falls back to automatic camera selection when setup state cannot be kept.
       }
-      const stream = fixture ? undefined : takeCamera.current?.() ?? undefined;
-      if (!fixture && !stream) {
+      const stream = effectiveFixture ? undefined : takeCamera.current?.() ?? undefined;
+      if (!effectiveFixture && !stream) {
         setAdmissionUncertain(true);
         setError('The start was received, but the camera disconnected. Reconnect and recheck the camera.');
         return;
@@ -386,8 +387,8 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
   const clipCategories = snapshot?.settings.behaviors.map((behavior) => snapshot.catalog.behaviors[behavior]).join(', ');
 
   return <div className="session-readiness">
-    <CameraPreview preferredDeviceId={preferences?.cameraDeviceId} fixture={fixture}
-      disabled={starting || !preferences} assessVision={fixture ? undefined : visionClient ? assessVision : null}
+    <CameraPreview preferredDeviceId={preferences?.cameraDeviceId} fixture={effectiveFixture}
+      disabled={starting || !preferences} assessVision={effectiveFixture ? undefined : visionClient ? assessVision : null}
       onChange={(value) => { cameraUsable.current = value.state === 'ready'; setCamera(value); }}
       registerStop={(stop) => { stopCamera.current = stop; }}
       registerTakeStream={(take) => { takeCamera.current = take; }}
@@ -420,7 +421,7 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
       <label className="monitoring-choice">
         <input type="radio" name="operating-mode" checked={supervised}
           onChange={() => setOperatingMode('supervised')} />
-        <span>{fixture ? 'Supervised simulator' : 'Supervised (live Emergency Mode)'}</span>
+        <span>{effectiveFixture ? 'Supervised simulator' : 'Supervised (live Emergency Mode)'}</span>
       </label>
       {supervised && <>
         <p>While stationary, authorize the designated supervisor on this device for this session.</p>
@@ -433,7 +434,7 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
           onClick={() => setSupervisor(supervisor === 'authorized' ? 'revoked' : 'authorized')}>
           {supervisor === 'authorized' ? 'Revoke supervisor access' : 'Authorize supervisor'}
         </button>
-        <p>{fixture
+        <p>{effectiveFixture
           ? 'Emergency Mode simulates the countdown. Live contact delivery is unavailable.'
           : 'Emergency Mode dispatches a real email alert after the cancellation window.'}</p>
       </>}

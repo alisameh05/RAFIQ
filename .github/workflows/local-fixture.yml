@@ -38,7 +38,7 @@ jobs:
           npm run build
           npm run test:e2e -- landing.spec.ts driver-access.spec.ts controlled-use.spec.ts \
             mon-01.spec.ts mon-02.spec.ts mon-03.spec.ts mon-04.spec.ts mon-05.spec.ts \
-            clips.spec.ts nanodet.spec.ts vision-bundle.spec.ts benchmark.spec.ts what-if.spec.ts studio.spec.ts personal-overview.spec.ts chat-connections.spec.ts temporary-chat.spec.ts
+            clips.spec.ts nanodet.spec.ts vision-bundle.spec.ts vision-upgrade.spec.ts benchmark.spec.ts what-if.spec.ts studio.spec.ts personal-overview.spec.ts chat-connections.spec.ts temporary-chat.spec.ts
       - name: Save synthetic DAT-01 browser evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -60,6 +60,9 @@ jobs:
           curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 "$RAFIQ_STUDY_TRACE_TEST_ORIGIN/healthz"
           curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 "$RAFIQ_STUDY_TRACE_DISABLED_TEST_ORIGIN/healthz"
           npm run test:e2e -- study-trace.spec.ts --output=test-results/study-trace
+      - name: Verify local-live D02 to D03 browser vision, telemetry and observation-loss recovery
+        working-directory: web
+        run: node scripts/local-live-e2e.mjs vision-upgrade.spec.ts --output=test-results/local-live-cv
       - name: Verify the gated landing film and accessible media fallback
         working-directory: web
         env:

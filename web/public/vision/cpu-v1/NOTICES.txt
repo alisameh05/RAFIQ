@@ -6,8 +6,15 @@ and redistribution terms are documented in the upstream model cards.
 https://huggingface.co/litert-community/MediaPipe-FaceLandmarker
 https://huggingface.co/litert-community/MediaPipe-HandLandmarker-Full
 
-The NanoDet model is from OpenCV Zoo (Apache 2.0). RAFIQ's preprocessing and
-box decoder follow the Python reference at the pinned OpenCV Zoo revision.
+The YOLOX-Nano object detector is from Megvii-BaseDetection/YOLOX (release
+0.1.1rc0) under the Apache 2.0 license. RAFIQ's preprocessing and box decoder
+follow the YOLOX ONNXRuntime reference at the pinned release.
+https://github.com/Megvii-BaseDetection/YOLOX/releases/tag/0.1.1rc0
+https://github.com/Megvii-BaseDetection/YOLOX/blob/0.1.1rc0/LICENSE
+
+The NanoDet model is from OpenCV Zoo (Apache 2.0) and is retained as a
+verified fallback detector. RAFIQ's preprocessing and box decoder follow the
+Python reference at the pinned OpenCV Zoo revision.
 https://github.com/opencv/opencv_zoo/blob/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_nanodet/README.md
 
 ONNX Runtime Web 1.31.1 is from Microsoft Corporation under the MIT license.
