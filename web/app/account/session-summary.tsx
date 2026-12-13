@@ -76,13 +76,14 @@ const initialDelay = 2_000;
 const maximumDelay = 15_000;
 const timerLimit = 2_147_483_647;
 
-export function SessionSummary({ sessionId, accountId, boundDeviceId, request, active, fixture, headingRef }: {
+export function SessionSummary({ sessionId, accountId, boundDeviceId, request, active, fixture, liveRuntime = false, headingRef }: {
   sessionId: string;
   accountId: string;
   boundDeviceId?: string;
   request: GateRequest;
   active: boolean;
   fixture: boolean;
+  liveRuntime?: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
 }) {
   const [data, setData] = useState<SummaryData>(initialState);
@@ -123,7 +124,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
       inFlight = true;
       try {
         const clips = await readClips();
-        if (ended && fixture && boundDeviceId && clips.some(clipNeedsTransfer)) {
+        if (ended && (fixture || liveRuntime) && boundDeviceId && clips.some(clipNeedsTransfer)) {
           await syncQueuedClips({
             accountId, sessionId, deviceId: boundDeviceId, request: transfer, signal: controller.signal,
             unlock: (registration) => registration ? store.restoreKey(accountId, registration, false)
@@ -156,7 +157,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
       window.clearInterval(timer);
       window.removeEventListener('online', wake);
     };
-  }, [accountId, active, boundDeviceId, deleted, ended, fixture, sessionId]);
+  }, [accountId, active, boundDeviceId, deleted, ended, fixture, liveRuntime, sessionId]);
 
   useEffect(() => {
     if (!active || deleted) return;
@@ -332,7 +333,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
 
   if (deleted) return <p role="status">Session deleted</p>;
   if (record && interrupted) {
-    if (!fixture) return <>
+    if (!fixture && !liveRuntime) return <>
       <h1 ref={headingRef} tabIndex={-1}>Session recovery</h1>
       <p role="status">Private recovery is unavailable in this environment. The camera is off.</p>
       <div className="session-actions">{back}{deleteAction}</div>

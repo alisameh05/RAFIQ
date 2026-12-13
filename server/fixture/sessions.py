@@ -109,6 +109,7 @@ class SessionContext(BaseModel):
     state: Literal["active", "syncing", "ended"]
     operatingMode: Literal["stationary", "supervised"]
     syntheticDispatch: Literal[True] | None = None
+    emergencyDispatch: Literal[True] | None = None
 
 
 def canonical(value: object) -> str:

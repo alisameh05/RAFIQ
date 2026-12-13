@@ -24,6 +24,7 @@ export function EntryShell({ children, artwork = false }: { children: ReactNode;
 
 
 export function EntryIdentity({ children, redirectOrigin }: { children: ReactNode; redirectOrigin?: string }) {
-  return <ClerkProvider signInUrl="/sign-in" signInFallbackRedirectUrl="/account"
+  const publishableKey = process.env['NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY'] || undefined;
+  return <ClerkProvider publishableKey={publishableKey} signInUrl="/sign-in" signInFallbackRedirectUrl="/account"
     allowedRedirectOrigins={redirectOrigin ? [redirectOrigin] : undefined}>{children}</ClerkProvider>;
 }

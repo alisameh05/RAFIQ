@@ -14,6 +14,7 @@ from sqlalchemy.engine import Connection
 
 from fixture.data_lifecycle import record_denial, session_eligibility, terminal_receipt
 from fixture.recording_consent import admits_recording_revision, revision_token
+from fixture.storage import StorageDenied, StorageUnavailable, SupabaseClipStorage
 
 MAX_CLIP_BYTES = 20_000_000
 MAX_CLIP_MS = 30_000
@@ -398,7 +399,8 @@ def published_bytes(connection: Connection, owner: UUID) -> int:
     """), {"owner": owner}).scalar_one()
 
 
-def upload_clip(connection: Connection, owner: UUID, clip_id: UUID, content_type: str, data: bytes) -> dict:
+def upload_clip(connection: Connection, owner: UUID, clip_id: UUID, content_type: str, data: bytes,
+                *, storage: SupabaseClipStorage | None = None) -> dict:
     row = connection.execute(text("""
         SELECT * FROM rafiq_fixture.clips WHERE id = :id
     """), {"id": clip_id}).mappings().one_or_none()
@@ -460,6 +462,12 @@ def upload_clip(connection: Connection, owner: UUID, clip_id: UUID, content_type
         raise ClipProblem(413, "public_clip_quota_exceeded", "The hosted clip quota is unavailable",
                           committed_outcome=True)
 
+    if storage is not None:
+        try:
+            storage.put_clip(owner, current["session_id"], clip_id, data)
+        except (StorageDenied, StorageUnavailable):
+            raise ClipProblem(503, "clip_storage_unavailable", "Clip storage is unavailable") from None
+
     updated = connection.execute(text(f"""
         UPDATE rafiq_fixture.clips SET
             content = :content,
@@ -473,8 +481,13 @@ def upload_clip(connection: Connection, owner: UUID, clip_id: UUID, content_type
           AND EXISTS (SELECT 1 FROM rafiq_fixture.sessions AS s WHERE s.id = clips.session_id
               AND {session_eligibility('s')})
         RETURNING *
-    """), {"content": data, "digest": digest, "id": clip_id, "owner": owner}).mappings().one_or_none()
+    """), {"content": None if storage is not None else data, "digest": digest, "id": clip_id, "owner": owner}).mappings().one_or_none()
     if updated is None:
+        if storage is not None:
+            try:
+                storage.delete_clip(owner, current["session_id"], clip_id)
+            except (StorageDenied, StorageUnavailable):
+                pass
         require_clip_session(connection, owner, current["session_id"])
         expired = terminalize_expiry(connection, current)
         if expired["unavailable_reason"] == "expired":
@@ -504,17 +517,18 @@ def get_clip(connection: Connection, owner: UUID, clip_id: UUID) -> dict:
     return clip_response(row)
 
 
-def delete_clip(connection: Connection, owner: UUID, clip_id: UUID) -> None:
+def delete_clip(connection: Connection, owner: UUID, clip_id: UUID) -> UUID | None:
     if terminal_receipt(connection, "clip", clip_id) == "deleted":
-        return
+        return None
     row = connection.execute(text(f"""
         UPDATE rafiq_fixture.clips AS c SET deleted_at = clock_timestamp(),
             content = NULL, content_sha256 = NULL, state = 'unavailable', unavailable_reason = 'deleted'
         FROM rafiq_fixture.sessions AS s
         WHERE c.id = :id AND c.driver_id = :owner AND c.deleted_at IS NULL AND c.expires_at > statement_timestamp()
           AND (s.id, s.driver_id) = (c.session_id, c.driver_id) AND {session_eligibility('s')}
-        RETURNING c.incident_id
-    """), {"id": clip_id, "owner": owner}).scalar_one_or_none()
+        RETURNING c.incident_id, c.session_id
+    """), {"id": clip_id, "owner": owner}).mappings().one_or_none()
     if row is None:
         raise ClipProblem(404, "resource_unavailable", "Clip unavailable")
-    record_denial(connection, "clip", clip_id, owner, source=row)
+    record_denial(connection, "clip", clip_id, owner, source=row["incident_id"])
+    return row["session_id"]

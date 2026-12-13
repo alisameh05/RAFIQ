@@ -29,6 +29,7 @@ class ResendAlert:
     api_key: str
     sender: str
     subject: str
+    timeout: float = 5.0
 
     def send(self, *, attempt_id: UUID, destination: str, name: str,
              observed_at: datetime, map_url: str | None) -> UUID:
@@ -59,7 +60,7 @@ class ResendAlert:
                 "tags": [{"name": "rafiq_attempt", "value": str(attempt_id)}],
             },
             follow_redirects=False,
-            timeout=1.0,
+            timeout=self.timeout,
         )
         if response.status_code in (400, 401, 403, 404, 422, 429):
             raise ResendRejected

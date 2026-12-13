@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { CameraPreview, type CameraReadiness } from './camera-readiness';
-import { EmergencyDispatch, attemptLabel, attemptTime, type DispatchStatus } from './emergency-dispatch';
+import { EmergencyDispatch, attemptLabel, attemptTime, attemptTimeoutMs, confirmationTimeoutMs, type DispatchStatus } from './emergency-dispatch';
 import { createEmergencyFixture, hasSupervisorAuthorization, type FixtureEmergency } from './emergency-fixture';
 import {
   makeDetection, makeIncident, makeObservationInterval, makeWarning, makeWarningAcknowledgment,
@@ -99,12 +99,13 @@ const emergencyStatus: Record<FixtureEmergency['state'], string> = {
   ended: 'Contact alert stopped. The session ended.',
 };
 
-export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = false, supervised = false,
+export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = false, liveRuntime = false, supervised = false,
   syntheticDispatch = false, request, headingRef, onEndingChange, onEnded }: {
   sessionId: string;
   accountId: string;
   boundDeviceId?: string;
   fixture?: boolean;
+  liveRuntime?: boolean;
   supervised?: boolean;
   syntheticDispatch?: boolean;
   request: GateRequest;
@@ -112,6 +113,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   onEndingChange?: (ending: boolean) => void;
   onEnded: (sessionId: string) => void;
 }) {
+  const monitoringSupported = fixture || liveRuntime;
   const [record, setRecord] = useState<SessionRecord | null>(null);
   const [load, setLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -240,7 +242,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }, [boundDeviceId, load, record, sessionId]);
 
   useEffect(() => {
-    if (!fixture || load !== 'ready' || !record) return;
+    if (!monitoringSupported || load !== 'ready' || !record) return;
     let active = true;
     const instance = createIndexedDbPrivateStore(privateStoreCallbacks(request, sessionId));
     store.current = instance;
@@ -259,7 +261,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     };
     // The private store is bound to the gate's current authorized driver and session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId, boundDeviceId, fixture, load, record, sessionId]);
+  }, [accountId, boundDeviceId, fixture, load, monitoringSupported, record, sessionId]);
 
   const clipCompleted = useEffectEvent(async (descriptor: ClipDescriptor, blob: Blob, signal: AbortSignal) => {
     const incident = clipIncidents.current.get(descriptor.incidentId);
@@ -347,10 +349,11 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const requestContact = useEffectEvent<GateRequest>((path, signal, method, body) => request(path, signal, method, body));
 
   useEffect(() => {
-    if (!syntheticDispatch || !fixture || !supervised) return;
+    if (!syntheticDispatch || (!fixture && !liveRuntime) || !supervised) return;
     const live = new EmergencyDispatch(
       sessionId, (path, signal, method, body) => requestContact(path, signal, method, body),
       setDispatchStatus, (deadlineMs) => emergencyFixture.current.extendCancellationWindow(deadlineMs),
+      confirmationTimeoutMs(liveRuntime), attemptTimeoutMs(liveRuntime),
     );
     dispatch.current = live;
     const offline = () => {
@@ -366,7 +369,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       dispatch.current = null;
       live.close();
     };
-  }, [fixture, sessionId, supervised, syntheticDispatch]);
+  }, [fixture, liveRuntime, sessionId, supervised, syntheticDispatch]);
 
   function stopTone() {
     if (!playingTone.current) return;
@@ -581,6 +584,26 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     enqueueEvents(events, force);
   }
 
+  function evaluateSupervisedEmergency(
+    cues: Parameters<typeof policy.current.ingest>[0]['cues'],
+    capturedAtMs: number,
+    current: ReturnType<typeof policy.current.snapshot>,
+  ) {
+    if (!supervised || current.paused) return;
+    const now = performance.now();
+    const { availability, positive } = cues;
+    const next = availability.drowsiness
+      ? emergencyFixture.current.observe(capturedAtMs, positive.drowsiness === true, now)
+      : emergencyFixture.current.clear();
+    if (next.state === 'countdown' && lastEmergencyState.current !== 'countdown' && current.activeIncident) {
+      dispatch.current?.start(current.activeIncident.id);
+    }
+    showEmergency(next, now);
+    if (availability.drowsiness && positive.drowsiness === true && current.viewUsable) {
+      dispatch.current?.observe(capturedAtMs, next.state === 'completed');
+    }
+  }
+
   useEffect(() => {
     if (!fixture || load !== 'ready' || cameraClosedForEnd) return;
     let active = true;
@@ -602,19 +625,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         const current = policy.current.snapshot();
         if (events.length === 0) setSnapshot(current);
         const latest = results.at(-1);
-        if (supervised && latest && !current.paused) {
-          const now = performance.now();
-          const { availability, positive } = latest.cues;
-          const next = availability.drowsiness
-            ? emergencyFixture.current.observe(latest.capturedAtMs, positive.drowsiness === true, now)
-            : emergencyFixture.current.clear();
-          if (next.state === 'countdown' && lastEmergencyState.current !== 'countdown' && current.activeIncident) {
-            dispatch.current?.start(current.activeIncident.id);
-          }
-          showEmergency(next, now);
-          if (availability.drowsiness && positive.drowsiness === true && current.viewUsable) {
-            dispatch.current?.observe(latest.capturedAtMs, next.state === 'completed');
-          }
+        if (latest) {
+          evaluateSupervisedEmergency(latest.cues, latest.capturedAtMs, current);
         }
         enqueueInterval(current, performance.now());
       }).finally(() => {
@@ -655,6 +667,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       enqueueInterval(current, frame.capturedAtMs);
       setSnapshot(current);
     }
+    evaluateSupervisedEmergency(cues, frame.capturedAtMs, policy.current.snapshot());
   });
   const loseObservation = useEffectEvent(() => {
     if (endIntent.current) return;
@@ -845,7 +858,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }
 
   async function end() {
-    if (!fixture || simulatedMotion.current || endingBlocked || inFlight.current || endingRef.current) return;
+    if (!monitoringSupported || simulatedMotion.current || endingBlocked || inFlight.current || endingRef.current) return;
     inFlight.current = true;
     endingRef.current = true;
     onEndingChange?.(true);
@@ -1034,10 +1047,10 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             ? `${snapshot.activeIncident.behaviors.map((code) => behaviorLabels[code]).join(' + ')} · ${snapshot.activeIncident.id}`
             : 'None'}</dd>
           <dt>Recording</dt>
-          <dd>{clipChoice === 'saved' && !recordingWithdrawn && fixture
+          <dd>{clipChoice === 'saved' && !recordingWithdrawn && monitoringSupported
             ? 'Recording armed by the saved choice. Eligible incidents keep video-only context on this device.'
             : 'Recording off for this session'}</dd>
-          <dt>Private key</dt><dd>{!fixture ? 'Private record setup is unavailable in this environment.' : keyState === 'ready'
+          <dt>Private key</dt><dd>{!monitoringSupported ? 'Private record setup is unavailable in this environment.' : keyState === 'ready'
             ? `Ready (${keyId.slice(0, 8)}…), memory-only; IndexedDB holds ciphertext and wrap.`
             : keyState === 'failed' ? 'Unavailable for this driver. Reauthentication is required.'
               : 'Checking driver-bound key custody…'}</dd>
@@ -1078,7 +1091,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
           disabled={cameraClosedForEnd || !snapshot.paused || !snapshot.viewUsable}>Resume monitoring</button>}
         <button className="entry-action entry-secondary" type="button" onClick={acknowledge}
           disabled={cameraClosedForEnd || !snapshot.activeIncident}>Acknowledge warning</button>
-        {!passive && <button ref={endButton} className="entry-action" type="button" disabled={!fixture || endingBlocked} onClick={openEndDialog}>End session</button>}
+        {!passive && <button ref={endButton} className="entry-action" type="button" disabled={!monitoringSupported || endingBlocked} onClick={openEndDialog}>End session</button>}
       </div>}
       {error && <p role="alert">{error}</p>}
       <dialog ref={dialog} className="profile-dialog" onKeyDown={trapDialogFocus}

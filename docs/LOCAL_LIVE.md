@@ -1,0 +1,99 @@
+# Run RAFIQ `local-live` (Cloud Supabase, Clerk Dev, Resend)
+
+Issue `#184` wires RAFIQ's desktop runtime profile (`local-live`) on the user's laptop (`http://127.0.0.1:3000` Next.js, `http://127.0.0.1:8000` FastAPI, and local Python/R worker) directly to cloud **Supabase** (PostgreSQL + private Storage), a **Clerk development instance**, and the live **Resend API**, while keeping `local-fixture` ([LOCAL_FIXTURE.md](LOCAL_FIXTURE.md)) completely untouched for CI.
+
+## 1. Local secret setup (`.env.local`)
+
+1. Copy the template to `.env.local` and verify Git ignores it:
+
+   ```powershell
+   Copy-Item .env.local.example .env.local
+   git check-ignore .env.local
+   ```
+
+2. Never commit `.env.local`, Supabase credentials, Clerk secret keys, Resend keys, or personal test email addresses.
+
+## 2. Cloud Supabase PostgreSQL & Private Storage setup
+
+1. Create a dedicated free-tier cloud **Supabase** project for `local-live` (`eu-central-1` recommended, paid add-ons disabled). Do not reuse the hosted-validation project: its `rafiq_fixture` objects belong to `rafiq_validation_migration`, and the bootstrap refuses any `rafiq_fixture` schema holding objects owned by another role.
+2. In Supabase **Connect** -> **Session Pooler** (IPv4-compatible, port `5432`), note your pooler host and project ref (`YOUR_PROJECT_REF`). Copy the host exactly: it can be `aws-0-<region>.pooler.supabase.com` or `aws-1-<region>.pooler.supabase.com`, and the wrong one fails with `Tenant or user not found`.
+   - Session Pooler usernames have the form `<role>.<project_ref>`, e.g., `rafiq_local_api.YOUR_PROJECT_REF`.
+   - Use `sslmode=require`, or download Supabase's `prod-ca-2021.crt` from **Database Settings -> SSL Configuration** and use `sslmode=verify-full&sslrootcert=/path/to/prod-ca-2021.crt`.
+3. Copy [ops/local-live/bootstrap-supabase.sql](../ops/local-live/bootstrap-supabase.sql) outside the repository, replace every `REPLACE_WITH_*` password placeholder in the copy (use hex passwords so they need no URL or SQL escaping, and never edit or commit the tracked file), and execute it once as `postgres` in the Supabase SQL Editor (or `psql`). PostgreSQL also accepts a `SCRAM-SHA-256$...` verifier in place of each plaintext password.
+   - This creates least-privilege runtime roles (`rafiq_local_migration`, `rafiq_local_api`, `rafiq_local_worker`, `rafiq_local_callback`, `rafiq_local_admin_*`) inheriting `rafiq_migrate`, `rafiq_api`, `rafiq_worker`, `rafiq_callback`, and `rafiq_admin_*` with `NOBYPASSRLS`, revokes `rafiq_fixture` access from `anon`/`authenticated`, and creates the private `rafiq-clips` Storage bucket (`public = false`, `20 MB` max, `video/webm` only).
+4. Set `RAFIQ_MIGRATE_DATABASE_URL`, `RAFIQ_API_DATABASE_URL`, `RAFIQ_WORKER_DATABASE_URL`, `RAFIQ_SUPABASE_URL`, `RAFIQ_SUPABASE_SECRET_KEY`, and `RAFIQ_SUPABASE_STORAGE_BUCKET=rafiq-clips` in `.env.local`.
+5. Run Alembic migrations and seed the initial controlled-use & email qualification rows:
+
+   ```powershell
+   docker compose -f compose.local-live.yaml --env-file .env.local run --rm migrate
+   ```
+
+   Then execute [ops/local-live/seed-supabase.sql](../ops/local-live/seed-supabase.sql) once as `rafiq_local_migration` to publish `controlled-use-1` and set `emergency_channel_qualification` (`email`) to `'eligible'`. The migrated tables belong to `rafiq_local_migration`, and Supabase `postgres` is not a superuser, so the SQL Editor fails with `permission denied`. Run the idempotent seed through the `migrate` image instead:
+
+   ```powershell
+   Get-Content ops/local-live/seed-supabase.sql -Raw | docker compose -f compose.local-live.yaml --env-file .env.local run --rm -T migrate python -c "import os,sys,psycopg; c=psycopg.connect(os.environ['RAFIQ_MIGRATE_DATABASE_URL'].replace('postgresql+psycopg','postgresql'),autocommit=True); c.execute(sys.stdin.read()); print('seeded as', c.execute('select current_user').fetchone()[0])"
+   ```
+
+   To verify the bootstrap itself, run [test-local-live-bootstrap.sql](../ops/local-live/test-local-live-bootstrap.sql) and [test-local-live-bootstrap-foreign-schema.sql](../ops/local-live/test-local-live-bootstrap-foreign-schema.sql), each on its own fresh disposable `postgres:17.12-bookworm` container (`psql -X -U postgres -d rafiq -f <test>`).
+
+## 3. Clerk development instance setup
+
+1. Create a **Development** Clerk application (`pk_test_...`, `sk_test_...`).
+2. Under **Configure -> Domains / Paths** (or URLs), allow `http://127.0.0.1:3000` (open the app at `http://127.0.0.1:3000`, not `localhost:3000`, so the JWT `azp` claim matches `RAFIQ_WEB_ORIGIN=http://127.0.0.1:3000`).
+3. Enable **Email + Password** with **Email verification code** and password recovery.
+4. From **API Keys**, copy into `.env.local`:
+   - `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` (`pk_test_...`)
+   - `CLERK_SECRET_KEY` (`sk_test_...`)
+   - `CLERK_ISSUER` (`https://<your-slug>.clerk.accounts.dev`)
+   - `CLERK_JWT_KEY` (PEM RSA public key formatted on one line with `\n` escapes)
+
+## 4. Resend emergency email setup
+
+1. Create a free Resend API key (`re_...`) and set `RESEND_API_KEY` in `.env.local`.
+2. Set `RAFIQ_RESEND_FROM` (`RAFIQ Alerts <onboarding@resend.dev>` for Resend sandbox tests, or a verified sender domain) and `RAFIQ_RESEND_ALLOWED_RECIPIENTS` to a comma-separated list of **approved test email addresses** (for example, your own test inbox). FastAPI fails closed for any recipient outside this allowlist.
+3. Without an inbound webhook tunnel, emergency email dispatch returns `202 Accepted` with attempt state `accepted` (`resend_message_id` persisted in Supabase) and distinguishes provider acceptance from confirmed delivery (`delivered`).
+4. Each authenticated request to cloud Supabase and Clerk takes 2–4 seconds, longer than the protocol's 2-second confirmation challenge and 1-second observation freshness. `local-live` therefore uses the [approved local-live windows](PHASE_4_DISPATCH_QUALIFICATION.md#simulator-decision-and-owner-review): `RAFIQ_EMERGENCY_CHALLENGE_SECONDS=10` and `RAFIQ_EMERGENCY_OBSERVATION_SECONDS=8` (Compose defaults, bounded to 2–15 and 1–10 seconds), with 10-second confirmation and 15-second attempt timeouts in the browser. Other modes keep the 2-second and 1-second limits.
+
+## 5. Start & verify `local-live`
+
+Use the PowerShell helper or Docker Compose directly:
+
+```powershell
+.\ops\local-live\start.ps1 -CheckOnly
+.\ops\local-live\start.ps1
+```
+
+Or directly:
+
+```powershell
+docker compose -f compose.local-live.yaml --env-file .env.local up --build --wait --wait-timeout 240
+```
+
+Verify local health & readiness probes:
+
+```powershell
+Invoke-WebRequest http://127.0.0.1:3000/healthz
+Invoke-WebRequest http://127.0.0.1:8000/internal/livez
+Invoke-WebRequest http://127.0.0.1:8000/internal/readyz
+```
+
+Open `http://127.0.0.1:3000` in Chrome on Windows 11, sign up / verify email / sign in, accept controlled-use conditions, enable recording consent, run a monitoring session with consented clip upload & byte-range playback, and test Supervised Emergency Mode with your approved test recipient.
+
+## 6. Optional dev tunnel for live Clerk & Resend webhooks
+
+Base `local-live` operation requires **no** public tunnel. When you want to verify live inbound signed webhooks (`POST /webhooks/clerk` and `POST /webhooks/resend` -> `accepted` transitioning to `delivered`/`failed`):
+
+1. Configure `RAFIQ_CALLBACK_DATABASE_URL` (using `rafiq_local_callback`) in `.env.local`.
+2. Start an HTTPS tunnel pointing at local FastAPI (`127.0.0.1:8000`):
+   - **Cloudflare Quick Tunnel** (no account required):
+     ```powershell
+     cloudflared tunnel --url http://127.0.0.1:8000
+     ```
+   - **Or ngrok**:
+     ```powershell
+     ngrok http 127.0.0.1:8000
+     ```
+3. Register the temporary `https://<tunnel-host>` webhook URLs in your provider dashboards:
+   - Clerk Dev Webhooks -> `https://<tunnel-host>/webhooks/clerk` (subscribe to `user.created`, `user.updated`, `user.deleted`) -> copy `CLERK_INSTANCE_ID` and `CLERK_WEBHOOK_SIGNING_SECRET` (`whsec_...`) into `.env.local`.
+   - Resend Webhooks -> `https://<tunnel-host>/webhooks/resend` (subscribe to `email.sent`, `email.delivered`, `email.bounced`, `email.failed`, `email.suppressed`) -> copy `RESEND_WEBHOOK_SIGNING_SECRET` (`whsec_...`) into `.env.local`.
+4. Restart the `api` container (`.\ops\local-live\start.ps1`) so FastAPI activates the verified webhook routes.

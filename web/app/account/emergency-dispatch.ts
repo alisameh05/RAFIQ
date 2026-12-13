@@ -4,6 +4,16 @@ import { cancellationMs } from './emergency-fixture';
 const maxSampleAgeMs = 250;
 const maxLocationAgeMs = 24 * 60 * 60 * 1_000;
 export const initialDeliveryPollMs = 2_000;
+
+/** Protocol confirmation timeout; local-live talks to cloud services and uses the approved wider window. */
+export function confirmationTimeoutMs(liveRuntime: boolean) {
+  return liveRuntime ? 10_000 : 2_000;
+}
+
+/** Attempt request timeout; in local-live the claim, rechecks and provider call cross the network. */
+export function attemptTimeoutMs(liveRuntime: boolean) {
+  return liveRuntime ? 15_000 : 7_000;
+}
 const channelLabels = { email: 'Email' };
 const stateLabels = {
   pending: 'Pending', accepted: 'Accepted', delivered: 'Delivered', failed: 'Failed', unconfirmed: 'Unconfirmed',
@@ -108,7 +118,9 @@ export class EmergencyDispatch {
 
   constructor(sessionId: string, private readonly request: GateRequest,
     private readonly show: (status: DispatchStatus) => void,
-    private readonly extendCancellation: (deadlineMs: number) => void) {
+    private readonly extendCancellation: (deadlineMs: number) => void,
+    private readonly confirmationTimeout = confirmationTimeoutMs(false),
+    private readonly attemptTimeout = attemptTimeoutMs(false)) {
     this.base = '/sessions/' + encodeURIComponent(sessionId) + '/emergency';
     document.addEventListener('visibilitychange', this.visibilityChanged);
   }
@@ -255,7 +267,7 @@ export class EmergencyDispatch {
   private async send(countdown: Countdown, choice: ContactTarget) {
     const { scope, proof } = countdown;
     const { contactId, destinationVersion, channel } = choice;
-    const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(2_000)]);
+    const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(this.confirmationTimeout)]);
     const target = { ...proof, contactId, destinationVersion, channel,
       sequenceId: countdown.id, countdownStartedAt: countdown.startedAt };
     const challenge = await this.request(this.base + '/confirmation', signal, 'POST', target);
@@ -266,7 +278,7 @@ export class EmergencyDispatch {
     const age = location ? Date.now() - Date.parse(location.sample.capturedAt) : Infinity;
     countdown.unacknowledged = choice;
     await this.request(this.base + '/attempts',
-      AbortSignal.any([scope.signal, AbortSignal.timeout(2_000)]), 'POST', {
+      AbortSignal.any([scope.signal, AbortSignal.timeout(this.attemptTimeout)]), 'POST', {
         target, challenge: challenge.challenge, observedAt: observation.observedAt,
         usableCamera: true, qualifyingDrowsiness: true, supervisorAuthorized: true, uncanceled: true,
         location: channel === 'email' && location?.permission.state === 'granted' && age >= 0 && age < maxLocationAgeMs

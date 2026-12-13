@@ -27,8 +27,37 @@ class DatabaseConfigurationTests(unittest.TestCase):
         self.assertEqual(database_role("hosted-validation", "api"), "rafiq_validation_api")
         self.assertEqual(database_role("hosted-validation", "worker"), "rafiq_validation_worker")
         self.assertEqual(database_role("hosted-validation", "migrate"), "rafiq_validation_migration")
+        self.assertEqual(database_role("local-live", "api"), "rafiq_local_api")
+        self.assertEqual(database_role("local-live", "worker"), "rafiq_local_worker")
+        self.assertEqual(database_role("local-live", "migrate"), "rafiq_local_migration")
+        self.assertEqual(database_role("local-live", "callback"), "rafiq_local_callback")
+        self.assertEqual(database_role("local-live", "admin_auth"), "rafiq_local_admin_auth")
+        self.assertEqual(database_role("local-live", "admin_support"), "rafiq_local_admin_support")
+        self.assertEqual(database_role("local-live", "admin_metrics"), "rafiq_local_admin_metrics")
         with self.assertRaises(RuntimeError):
             database_role("hosted-validation", "admin")
+        with self.assertRaises(RuntimeError):
+            database_role("local-live", "admin")
+
+    def test_local_live_database_requires_tls_and_valid_root_cert_when_verified(self):
+        for valid in (
+            "postgresql+psycopg://rafiq_local_api.proj:secret@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=require",
+            "postgresql+psycopg://rafiq_local_api.proj:secret@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=system",
+            "postgresql+psycopg://rafiq_local_api.proj:secret@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=verify-ca&sslrootcert=/certs/prod-ca-2021.crt",
+        ):
+            with self.subTest(valid=valid):
+                self.assertIn(database_url("local-live", valid).query["sslmode"], ("require", "verify-ca", "verify-full"))
+        for invalid in (
+            "postgresql+psycopg://rafiq_local_api:secret@aws-0-eu-central-1.pooler.supabase.com:5432/postgres",
+            "postgresql+psycopg://rafiq_local_api:secret@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=disable",
+            "postgresql+psycopg://rafiq_local_api:secret@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=prefer",
+            "postgresql+psycopg://rafiq_local_api:secret@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=verify-full",
+            "postgresql+psycopg://rafiq_local_api:secret@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=verify-ca",
+            "postgresql://rafiq_local_api:secret@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=require",
+            "postgresql+psycopg://rafiq_local_api:secret@/postgres?sslmode=require",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                database_url("local-live", invalid)
 
 
 if __name__ == "__main__":

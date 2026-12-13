@@ -1,8 +1,10 @@
 """Request-scoped authority and ordered synthetic contact attempts."""
 
 import json
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from secrets import token_urlsafe
 from typing import Literal, Protocol
@@ -22,6 +24,10 @@ CANCELLATION_WINDOW = timedelta(seconds=15)
 SEQUENCE_LIFETIME = timedelta(seconds=120)
 CHALLENGE_LIFETIME = timedelta(seconds=2)
 OBSERVATION_AGE = timedelta(seconds=1)
+# local-live only: cloud Supabase and Clerk add seconds per request, so the approved local-live
+# windows may widen these limits up to the caps. Every other mode keeps the protocol limits above.
+LOCAL_LIVE_CHALLENGE_CAP = timedelta(seconds=15)
+LOCAL_LIVE_OBSERVATION_CAP = timedelta(seconds=10)
 LOCATION_LIFETIME = timedelta(hours=24)
 CHANNEL_UPDATE_LOCK = 57044090
 
@@ -31,6 +37,58 @@ class SyntheticRecipient(Protocol):
     def now(self) -> datetime: ...
     def accepts(self, channel: Channel, destination: str) -> bool: ...
     def send(self, *, attempt_id: UUID, session_id: UUID, channel: Channel, destination: str, message: str) -> None: ...
+
+
+def _window(env: Mapping[str, str], name: str, floor: timedelta, cap: timedelta) -> timedelta:
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return floor
+    try:
+        seconds = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number of seconds") from None
+    if not math.isfinite(seconds) or not floor.total_seconds() <= seconds <= cap.total_seconds():
+        raise ValueError(f"{name} must be between {floor.total_seconds():g} and {cap.total_seconds():g} seconds")
+    return timedelta(seconds=seconds)
+
+
+def dispatch_windows(recipient: SyntheticRecipient) -> tuple[timedelta, timedelta]:
+    """Challenge lifetime and observation age; only the local-live recipient can widen them."""
+    return (getattr(recipient, "challenge_lifetime", CHALLENGE_LIFETIME),
+            getattr(recipient, "observation_age", OBSERVATION_AGE))
+
+
+@dataclass(frozen=True)
+class LiveEmergencyRecipient:
+    """Real-clock recipient policy that restricts live Resend sends to approved test addresses."""
+
+    allowed_recipients: frozenset[str]
+    challenge_lifetime: timedelta = CHALLENGE_LIFETIME
+    observation_age: timedelta = OBSERVATION_AGE
+
+    @classmethod
+    def from_environment(cls, env: Mapping[str, str]) -> "LiveEmergencyRecipient":
+        raw = env.get("RAFIQ_RESEND_ALLOWED_RECIPIENTS", "")
+        allowed = frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
+        return cls(
+            allowed_recipients=allowed,
+            challenge_lifetime=_window(env, "RAFIQ_EMERGENCY_CHALLENGE_SECONDS", CHALLENGE_LIFETIME,
+                                       LOCAL_LIVE_CHALLENGE_CAP),
+            observation_age=_window(env, "RAFIQ_EMERGENCY_OBSERVATION_SECONDS", OBSERVATION_AGE,
+                                    LOCAL_LIVE_OBSERVATION_CAP),
+        )
+
+    def allows_driver(self, owner: UUID) -> bool:
+        return True
+
+    def now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
+    def accepts(self, channel: Channel, destination: str) -> bool:
+        return channel == "email" and destination.strip().lower() in self.allowed_recipients
+
+    def send(self, *, attempt_id: UUID, session_id: UUID, channel: Channel, destination: str, message: str) -> None:
+        raise RuntimeError("Live emergency alerts require ResendAlert")
 
 
 @dataclass(frozen=True)
@@ -343,7 +401,8 @@ def prepare(connection, owner: UUID, params, target: Target, recipient: Syntheti
     now = recipient.now()
     _, started, stamp, _ = check_target(connection, owner, params, target, recipient)
     challenge = token_urlsafe(32)
-    expires = min(recipient.now() + CHALLENGE_LIFETIME, started + SEQUENCE_LIFETIME)
+    challenge_lifetime, _ = dispatch_windows(recipient)
+    expires = min(recipient.now() + challenge_lifetime, started + SEQUENCE_LIFETIME)
     if expires <= recipient.now():
         raise withheld()
     connection.execute(text("""
@@ -359,10 +418,11 @@ def prepare(connection, owner: UUID, params, target: Target, recipient: Syntheti
     return {"challenge": challenge, "expiresAt": expires}
 
 
-def check_observation(confirmation: Confirmation, now: datetime) -> None:
+def check_observation(confirmation: Confirmation, now: datetime, recipient: SyntheticRecipient) -> None:
+    _, observation_age = dispatch_windows(recipient)
     if (not (confirmation.usableCamera and confirmation.qualifyingDrowsiness
              and confirmation.supervisorAuthorized and confirmation.uncanceled)
-            or not timedelta(0) <= now - confirmation.observedAt <= OBSERVATION_AGE):
+            or not timedelta(0) <= now - confirmation.observedAt <= observation_age):
         raise withheld()
 
 
@@ -371,7 +431,7 @@ def claim(connection, owner: UUID, params, confirmation: Confirmation, recipient
     target = confirmation.target
     choice, _, stamp, plan = check_target(connection, owner, params, target, recipient)
     now = recipient.now()
-    check_observation(confirmation, now)
+    check_observation(confirmation, now, recipient)
     expires = connection.execute(text("""
         DELETE FROM rafiq_fixture.emergency_confirmations
         WHERE digest = :digest AND session_id = :session AND sequence_id = :sequence
@@ -417,7 +477,7 @@ def dispatch(connection, owner: UUID, params, confirmation: Confirmation, attemp
     if disconnected():
         raise withheld()
     checked_at = recipient.now()
-    check_observation(confirmation, checked_at)
+    check_observation(confirmation, checked_at, recipient)
     if checked_at >= expires:
         raise withheld()
     map_url = None

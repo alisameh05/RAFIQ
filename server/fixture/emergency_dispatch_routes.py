@@ -10,11 +10,13 @@ from fixture import emergency_dispatch as dispatch
 from fixture.database import EMERGENCY_REVIEW_SCHEMA_REVISIONS, schema_revision
 from fixture.emergency_contacts import location_sharing_allowed
 from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
+from fixture.resend_alert import ResendAlert
 from fixture.sessions import SessionProblem
 
 
 def register(app, access, recipient: dispatch.SyntheticRecipient, receipts: SyntheticReceipts | None,
-             resend: ResendChannel | None):
+             resend: ResendChannel | None, *, resend_alert: ResendAlert | None = None):
+    resolved_alert = resend.alert if resend is not None else resend_alert
     router = APIRouter(prefix="/api/v1/sessions/{session_id}/emergency")
 
     @router.put("/sequences/{sequence_id}", operation_id="beginEmergencySequence")
@@ -23,7 +25,7 @@ def register(app, access, recipient: dispatch.SyntheticRecipient, receipts: Synt
         with access(request, authorization, session_id, proof.monitoringTabId) as (connection, owner, ref):
             result = dispatch.begin_sequence(connection, owner["id"], dispatch.sequence_parameters(ref, sequence_id),
                                              proof.incidentId, recipient)
-            if resend is not None:
+            if resolved_alert is not None:
                 result["emailLocationEnabled"] = True
             return result
 
@@ -41,7 +43,7 @@ def register(app, access, recipient: dispatch.SyntheticRecipient, receipts: Synt
         with access(request, authorization, session_id, target.monitoringTabId) as (connection, owner, ref):
             result = dispatch.prepare(connection, owner["id"], dispatch.sequence_parameters(ref, target.sequenceId),
                                       target, recipient)
-            if resend is not None and target.channel == "email":
+            if resolved_alert is not None and target.channel == "email":
                 result["locationPermitted"] = location_sharing_allowed(connection, owner["id"])
             return result
 
@@ -52,7 +54,7 @@ def register(app, access, recipient: dispatch.SyntheticRecipient, receipts: Synt
             return from_thread.run(request.is_disconnected)
 
         tab_id = proof.target.monitoringTabId
-        email = resend.alert if resend is not None and proof.target.channel == "email" else None
+        email = resolved_alert if resolved_alert is not None and proof.target.channel == "email" else None
         with access(request, authorization, session_id, tab_id) as (connection, owner, ref):
             if disconnected():
                 raise dispatch.withheld()

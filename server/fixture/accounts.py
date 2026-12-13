@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
+import logging
 import os
 import re
 from typing import Annotated, Literal
@@ -34,6 +35,8 @@ from fixture.personal_overview import PATH as OVERVIEW_PATH, OverviewRequest, ov
 from fixture import benchmark_publication, emergency_dispatch, emergency_dispatch_routes, what_if_routes
 from fixture.study_routes import register as register_study_routes
 from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
+from fixture.resend_alert import ResendAlert
+from fixture.storage import StorageDenied, StorageUnavailable, SupabaseClipStorage
 from fixture.disposition import reaching_disposition
 from fixture.callback import InvalidCallback
 from fixture.clip_playback import get_playback_metadata, list_clips, read_clip_content
@@ -100,19 +103,27 @@ class AccountSettings:
     support_contact: str | None = None
     local_fixture: bool = False
     benchmark_registry: str | None = None
+    local_live: bool = False
+
+    @property
+    def monitoring_enabled(self) -> bool:
+        return self.local_fixture or self.local_live
 
     @classmethod
     def from_environment(cls, env: Mapping[str, str]):
-        local_fixture = env.get("RAFIQ_MODE") == "local-fixture"
+        mode = env.get("RAFIQ_MODE")
+        local_fixture = mode == "local-fixture"
+        local_live = mode == "local-live"
+        local_mode = local_fixture or local_live
         web_origin = env.get("RAFIQ_WEB_ORIGIN", "")
-        if web_origin != "http://127.0.0.1:3000" or not local_fixture:
+        if web_origin != "http://127.0.0.1:3000" or not local_mode:
             web_origin = https_origin(web_origin)
         issuer = https_origin(env.get("CLERK_ISSUER", ""))
         secret = env.get("CLERK_SECRET_KEY", "")
         required_version = env.get("RAFIQ_CONTROLLED_USE_VERSION", "")
         if not secret.startswith(("sk_test_", "sk_live_")) or not 1 <= len(required_version) <= 64:
             raise ValueError("Account entry requires Clerk credentials and the controlled-use version")
-        if local_fixture and not secret.startswith("sk_test_"):
+        if local_mode and not secret.startswith("sk_test_"):
             raise ValueError("Local account entry requires a Clerk development instance")
         support_contact = env.get("RAFIQ_SUPPORT_CONTACT") or None
         if support_contact and not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9.-]{1,189}", support_contact):
@@ -120,7 +131,7 @@ class AccountSettings:
         benchmark_registry = env.get("RAFIQ_BENCHMARK_REGISTRY") or None
         return cls(web_origin, issuer, verification_key(env.get("CLERK_JWT_KEY", "")), secret,
                    required_version, support_contact, local_fixture=local_fixture,
-                   benchmark_registry=benchmark_registry)
+                   benchmark_registry=benchmark_registry, local_live=local_live)
 
 
 class Account(BaseModel):
@@ -350,11 +361,19 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                        synthetic_recipient: emergency_dispatch.SyntheticRecipient | None = None,
                        synthetic_receipts: SyntheticReceipts | None = None,
                        resend_channel: ResendChannel | None = None,
+                       resend_alert: ResendAlert | None = None,
+                       live_recipient: emergency_dispatch.SyntheticRecipient | None = None,
+                       clip_storage: SupabaseClipStorage | None = None,
                        chat_adapter: ChatProviderAdapter | None = None,
                        admin_engines: AdminEngines | None = None,
+                       managed_clients: tuple[httpx.Client, ...] = (),
                        on_admin_lifecycle_change: Callable[[UUID, str, Literal["suspend", "reinstate"]], None] | None = None):
-    dispatch_fixture = synthetic_recipient if settings.local_fixture else None
-    dispatch_revisions = (RESEND_SCHEMA_REVISIONS if resend_channel is not None
+    dispatch_recipient = (
+        synthetic_recipient if settings.local_fixture
+        else (live_recipient if settings.local_live else None)
+    )
+    active_resend_alert = resend_channel.alert if resend_channel is not None else resend_alert
+    dispatch_revisions = (RESEND_SCHEMA_REVISIONS if active_resend_alert is not None
                           else EMERGENCY_OUTCOMES_SCHEMA_REVISIONS)
     resolved_chat_adapter = resolve_chat_adapter(chat_adapter, local_fixture=settings.local_fixture)
     chat_credential_key = derive_credential_key(
@@ -364,13 +383,17 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        if provider is not None:
-            app.state.clerk = provider
-            yield
-        else:
-            with httpx.Client(base_url=CLERK_API, timeout=4, trust_env=False) as clerk:
-                app.state.clerk = clerk
+        try:
+            if provider is not None:
+                app.state.clerk = provider
                 yield
+            else:
+                with httpx.Client(base_url=CLERK_API, timeout=4, trust_env=False) as clerk:
+                    app.state.clerk = clerk
+                    yield
+        finally:
+            for client in managed_clients:
+                client.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(CORSMiddleware, allow_origins=[settings.web_origin], allow_methods=["GET", "PATCH", "PUT", "POST", "DELETE"],
@@ -665,11 +688,11 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         except ValueError:
             raise AccountProblem(404, "resource_unavailable", "Session unavailable") from None
 
-    def require_fixture_monitoring() -> None:
-        if not settings.local_fixture:
+    def require_monitoring() -> None:
+        if not settings.monitoring_enabled:
             raise AccountProblem(503, "monitoring_unavailable", "Monitoring is currently unavailable")
 
-    if dispatch_fixture is not None:
+    if dispatch_recipient is not None:
         @contextmanager
         def dispatch_access(request: Request, authorization: str | None, session_id: str,
                             tab_id: UUID | None = None):
@@ -678,7 +701,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                                 supported_revisions=dispatch_revisions) as (connection, row, conditions):
                 require_account_conditions(row, conditions)
                 reference = session_reference(session_id)
-                if not dispatch_fixture.allows_driver(row["id"]):
+                if not dispatch_recipient.allows_driver(row["id"]):
                     raise emergency_dispatch.missing()
                 if tab_id is None:
                     owned_session(connection, row["id"], reference)
@@ -686,7 +709,10 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                     emergency_dispatch.require_active_tab(connection, row["id"], reference, identity.session_id, tab_id)
                 yield connection, row, reference
 
-        emergency_dispatch_routes.register(app, dispatch_access, dispatch_fixture, synthetic_receipts, resend_channel)
+        emergency_dispatch_routes.register(
+            app, dispatch_access, dispatch_recipient, synthetic_receipts, resend_channel,
+            resend_alert=active_resend_alert,
+        )
 
     @app.put("/api/v1/sessions/{session_id}", operation_id="startSession")
     def put_session(session_id: str, start: StartSession, request: Request,
@@ -696,9 +722,9 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
             reference = session_reference(session_id)
-            require_fixture_monitoring()
+            require_monitoring()
             session, created = admit_session(connection, row["id"], reference, start)
-            if (created and dispatch_fixture and dispatch_fixture.allows_driver(row["id"])
+            if (created and dispatch_recipient and dispatch_recipient.allows_driver(row["id"])
                     and start.readiness.operatingMode == "supervised"
                     and schema_revision(connection, "api") in dispatch_revisions):
                 emergency_dispatch.admit_dispatch(connection, reference, identity.session_id)
@@ -716,10 +742,25 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
     @app.delete("/api/v1/sessions/{session_id}", operation_id="deleteSession", status_code=204)
     def remove_session(session_id: str, request: Request, authorization: Annotated[str | None, Header()] = None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
+        reference = session_reference(session_id)
+        owner_id: UUID | None = None
+        clip_ids: list[UUID] = []
         with account_access(engine, identity, settings, supported_revisions=DATA_LIFECYCLE_SCHEMA_REVISIONS,
                             exclusive=True) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            delete_session(connection, row["id"], session_reference(session_id))
+            owner_id = row["id"]
+            if clip_storage is not None:
+                clip_ids = list(connection.execute(text("""
+                    SELECT id FROM rafiq_fixture.clips
+                    WHERE driver_id = :owner AND session_id = :session_id AND deleted_at IS NULL
+                """), {"owner": owner_id, "session_id": reference}).scalars().all())
+            delete_session(connection, owner_id, reference)
+        if clip_storage is not None and owner_id is not None:
+            for clip_ref in clip_ids:
+                try:
+                    clip_storage.delete_clip(owner_id, reference, clip_ref)
+                except (StorageDenied, StorageUnavailable):
+                    logging.getLogger(__name__).warning("Deferred storage purge for deleted session clip %s", clip_ref)
         return Response(status_code=204)
 
     @app.get("/api/v1/sessions/{session_id}/deletion", operation_id="getSessionDeletion")
@@ -746,9 +787,9 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         except ValueError:
             raise AccountProblem(404, "resource_unavailable", "Device key unavailable") from None
 
-    def require_fixture_key_access(connection: Connection, owner: UUID, key_id: UUID,
-                                   *, device_id: UUID | None = None) -> None:
-        if settings.local_fixture:
+    def require_key_access(connection: Connection, owner: UUID, key_id: UUID,
+                           *, device_id: UUID | None = None) -> None:
+        if settings.monitoring_enabled:
             return
         # Preserve neutral ownership errors without loading wrapped key material.
         bound_device = connection.execute(text("""
@@ -756,13 +797,13 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         """), {"id": key_id, "owner": owner}).scalar_one_or_none()
         if bound_device is None or (device_id is not None and bound_device != device_id):
             raise AccountProblem(404, "resource_unavailable", "Device key unavailable")
-        require_fixture_monitoring()
+        require_monitoring()
 
     def store_bound_key(wrapped: WrappedKey, request: Request, authorization: str | None):
         identity = verified_identity(authorization, settings, request.app.state.clerk)
         with account_access(engine, identity, settings,
                             supported_revisions=SYNC_SCHEMA_REVISIONS) as (connection, row, _):
-            require_fixture_monitoring()
+            require_monitoring()
             return store_device_key(connection, row["id"], wrapped)
 
     def unwrap_bound_key(unwrap: KeyUnwrap, request: Request, authorization: str | None):
@@ -770,7 +811,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         with account_access(engine, identity, settings,
                             supported_revisions=SYNC_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            require_fixture_key_access(connection, row["id"], unwrap.keyId, device_id=unwrap.deviceId)
+            require_key_access(connection, row["id"], unwrap.keyId, device_id=unwrap.deviceId)
             return unwrap_device_key(connection, row["id"], unwrap)
 
     def read_bound_key(key_id: str, request: Request, authorization: str | None, *, device_id: UUID | None = None):
@@ -778,7 +819,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         with account_access(engine, identity, settings,
                             supported_revisions=SYNC_SCHEMA_REVISIONS) as (connection, row, _):
             reference = key_reference(key_id)
-            require_fixture_key_access(connection, row["id"], reference, device_id=device_id)
+            require_key_access(connection, row["id"], reference, device_id=device_id)
             stored = device_key(connection, row["id"], reference)
             if device_id is not None and stored["deviceId"] != str(device_id):
                 raise AccountProblem(404, "resource_unavailable", "Device key unavailable")
@@ -884,7 +925,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         with playback_access(request, authorization) as (connection, owner):
             ranges = request.headers.getlist("range")
             content, headers, status = read_clip_content(connection, owner, session_reference(clip_id),
-                                                         ",".join(ranges) if ranges else None)
+                                                         ",".join(ranges) if ranges else None,
+                                                         storage=clip_storage)
         return Response(content, headers=headers, status_code=status, media_type="video/webm")
 
     @app.put("/api/v1/clips/{clip_id}", operation_id="registerClip")
@@ -898,7 +940,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         with account_access(engine, identity, settings,
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            require_fixture_monitoring()
+            require_monitoring()
             clip, created = register_clip(connection, row["id"], reference, registration)
         return JSONResponse(clip, status_code=201 if created else 200)
 
@@ -930,10 +972,18 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             reference = UUID(clip_id)
         except ValueError:
             raise AccountProblem(404, "resource_unavailable", "Clip unavailable") from None
+        owner_id: UUID | None = None
+        deleted_session_id: UUID | None = None
         with account_access(engine, identity, settings,
                             supported_revisions=DATA_LIFECYCLE_SCHEMA_REVISIONS, exclusive=True) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            delete_clip(connection, row["id"], reference)
+            owner_id = row["id"]
+            deleted_session_id = delete_clip(connection, owner_id, reference)
+        if clip_storage is not None and owner_id is not None and deleted_session_id is not None:
+            try:
+                clip_storage.delete_clip(owner_id, deleted_session_id, reference)
+            except (StorageDenied, StorageUnavailable):
+                logging.getLogger(__name__).warning("Deferred storage purge for deleted clip %s", reference)
         return Response(status_code=204)
 
     @app.get("/api/v1/clips/{clip_id}/deletion", operation_id="getClipDeletion")
@@ -953,7 +1003,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             reference = UUID(clip_id)
         except ValueError:
             raise AccountProblem(404, "resource_unavailable", "Clip unavailable") from None
-        require_fixture_monitoring()
+        require_monitoring()
         data = bytearray()
         async for chunk in request.stream():
             data.extend(chunk)
@@ -965,7 +1015,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             require_account_conditions(row, conditions)
             try:
                 return upload_clip(connection, row["id"], reference,
-                                   request.headers.get("content-type", ""), bytes(data))
+                                   request.headers.get("content-type", ""), bytes(data),
+                                   storage=clip_storage)
             except ClipProblem as error:
                 if not error.committed_outcome:
                     raise
@@ -1240,9 +1291,12 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             accepted = require_account_conditions(row, conditions)
             context = session_context(connection, row["id"], accepted.version, session_reference(sessionId), destination)
-            if (dispatch_fixture and dispatch_fixture.allows_driver(row["id"])
+            if (dispatch_recipient and dispatch_recipient.allows_driver(row["id"])
                     and schema_revision(connection, "api") in dispatch_revisions):
-                context.syntheticDispatch = True
+                if settings.local_fixture:
+                    context.syntheticDispatch = True
+                elif settings.local_live:
+                    context.emergencyDispatch = True
             return context
 
     @app.get("/api/v1/account/controlled-use", operation_id="getControlledUse", response_model=Conditions)
@@ -1382,12 +1436,47 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
 
 def from_environment():
     settings = AccountSettings.from_environment(os.environ)
-    instance = os.environ.get("CLERK_INSTANCE_ID")
-    signing = os.environ.get("CLERK_WEBHOOK_SIGNING_SECRET")
-    callback_url = os.environ.get("RAFIQ_CALLBACK_DATABASE_URL")
-    if any((instance, signing, callback_url)) and not all((instance, signing, callback_url)):
+    instance = os.environ.get("CLERK_INSTANCE_ID") or None
+    signing = os.environ.get("CLERK_WEBHOOK_SIGNING_SECRET") or None
+    resend_signing = os.environ.get("RESEND_WEBHOOK_SIGNING_SECRET") or None
+    callback_url = os.environ.get("RAFIQ_CALLBACK_DATABASE_URL") or None
+    if any((instance, signing)) and not all((instance, signing, callback_url)):
         raise ValueError("Clerk callback requires an instance ID, signing secret and database connection")
-    callback = ClerkCallback(engine_for("callback"), instance, signing) if instance and signing else None
+    if resend_signing and not callback_url:
+        raise ValueError("Resend callback requires a signing secret and callback database connection")
+    if callback_url and not any((instance, signing, resend_signing)):
+        raise ValueError("Callback database connection requires Clerk or Resend webhook configuration")
+    callback_engine = engine_for("callback") if callback_url else None
+    callback = ClerkCallback(callback_engine, instance, signing) if instance and signing and callback_engine else None
+    clip_storage = None
+    live_recipient = None
+    resend_alert = None
+    resend_channel = None
+    managed_clients: list[httpx.Client] = []
+    if settings.local_live:
+        storage_client = httpx.Client(timeout=15.0, follow_redirects=False, trust_env=False)
+        try:
+            clip_storage = SupabaseClipStorage.from_environment(os.environ, client=storage_client)
+            if clip_storage is None:
+                raise ValueError("local-live mode requires RAFIQ_SUPABASE_URL and RAFIQ_SUPABASE_SECRET_KEY")
+        except Exception:
+            storage_client.close()
+            raise
+        managed_clients.append(storage_client)
+        resend_key = os.environ.get("RESEND_API_KEY", "").strip()
+        if resend_key or resend_signing:
+            resend_from = os.environ.get("RAFIQ_RESEND_FROM", "").strip()
+            if not resend_key or not resend_from:
+                for client in managed_clients:
+                    client.close()
+                raise ValueError("Live Resend dispatch requires RESEND_API_KEY and RAFIQ_RESEND_FROM")
+            resend_subject = os.environ.get("RAFIQ_RESEND_SUBJECT", "RAFIQ drowsiness alert").strip()
+            resend_client = httpx.Client(timeout=5.0, trust_env=False)
+            managed_clients.append(resend_client)
+            resend_alert = ResendAlert(resend_client, resend_key, resend_from, resend_subject or "RAFIQ drowsiness alert")
+            live_recipient = emergency_dispatch.LiveEmergencyRecipient.from_environment(os.environ)
+            if resend_signing and callback_engine is not None:
+                resend_channel = ResendChannel(resend_alert, callback_engine, resend_signing)
     qualified = {
         item.strip()
         for item in os.environ.get("RAFIQ_LOCAL_CHAT_QUALIFIED", "").split(",")
@@ -1404,4 +1493,6 @@ def from_environment():
         else None
     )
     return create_account_app(settings, engine_for("api"), callback=callback, chat_adapter=chat_adapter,
-                              admin_engines=admin_engines)
+                              admin_engines=admin_engines, clip_storage=clip_storage,
+                              live_recipient=live_recipient, resend_alert=resend_alert,
+                              resend_channel=resend_channel, managed_clients=tuple(managed_clients))
