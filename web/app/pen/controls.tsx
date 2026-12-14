@@ -63,20 +63,25 @@ export function AnimatedTabs(props: TabsProps) {
 }
 
 type Panel = { children: ReactNode; label: string };
-type DisclosureProps = Panel & {
+type DisclosureProps = {
+  children: ReactNode;
+  label: ReactNode;
+  /** Optional button content while expanded, such as "Hide evidence". */
+  expandedLabel?: ReactNode;
   chevron?: ReactNode;
   triggerClassName?: string;
   panelClassName?: string;
 };
 
 export function AnimatedDisclosure({
-  label, children, chevron = false, triggerClassName = '', panelClassName = '',
+  label, expandedLabel, children, chevron = false, triggerClassName = '', panelClassName = '',
 }: DisclosureProps) {
   const [expanded, setExpanded] = useState(false);
   const calm = useCalmMotion();
   const id = useId();
   const builtInChevron = chevron === true;
   const customChevron = typeof chevron === 'boolean' || chevron == null ? null : chevron;
+  const shown = expanded && expandedLabel !== undefined ? expandedLabel : label;
   const triggerClasses = builtInChevron
     ? `${styles.disclosureTrigger} ${triggerClassName}`.trim()
     : `${triggerClassName ? '' : styles.action} ${triggerClassName}`.trim();
@@ -87,7 +92,7 @@ export function AnimatedDisclosure({
         fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <path d="m9 18 6-6-6-6" />
       </svg>}
-      {customChevron ? <><span>{label}</span>{customChevron}</> : label}
+      {customChevron ? <><span>{shown}</span>{customChevron}</> : shown}
     </button>
     <motion.div id={id} initial={false} inert={!expanded} className={`${styles.disclosure} ${panelClassName}`.trim()}
       animate={{ height: expanded ? 'auto' : 0, opacity: expanded ? 1 : 0 }}
