@@ -2,6 +2,7 @@
 
 import Image from 'next/image';
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { MagneticButton } from '../pen';
 import type { LandingFilmAssets } from './film-config';
 
 type Failure = 'video' | 'captions' | 'timeout' | 'poster-unavailable';
@@ -154,9 +155,11 @@ export function LandingFilm({ assets }: { assets: LandingFilmAssets }) {
         className={state === 'ready' ? 'landing-film-announcement' : 'landing-film-status'}>{filmStatus[state]}</p>
       {state === 'poster' && (
         <div className="landing-film-screen">
-          <Image src={assets.poster} width={1344} height={693} alt="" unoptimized onError={() => fail('poster-unavailable')} />
-          <button ref={action} type="button" className="landing-button landing-film-play"
-            onClick={() => show('loading')}>Play the RAFIQ film</button>
+          <Image src={assets.poster} width={1344} height={693} alt="" loading="eager" unoptimized onError={() => fail('poster-unavailable')} />
+          <MagneticButton ref={action} className="landing-cta-secondary landing-film-play"
+            onClick={() => show('loading')}>
+            <span aria-hidden="true">▷</span> Play the RAFIQ film
+          </MagneticButton>
         </div>
       )}
       {playerOpen && (

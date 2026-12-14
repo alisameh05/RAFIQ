@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { expectPenLayout } from './pen-fidelity';
 
 const pending = process.env.RAFIQ_LANDING_PENDING_ORIGIN;
 const enabled = process.env.RAFIQ_LANDING_ENABLED_ORIGIN;
@@ -169,3 +170,122 @@ test.describe('static HTML', () => {
     await expect(page.getByRole('banner').getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/sign-in');
   });
 });
+
+test('P01 matches Pen tokens, animated RafiqLogo, and reflows across 1440/1024/390/320, short viewports, and 200% zoom',
+  async ({ page }, testInfo) => {
+    test.skip(!pending, 'Requires the pending account-entry app.');
+    const externalFonts: string[] = [];
+    page.on('request', request => {
+      if (request.resourceType() === 'font' && new URL(request.url()).origin !== pending) {
+        externalFonts.push(request.url());
+      }
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(pending!);
+    const landing = page.locator('.landing');
+    await expectPenLayout(page, landing, testInfo);
+    expect(externalFonts).toEqual([]);
+
+    const nav = page.locator('.landing-nav');
+    expect((await nav.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(76);
+    const logo = page.getByRole('banner').getByRole('img', { name: 'RAFIQ' });
+    await expect(logo.locator('mask')).toHaveCount(5);
+    await expect.poll(() => logo.evaluate(svg => svg.getAnimations({ subtree: true })
+      .filter(animation => animation.effect?.getTiming().duration === 4000).length)).toBe(2);
+
+    // Short desktop viewport (max-height: 470px) collapses sticky stories cleanly.
+    await page.setViewportSize({ width: 1440, height: 460 });
+    await expect(page.locator('.landing-story')).toHaveAttribute('data-story-mode', 'static');
+    await expect(page.locator('.landing-agent')).toHaveAttribute('data-agent-mode', 'static');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
+    // Reduced motion collapses logo animation and sticky scroll choreography.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(logo.locator('mask')).toHaveCount(0);
+    await expect(page.locator('.landing-story')).toHaveAttribute('data-story-mode', 'static');
+    await expect(page.locator('.landing-agent')).toHaveAttribute('data-agent-mode', 'static');
+    await expect(page.locator('[data-story-iris]')).toBeHidden();
+  });
+
+test('P01 runs 340svh lens iris-zoom, 480svh GSAP 3-chapter choreography, and GLB-to-turntable fallback',
+  async ({ page }, testInfo) => {
+    test.skip(!pending, 'Requires the pending account-entry app.');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(pending!);
+
+    const story = page.locator('.landing-story');
+    await expect(story).toHaveAttribute('data-story-mode', 'motion');
+    const storyHeight = await story.evaluate(node => node.getBoundingClientRect().height);
+    expect(storyHeight).toBeGreaterThanOrEqual(3000);
+
+    const intro = page.locator('[data-story-intro]');
+    const lens = page.locator('[data-story-lens]');
+    const iris = page.locator('[data-story-iris]');
+    const warning = page.locator('[data-story-warning]');
+    const obstructed = page.locator('[data-story-obstructed]');
+    const pause = page.locator('[data-story-pause]');
+
+    await expect(intro).toHaveCSS('opacity', '1');
+    await expect(warning).toHaveCSS('opacity', '0');
+
+    const scrollSection = (locator: ReturnType<typeof page.locator>, fraction: number) =>
+      locator.evaluate((node, progress) => {
+        const rect = node.getBoundingClientRect();
+        const top = rect.top + window.scrollY;
+        const travel = rect.height - window.innerHeight;
+        window.scrollTo({ top: top + progress * travel, behavior: 'instant' });
+      }, fraction);
+
+    // Scroll to 61% of the 340svh story: intro faded, lens scaled ~1.19x, iris open, warning visible.
+    await scrollSection(story, 0.61);
+    await expect.poll(async () => Number(await intro.evaluate(el => getComputedStyle(el).opacity))).toBeLessThan(0.05);
+    await expect(intro).toHaveJSProperty('inert', true);
+    await expect.poll(async () => {
+      const transform = await lens.evaluate(el => getComputedStyle(el).transform);
+      const match = /^matrix\(([^,]+)/.exec(transform);
+      return match ? Number(match[1]) : 0;
+    }).toBeGreaterThan(1.16);
+    await expect(iris).toHaveCSS('visibility', 'visible');
+    await expect.poll(async () => Number(await warning.evaluate(el => getComputedStyle(el).opacity))).toBeGreaterThan(0.95);
+    await expect.poll(async () => Number(await pause.evaluate(el => getComputedStyle(el).opacity))).toBeLessThan(0.05);
+    await page.screenshot({ path: testInfo.outputPath('p01-lens-warning.png') });
+
+    // Scroll to 90% of the 340svh story: warning faded, obstructed image crossfaded, pause badge visible.
+    await scrollSection(story, 0.9);
+    await expect.poll(async () => Number(await warning.evaluate(el => getComputedStyle(el).opacity))).toBeLessThan(0.05);
+    await expect.poll(async () => Number(await obstructed.evaluate(el => getComputedStyle(el).opacity))).toBeGreaterThan(0.95);
+    await expect.poll(async () => Number(await pause.evaluate(el => getComputedStyle(el).opacity))).toBeGreaterThan(0.95);
+
+    // 480svh GSAP ScrollTrigger 3-chapter agent stage.
+    const agent = page.locator('.landing-agent');
+    await expect(agent).toHaveAttribute('data-agent-mode', 'motion');
+    const agentHeight = await agent.evaluate(node => node.getBoundingClientRect().height);
+    expect(agentHeight).toBeGreaterThanOrEqual(4200);
+
+    // Scroll into Chapter 0, 1, 2 and verify GSAP ScrollTrigger updates active chapter + Miibot renders.
+    const stage = page.locator('.landing-miibot-stage');
+    await scrollSection(agent, 0.17);
+    await expect(agent).toHaveAttribute('data-agent-chapter', '0');
+    await expect(page.getByRole('button', { name: 'Session', exact: true })).toHaveAttribute('aria-current', 'step');
+    await expect(stage).toHaveAttribute('data-motion', 'ready', { timeout: 15_000 });
+    await expect(stage).toHaveAttribute('data-renderer', /^(webgl|turntable)$/);
+    await expect(page.getByRole('status', { name: 'Loading Miibot' })).toHaveCount(0);
+
+    await scrollSection(agent, 0.55);
+    await expect(agent).toHaveAttribute('data-agent-chapter', '1');
+    await expect(page.getByRole('button', { name: 'Trends', exact: true })).toHaveAttribute('aria-current', 'step');
+
+    await scrollSection(agent, 0.92);
+    await expect(agent).toHaveAttribute('data-agent-chapter', '2');
+    await expect(page.getByRole('button', { name: 'Report', exact: true })).toHaveAttribute('aria-current', 'step');
+    await page.screenshot({ path: testInfo.outputPath('p01-agent-report.png') });
+
+    // Verify automatic GLB failure -> 120-frame WebP turntable fallback.
+    await page.route('**/pen/miibot_3d_model.glb', route => route.abort());
+    await page.reload();
+    await scrollSection(agent, 0.17);
+    await expect(stage).toHaveAttribute('data-motion', 'ready', { timeout: 10_000 });
+    await expect(stage).toHaveAttribute('data-renderer', 'turntable');
+  });

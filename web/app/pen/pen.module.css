@@ -1,10 +1,16 @@
 .action, .badge, .tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--rafiq-spacing-sm);
+  max-width: 100%;
   border: 1px solid transparent;
   border-radius: var(--rafiq-radius-pill);
   padding: var(--rafiq-spacing-base) var(--rafiq-spacing-md);
   font: 600 1rem/1.25 var(--rafiq-font);
   background: var(--rafiq-primary);
   color: var(--rafiq-canvas);
+  text-decoration: none;
 }
 .action, .tabs button { min-height: 44px; cursor: pointer; }
 .action:disabled { cursor: default; opacity: .65; }
@@ -62,6 +68,14 @@
 .pill { position: absolute; inset: 0; z-index: -1; background: var(--rafiq-surface-active); border-radius: var(--rafiq-radius-nav); }
 .disclosure { overflow: clip; }
 .disclosure > button { margin: var(--rafiq-spacing-sm); }
+.dialogHead { display: flex; justify-content: flex-end; margin-block-end: var(--rafiq-spacing-md); }
+.dialogEyebrow {
+  margin: 0 0 var(--rafiq-spacing-xs);
+  color: var(--rafiq-stone);
+  font: 0.8rem/1.5 var(--rafiq-mono);
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+}
 
 .badge { display: inline-block; padding: 4px 10px; background: var(--rafiq-surface-recessed); color: var(--rafiq-lime); font-size: .875rem; }
 .banner { background: var(--rafiq-surface-info); color: var(--rafiq-cyan-soft); border-radius: var(--rafiq-radius-control); }
