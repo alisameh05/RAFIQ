@@ -36,9 +36,12 @@ export function PenPreview() {
         <BorderBeamCard>
           <header>
             <ShimmerButton onClick={() => setBusy(!busy)}>{busy ? 'Finish' : 'Restart'}</ShimmerButton>
-            <CompactArcLoader active={busy} label="Syncing" />
+            {busy && <span>Syncing <CompactArcLoader label="Syncing" /></span>}
           </header>
-          <FaceScannerLoader active={busy} label="Scanning" />
+          {busy && <div className={styles.scan}>
+            <FaceScannerLoader label="Scanning" />
+            Scanning
+          </div>}
           {busy ? <Skeleton /> : <Banner>Ready</Banner>}
         </BorderBeamCard>
         <SpotlightCard>
@@ -49,8 +52,8 @@ export function PenPreview() {
         </SpotlightCard>
       </div>
       <SafetyMotionGuard>
-        <Banner warning>Observation paused</Banner>
-        <div role="timer"><NumberTicker value={12} /></div>
+        <Banner warning><span aria-hidden>Ⅱ </span>Observation paused</Banner>
+        <div>Countdown example · <span role="timer"><NumberTicker value={12} /></span> seconds</div>
       </SafetyMotionGuard>
       <RafiqLogo variant="static" />
     </main>

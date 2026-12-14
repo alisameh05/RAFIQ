@@ -81,7 +81,7 @@
   font: 600 clamp(14px, 4vw, 20px) var(--rafiq-mono);
   letter-spacing: 1.15em;
   padding-inline: .6em 0;
-  width: min(10.65em, 100%);
+  width: min(calc(10.5em + 2px), 100%);
   background: repeating-linear-gradient(to right, var(--rafiq-surface-alt) 0 1.7em, var(--rafiq-border-strong) 1.7em 1.75em);
 }
 .scroll { overflow-x: auto; }

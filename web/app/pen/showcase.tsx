@@ -73,8 +73,8 @@ export function NumberTicker({ value, decimals = 0 }: { value: number; decimals?
   const number = useSpring(0, { stiffness: 115, damping: 24 });
   const display = useTransform(number, n => n.toFixed(decimals));
   useEffect(() => {
-    if (calm) number.jump(value);
-    else number.set(value);
+    if (!calm) number.set(value);
+    else number.stop();
   }, [calm, number, value]);
   return <span className={styles.number}>
     {calm ? value.toFixed(decimals) : <>
@@ -86,7 +86,7 @@ export function NumberTicker({ value, decimals = 0 }: { value: number; decimals?
 
 export function StaggerRow({ children, index = 0 }: Content & { index?: number }) {
   const calm = useCalmMotion();
-  return <motion.li key={String(calm)} initial={calm ? false : { opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }}
+  return <motion.li initial={false} animate={calm ? { opacity: 1, y: 0 } : { opacity: [0, 1], y: [5, 0] }}
     transition={{ duration: calm ? 0 : .2, delay: calm ? 0 : Math.min(index, 8) * .04 }}>
     {children}
   </motion.li>;

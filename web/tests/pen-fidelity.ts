@@ -19,12 +19,16 @@ export async function expectPenLayout(page: Page, root: Locator, info: TestInfo)
       await page.setViewportSize({ width, height: 900 });
       await expectNoOverflow(page);
       if (width === 1440 || width === 390) {
-        await info.attach('pen-' + width, {
-          body: await page.screenshot({ fullPage: true, animations: 'disabled' }),
-          contentType: 'image/png',
-        });
+        const path = info.outputPath('pen-' + width + '.png');
+        await page.screenshot({ path, fullPage: true, animations: 'disabled' });
+        await info.attach('pen-' + width, { path, contentType: 'image/png' });
       }
     }
+    // 200% desktop zoom halves the CSS viewport for media queries. Also exercise
+    // root zoom separately to cover scaled content and fixed-size children.
+    await page.setViewportSize({ width: 720, height: 450 });
+    expect(await page.evaluate(() => matchMedia('(max-width: 720px)').matches)).toBe(true);
+    await expectNoOverflow(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     const zoom = await page.addStyleTag({ content: 'html { zoom: 200% !important; }' });
     try {

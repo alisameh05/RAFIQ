@@ -17,7 +17,11 @@ export function useCalmMotion() {
   const safety = useContext(SafetyContext);
   const reduced = useReducedMotion();
   // Keep server output static and handle preference changes during a session.
-  const calm = useSyncExternalStore(subscribe, () => window.matchMedia?.(preference).matches ?? reduced ?? true, () => true);
+  const calm = useSyncExternalStore(
+    subscribe,
+    () => window.matchMedia?.(preference).matches ?? reduced ?? true,
+    () => true,
+  );
   return safety || calm;
 }
 

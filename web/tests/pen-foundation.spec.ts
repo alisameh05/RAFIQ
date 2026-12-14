@@ -6,7 +6,7 @@ test.skip(process.env.RAFIQ_LANDING_LOCAL !== '1', 'Uses the local-only Next fix
 test('Pen foundations reflow with local type, instantaneous warnings and static reduced motion', async ({ page }, info) => {
   const externalFonts: string[] = [];
   page.on('request', request => {
-    if (request.resourceType() === 'font' && new URL(request.url()).origin !== new URL(page.url()).origin) {
+    if (request.resourceType() === 'font' && new URL(request.url()).origin !== process.env.RAFIQ_LANDING_PENDING_ORIGIN) {
       externalFonts.push(request.url());
     }
   });
@@ -21,12 +21,23 @@ test('Pen foundations reflow with local type, instantaneous warnings and static 
 
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await expectLoaders(scanner, arc, 'playing');
+  const logo = page.getByRole('img', { name: 'RAFIQ' }).first();
+  await expect(logo.locator('mask')).toHaveCount(5);
+  await expect(logo.locator('mask path').last()).toHaveCSS('animation-delay', '0.68s');
+  await expect.poll(() => logo.evaluate(svg => svg.getAnimations({ subtree: true })
+    .filter(animation => animation.effect?.getTiming().duration === 4000).length)).toBe(2);
   await expectSafetyCalm(page.locator('[data-safety-calm]'));
   await expect(page.getByRole('timer')).toHaveText('12');
   const stop = page.getByRole('button', { name: 'Finish' });
   await stop.click();
   await expectLoaders(scanner, arc, 'done');
-  await expect(page.getByRole('button', { name: 'Restart' })).toBeFocused();
+  const restart = page.getByRole('button', { name: 'Restart' });
+  await expect(restart).toBeFocused();
+  await restart.click();
+  await expectLoaders(scanner, arc, 'playing');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expectLoaders(scanner, arc, 'static');
+  await expect(logo.locator('mask')).toHaveCount(0);
 });
 
 test('keyboard operation and focus return survive showcase transitions', async ({ page }) => {
