@@ -1569,6 +1569,15 @@
 }
 
 /* ==================== RESPONSIVE REFLOW (1024 / 768 / 390 / 320 / 200% zoom) ==================== */
+@media (max-width: 1199px) {
+  .pen-settings-layout,
+  .pen-settings-layout[data-pen-section="emergency-contacts"],
+  .pen-settings-layout[data-pen-section="privacy"] {
+    grid-template-columns: minmax(0, 192px) minmax(0, 1fr);
+    gap: 24px;
+  }
+}
+
 @media (max-width: 960px) {
   .pen-settings-page .emergency-settings {
     grid-template-columns: minmax(0, 1fr);
