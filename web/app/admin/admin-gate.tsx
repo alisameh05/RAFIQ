@@ -1,7 +1,9 @@
 'use client';
 
 import { useAuth, useClerk, useSignIn, useUser } from '@clerk/nextjs';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Banner, CompactArcLoader, FaceScannerLoader, ShimmerButton, SpotlightCard } from '../pen';
+import { useCalmMotion } from '../pen/safety';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
@@ -172,9 +174,10 @@ function AdminSignedOutView({ invitationToken }: { invitationToken?: string }) {
         {invitationToken ? ' Sign in with the email that received the invitation.' : ''}
       </p>
       <p className="admin-status" role="status">
+        {signInPending && <span aria-hidden><CompactArcLoader /></span>}
         {signInPending}
       </p>
-      <form method="post" onSubmit={submitStaffSignIn}>
+      <form className="admin-signin" method="post" onSubmit={submitStaffSignIn}>
         <label htmlFor="admin-sign-in-email">Email address</label>
         <input
           id="admin-sign-in-email"
@@ -211,9 +214,9 @@ function AdminSignedOutView({ invitationToken }: { invitationToken?: string }) {
           </p>
         )}
         <div className="admin-actions">
-          <button type="submit" className="admin-btn" disabled={Boolean(signInPending)}>
+          <ShimmerButton type="submit" className="admin-btn" disabled={Boolean(signInPending)}>
             Sign in
-          </button>
+          </ShimmerButton>
         </div>
       </form>
     </AdminPreAuthShell>
@@ -221,11 +224,11 @@ function AdminSignedOutView({ invitationToken }: { invitationToken?: string }) {
 }
 
 function AdminInviteCue({ state }: { state: 'checking' | 'eligible' }) {
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useCalmMotion();
   const duration = reducedMotion ? 0 : 0.14;
   return (
     <span className="admin-cue-frame" aria-hidden="true">
-      <AnimatePresence mode="wait" initial={false}>
+      <AnimatePresence initial={false}>
         <motion.span
           key={state}
           className="admin-cue-glyph"
@@ -234,7 +237,7 @@ function AdminInviteCue({ state }: { state: 'checking' | 'eligible' }) {
           exit={{ opacity: 0 }}
           transition={{ duration, ease: 'easeOut' }}
         >
-          {state === 'checking' ? <span className="admin-arc" /> : '✓'}
+          {state === 'checking' ? <CompactArcLoader /> : '✓'}
         </motion.span>
       </AnimatePresence>
     </span>
@@ -576,9 +579,9 @@ function AdminSignedInGate({
           Checking admin access…
         </p>
         {entryError && (
-          <div className="admin-panel" role="alert">
+          <Banner warning>
             <p>{entryError}</p>
-            <button
+            <ShimmerButton
               type="button"
               className="admin-btn"
               onClick={() => {
@@ -587,8 +590,8 @@ function AdminSignedInGate({
               }}
             >
               Try again
-            </button>
-          </div>
+            </ShimmerButton>
+          </Banner>
         )}
       </AdminPreAuthShell>
     );
@@ -615,97 +618,101 @@ function AdminSignedInGate({
         </h1>
         <p className="admin-muted">Signed in as {signedEmail}</p>
 
-        {mode === 'inviteChecking' && (
-          <div className="admin-cue-slot" role="status">
-            <AdminInviteCue state="checking" />
-            <span>Checking invitation…</span>
-          </div>
-        )}
-
-        {mode === 'inviteEligible' && (
-          <div className="admin-panel">
-            <div className="admin-cue-slot" role="status">
-              <AdminInviteCue state="eligible" />
-              <strong>Invitation ready to accept</strong>
+        {(mode === 'inviteChecking' || mode === 'inviteEligible') && (
+          <SpotlightCard>
+            <div className={mode === 'inviteChecking' ? 'admin-cue-slot admin-checking' : 'admin-cue-slot'} role="status">
+              <AdminInviteCue state={mode === 'inviteChecking' ? 'checking' : 'eligible'} />
+              {mode === 'inviteChecking' ? <span>Checking invitation…</span> : <strong>Invitation ready to accept</strong>}
             </div>
-            <p className="admin-muted">Next, set up your authenticator app.</p>
-            <div className="admin-actions">
-              <button type="button" className="admin-btn" onClick={() => void acceptInvitation()}>
-                Accept invitation
-              </button>
-              <button type="button" className="admin-btn admin-btn-secondary" onClick={() => void signOutAdmin()}>
-                Use a different account
-              </button>
-            </div>
-          </div>
+            {mode === 'inviteChecking' ? (
+              <FaceScannerLoader label="Checking invitation" />
+            ) : (
+              <>
+                <p>Next, set up your authenticator app.</p>
+                <div className="admin-actions">
+                  <ShimmerButton className="admin-btn" onClick={() => void acceptInvitation()}>
+                    Accept invitation
+                  </ShimmerButton>
+                  <button type="button" className="admin-btn admin-btn-secondary" onClick={() => void signOutAdmin()}>
+                    Use a different account
+                  </button>
+                </div>
+              </>
+            )}
+          </SpotlightCard>
         )}
 
         {mode === 'inviteAccepting' && (
           <p className="admin-status" role="status">
-            Accepting invitation…
+            <span aria-hidden><CompactArcLoader /></span>Accepting invitation…
           </p>
         )}
 
         {mode === 'inviteWrongAccount' && (
-          <div className="admin-panel" role="alert">
+          <Banner warning>
             <h2>Use the account that received this invitation</h2>
-            <p className="admin-muted">You are currently signed in as {signedEmail}.</p>
+            <p className="admin-muted">Sign in with the email that received the invitation.</p>
             <div className="admin-actions">
-              <button type="button" className="admin-btn" onClick={() => void signOutAdmin()}>
+              <ShimmerButton type="button" className="admin-btn" onClick={() => void signOutAdmin()}>
                 Use a different account
-              </button>
+              </ShimmerButton>
             </div>
-          </div>
+          </Banner>
         )}
 
         {mode === 'inviteUnavailable' && (
-          <div className="admin-panel" role="alert">
+          <Banner warning>
             <h2>This invitation is unavailable</h2>
+            {inviteStatusReason === 'expired' && <p>This invitation has expired.</p>}
+            {inviteStatusReason === 'used' && <p>This invitation has already been used.</p>}
             <p>Contact a RAFIQ Owner for help with your invitation.</p>
             <div className="admin-actions">
               {inviteStatusReason === 'used' && (
-                <button
+                <ShimmerButton
                   type="button"
                   className="admin-btn"
                   onClick={() => router.replace('/admin')}
                 >
                   Staff sign in
-                </button>
+                </ShimmerButton>
               )}
               <button type="button" className="admin-btn admin-btn-secondary" onClick={() => void signOutAdmin()}>
                 Use a different account
               </button>
             </div>
-          </div>
+          </Banner>
         )}
 
         {mode === 'inviteFailed' && (
-          <div className="admin-panel" role="alert">
+          <Banner warning>
             <h2>We couldn’t check the invitation</h2>
             <div className="admin-actions">
-              <button type="button" className="admin-btn" onClick={() => setRefreshTick((n) => n + 1)}>
+              <ShimmerButton type="button" className="admin-btn" onClick={() => {
+                setMode('inviteChecking');
+                setRefreshTick((n) => n + 1);
+              }}>
                 Try again
-              </button>
+              </ShimmerButton>
               <button type="button" className="admin-btn admin-btn-secondary" onClick={() => void signOutAdmin()}>
                 Sign out
               </button>
             </div>
-          </div>
+          </Banner>
         )}
 
         {mode === 'inviteAmbiguous' && (
-          <div className="admin-panel" role="alert">
+          <Banner warning>
             <h2>We couldn’t confirm acceptance</h2>
             <p className="admin-muted">Check the current invitation status before trying again.</p>
             <div className="admin-actions">
-              <button type="button" className="admin-btn" onClick={() => void resolveAmbiguousInvitation()}>
+              <ShimmerButton type="button" className="admin-btn" onClick={() => void resolveAmbiguousInvitation()}>
                 Check invitation status
-              </button>
+              </ShimmerButton>
               <button type="button" className="admin-btn admin-btn-secondary" onClick={() => void signOutAdmin()}>
                 Sign out
               </button>
             </div>
-          </div>
+          </Banner>
         )}
       </AdminPreAuthShell>
     );
@@ -719,9 +726,9 @@ function AdminSignedInGate({
         </h1>
         <p>This account does not have internal RAFIQ administration access.</p>
         <div className="admin-actions">
-          <button type="button" className="admin-btn" onClick={() => void signOutAdmin()}>
+          <ShimmerButton type="button" className="admin-btn" onClick={() => void signOutAdmin()}>
             Sign out
-          </button>
+          </ShimmerButton>
         </div>
       </AdminPreAuthShell>
     );
@@ -733,11 +740,11 @@ function AdminSignedInGate({
         <h1 ref={headingRef} tabIndex={-1}>
           Staff access has been removed
         </h1>
-        <p>Your internal administration access is no longer active.</p>
+        <Banner warning>Your internal administration access is no longer active.</Banner>
         <div className="admin-actions">
-          <button type="button" className="admin-btn" onClick={() => void signOutAdmin()}>
+          <ShimmerButton type="button" className="admin-btn" onClick={() => void signOutAdmin()}>
             Sign out
-          </button>
+          </ShimmerButton>
         </div>
       </AdminPreAuthShell>
     );
@@ -751,9 +758,9 @@ function AdminSignedInGate({
         </h1>
         <p>Ask a RAFIQ Owner to assign a permission before opening the dashboard.</p>
         <div className="admin-actions">
-          <button type="button" className="admin-btn" onClick={() => void signOutAdmin()}>
+          <ShimmerButton type="button" className="admin-btn" onClick={() => void signOutAdmin()}>
             Sign out
-          </button>
+          </ShimmerButton>
         </div>
       </AdminPreAuthShell>
     );
@@ -830,9 +837,9 @@ function AdminSignedInGate({
         </h1>
         <div className="admin-actions">
           {fallback && (
-            <button type="button" className="admin-btn" onClick={() => router.replace(`/admin/${fallback}`)}>
+            <ShimmerButton type="button" className="admin-btn" onClick={() => router.replace(`/admin/${fallback}`)}>
               Open {adminSectionTitles[fallback]}
-            </button>
+            </ShimmerButton>
           )}
           <button type="button" className="admin-btn admin-btn-secondary" onClick={() => void signOutAdmin()}>
             Sign out

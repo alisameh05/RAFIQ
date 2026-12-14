@@ -1,0 +1,209 @@
+/* A01–A03 share an access shell. The workspace joins the theme only for step-up. */
+.admin-auth,
+.admin-step-dialog {
+  --ink: var(--rafiq-ink);
+  --muted: var(--rafiq-stone);
+  --stroke: var(--rafiq-border-admin);
+  --stroke-strong: var(--rafiq-border-strong);
+  --surface: var(--rafiq-surface);
+  --cyan: var(--rafiq-cyan-soft);
+  --error: var(--rafiq-amber-bright);
+  --ok: var(--rafiq-lime);
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.admin-auth {
+  min-height: 100svh;
+  padding-bottom: 2rem;
+}
+
+.admin-auth, .admin-auth * { box-sizing: border-box; }
+
+.admin-auth header {
+  padding: 0.75rem 2.75rem;
+  border-bottom: 1px solid var(--rafiq-border-admin);
+}
+
+.admin-auth header a { display: block; width: fit-content; }
+.admin-auth header svg { height: 3.5rem; }
+
+.admin-preauth-main {
+  width: min(41.25rem, 100% - 3rem);
+  margin: 3.75rem auto 0;
+}
+
+.admin-auth h1 {
+  margin: 0 0 0.75rem;
+  font-size: clamp(1.875rem, 4vw, 3.5rem);
+  letter-spacing: -0.035em;
+}
+
+.admin-auth:has(section) h1 { font-size: clamp(1.8125rem, 4vw, 2.625rem); }
+
+.admin-auth h2, .admin-root .admin-step-dialog h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.4375rem;
+  line-height: 1.2;
+}
+
+.admin-auth p, .admin-root .admin-step-dialog p {
+  margin: 0 0 var(--rafiq-spacing-md);
+  color: var(--rafiq-stone);
+}
+
+.admin-auth main > p, .admin-auth label { font-size: 1.0625rem; }
+.admin-auth main > p { margin-bottom: var(--rafiq-spacing-xl); }
+.admin-auth section { margin-top: var(--rafiq-spacing-xl); }
+.admin-auth label { margin: var(--rafiq-spacing-md) 0 var(--rafiq-spacing-sm); font-weight: 600; }
+.admin-auth a { color: var(--rafiq-cyan-soft); }
+
+.admin-auth input:not([type="checkbox"], .entry-code input) {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  min-height: 3.75rem;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: var(--rafiq-radius-md);
+  padding: 0.75rem var(--rafiq-spacing-md);
+  background: var(--rafiq-surface);
+  color: var(--rafiq-ink);
+  font: inherit;
+}
+
+.admin-auth input[aria-invalid="true"]:not([type="checkbox"], .entry-code input) {
+  border-color: var(--rafiq-amber-bright);
+}
+
+.admin-auth .admin-password-wrap { display: flex; align-items: center; position: relative; }
+.admin-auth .admin-password-wrap input:not([type="checkbox"], .entry-code input) { padding-right: 5rem; }
+.admin-auth .admin-password-wrap button {
+  position: absolute;
+  right: var(--rafiq-spacing-sm);
+  padding: 0.4rem;
+  border: none;
+  min-height: 2.75rem;
+}
+
+:is(.admin-auth, .admin-step-dialog) :is(.admin-btn, .entry-action) {
+  min-height: 3.25rem;
+  max-width: 100%;
+  padding: 0.75rem var(--rafiq-spacing-xl);
+  color: var(--rafiq-ink);
+  background: transparent;
+  border: 1px solid var(--rafiq-cyan);
+  border-radius: var(--rafiq-radius-pill);
+  font: 600 1rem/1.25 var(--rafiq-font);
+  text-align: center;
+}
+
+:is(.admin-auth, .admin-step-dialog) :is(.admin-btn-secondary, .entry-secondary) {
+  border-color: var(--rafiq-border-strong);
+  color: var(--rafiq-stone);
+}
+
+.admin-auth :is(.admin-btn-link, .entry-link) {
+  color: var(--rafiq-cyan-soft);
+  background: none;
+  border: 0;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.admin-auth .admin-actions, .admin-root .admin-step-dialog .admin-actions {
+  margin-block: var(--rafiq-spacing-xl) 0;
+}
+
+.admin-auth .admin-signin button[type="submit"] {
+  width: 100%;
+  min-height: 4.125rem;
+  font-size: 1.25rem;
+}
+
+:is(.admin-auth, .admin-root .admin-step-dialog) :is(.admin-error, .entry-error) {
+  margin: var(--rafiq-spacing-sm) 0;
+  color: var(--rafiq-amber-bright);
+}
+
+:is(.admin-auth, .admin-root .admin-step-dialog) .admin-status {
+  margin: var(--rafiq-spacing-sm) 0 0;
+  font-size: 0.9375rem;
+}
+
+.admin-auth main > .admin-status:empty { margin: 0; min-height: 0; }
+.admin-auth .entry-code, .admin-step-dialog .entry-code {
+  max-width: 24rem;
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: var(--rafiq-spacing-md);
+}
+.admin-root .admin-step-dialog dl { border-color: var(--rafiq-border-admin); }
+.admin-root .admin-step-dialog dt { color: var(--rafiq-stone); }
+.admin-auth .admin-status svg { margin-right: var(--rafiq-spacing-sm); }
+
+.admin-auth [data-spotlight], .admin-auth .admin-panel, .admin-root .admin-step-dialog {
+  padding: var(--rafiq-spacing-xl);
+  border: 1px solid var(--rafiq-border-admin);
+  border-radius: var(--rafiq-radius-md);
+  background-color: var(--rafiq-surface);
+}
+
+.admin-auth [role="alert"] h2 { color: var(--rafiq-ink); }
+.admin-auth .admin-cue-slot { margin-bottom: var(--rafiq-spacing-sm); color: var(--rafiq-lime); }
+.admin-auth .admin-checking { color: var(--rafiq-stone); }
+.admin-auth .admin-cue-glyph { position: absolute; }
+.admin-auth .admin-steps { color: var(--rafiq-stone); margin-bottom: var(--rafiq-spacing-xl); }
+.admin-auth .admin-steps li[aria-current="step"] { color: var(--rafiq-ink); }
+
+.admin-auth .admin-setup-method { margin-top: var(--rafiq-spacing-md); }
+.admin-qr-wrap svg {
+  display: block;
+  width: min(12rem, 100%);
+  height: auto;
+  border-radius: var(--rafiq-radius-xs);
+  shape-rendering: crispEdges;
+}
+
+.admin-auth code, .admin-auth .admin-recovery-list { font: 500 1rem/1.5 var(--rafiq-mono); }
+.admin-auth .admin-recovery-list {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: var(--rafiq-spacing-md);
+  border-radius: var(--rafiq-radius-md);
+}
+
+.admin-auth label.admin-checkbox-row { display: flex; font-size: 1rem; }
+
+:is(.admin-auth, .admin-step-dialog) .entry-code span {
+  font: 600 1.375rem/1 var(--rafiq-mono);
+  border-radius: var(--rafiq-radius-sm);
+}
+
+.admin-auth .admin-owner-help { margin-top: var(--rafiq-spacing-xl); }
+.admin-auth .admin-owner-help p:last-child { margin-bottom: 0; }
+
+.admin-root .admin-step-dialog {
+  width: min(32.5rem, 100%);
+  min-width: 0;
+  color: var(--rafiq-ink);
+  font-family: var(--rafiq-font);
+}
+
+.admin-root .admin-step-dialog :focus-visible { outline: 3px solid var(--rafiq-cyan); }
+.admin-root .admin-step-dialog :is(.admin-notice, .admin-ok) { color: var(--rafiq-lime); }
+
+@media (max-width: 40rem) {
+  .admin-auth header { padding-inline: var(--rafiq-spacing-xl); }
+  .admin-auth header svg { width: 11.5rem; height: auto; }
+  .admin-preauth-main { margin-top: 2rem; }
+  .admin-auth .admin-steps { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .admin-auth .admin-recovery-list { grid-template-columns: minmax(0, 1fr); }
+  .admin-auth [data-spotlight], .admin-auth .admin-panel, .admin-root .admin-step-dialog {
+    padding: var(--rafiq-spacing-md);
+  }
+  :is(.admin-auth, .admin-step-dialog) .admin-actions > * { width: 100%; }
+  .admin-auth .admin-signin button[type="submit"] { min-height: 3.5rem; font-size: 1.125rem; }
+}
+
+@media (max-width: 22.5rem) {
+  .admin-auth header { padding-inline: var(--rafiq-spacing-md); }
+  .admin-preauth-main { width: calc(100% - 2rem); }
+}

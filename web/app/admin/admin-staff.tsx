@@ -12,6 +12,7 @@ import {
   type StaffPage,
   type StaffPrincipal,
 } from './admin-contract';
+import { AnimatedDialog } from '../pen';
 import { AdminStepUpForm } from './admin-mfa';
 
 const ALL_PERMS: AdminPermission[] = ['viewMetrics', 'accountSupport', 'suspension'];
@@ -754,12 +755,10 @@ export function AdminStaffAccessPanel({
 
       {inviteOpen && (
         <div className="admin-dialog-backdrop">
-          <div
+          <AnimatedDialog
             ref={inviteDialogRef}
-            role="dialog"
-            aria-modal="true"
             aria-labelledby="admin-invite-dialog-title"
-            className="admin-dialog"
+            className="admin-dialog admin-step-dialog rafiq-theme"
             onKeyDown={inviteTrap.onKeyDown}
           >
             <h2 id="admin-invite-dialog-title" ref={inviteHeadingRef} tabIndex={-1}>
@@ -914,18 +913,16 @@ export function AdminStaffAccessPanel({
                 </div>
               </div>
             )}
-          </div>
+          </AnimatedDialog>
         </div>
       )}
 
       {confirmOp && (
         <div className="admin-dialog-backdrop">
-          <div
+          <AnimatedDialog
             ref={confirmDialogRef}
-            role="dialog"
-            aria-modal="true"
             aria-labelledby="admin-confirm-dialog-title"
-            className="admin-dialog"
+            className="admin-dialog admin-step-dialog rafiq-theme"
             onKeyDown={confirmTrap.onKeyDown}
           >
             <h2 id="admin-confirm-dialog-title" ref={confirmHeadingRef} tabIndex={-1}>
@@ -1113,7 +1110,7 @@ export function AdminStaffAccessPanel({
                 )}
               </div>
             )}
-          </div>
+          </AnimatedDialog>
         </div>
       )}
     </section>

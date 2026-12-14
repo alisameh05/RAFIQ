@@ -13,6 +13,7 @@ import {
   type SupportMessageKind,
   type SupportMessageStatus,
 } from './admin-contract';
+import { AnimatedDialog } from '../pen';
 import { AdminStepUpForm } from './admin-mfa';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -782,11 +783,9 @@ export function AdminSupportPanel({
 
       {lifecycleModal && (
         <div className="admin-modal-backdrop">
-          <div
+          <AnimatedDialog
             ref={modalRef}
-            className="admin-panel admin-modal"
-            role="dialog"
-            aria-modal="true"
+            className="admin-panel admin-modal admin-step-dialog rafiq-theme"
             aria-labelledby={modalHeadingId}
             aria-describedby={modalDescId}
           >
@@ -952,7 +951,7 @@ export function AdminSupportPanel({
                 </div>
               </div>
             )}
-          </div>
+          </AnimatedDialog>
         </div>
       )}
     </div>

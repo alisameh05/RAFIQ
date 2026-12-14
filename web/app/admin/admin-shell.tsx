@@ -3,13 +3,15 @@
 import Link from 'next/link';
 import type { ReactNode, Ref } from 'react';
 import { canAccessAdminSection, type AdminEntry, type AdminSection } from './admin-contract';
+import { RafiqLogo } from '../pen';
 import './admin.css';
+import './admin-auth.css';
 
 export function AdminPreAuthShell({ children }: { children: ReactNode }) {
   return (
-    <div className="admin-root">
-      <header className="admin-header">
-        <span className="admin-wordmark">RAFIQ</span>
+    <div className="rafiq-theme admin-auth">
+      <header>
+        <Link href="/" aria-label="RAFIQ public home"><RafiqLogo variant="static" /></Link>
       </header>
       <main className="admin-preauth-main">{children}</main>
     </div>
