@@ -4,6 +4,7 @@ import { useAuth, useClerk } from '@clerk/nextjs';
 import { isClerkAPIResponseError } from '@clerk/nextjs/errors';
 import Link from 'next/link';
 import { useEffect, useRef } from 'react';
+import { EntryHeading, HandoffScanner } from './pen-controls';
 import { consumeSocialAttempt } from './social-attempt';
 import { socialAttemptKey, socialNames, socialReturnPath, type SocialProvider, type SocialResult } from './social-return';
 import { accountPath, type EntryContext } from './return';
@@ -87,8 +88,8 @@ export function SocialCallback({ provider, origin, attempt, entry, signupOpen, c
   }, [attempt, cancelled, clerk, entry, fallback, isLoaded, origin, provider, signupOpen]);
 
   return <>
-    <h1>Continue with {socialNames[provider]}</h1>
-    <p role="status">Finishing {socialNames[provider]} sign-in…</p>
-    <Link className="entry-action entry-secondary" href={fallback}>Return to sign in</Link>
+    <div className="pen-entry-intro"><EntryHeading>{'Continue with ' + socialNames[provider]}</EntryHeading></div>
+    <HandoffScanner><p role="status" className="entry-status">Finishing {socialNames[provider]} sign-in…</p></HandoffScanner>
+    <div className="pen-entry-actions"><Link className="entry-action entry-secondary" href={fallback}>Return to sign in</Link></div>
   </>;
 }

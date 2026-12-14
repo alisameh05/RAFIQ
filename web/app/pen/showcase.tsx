@@ -74,9 +74,9 @@ export function MagneticButton(props: Action) {
   });
 }
 
-export function SpotlightCard({ children }: Content) {
+export function SpotlightCard({ children, className = '' }: Content & { className?: string }) {
   const calm = useCalmMotion();
-  return <div className={styles.card} data-spotlight={!calm} onPointerMove={event => {
+  return <div className={`${styles.card} ${className}`.trim()} data-spotlight={!calm} onPointerMove={event => {
     if (calm) return;
     const rect = event.currentTarget.getBoundingClientRect();
     event.currentTarget.style.setProperty('--spot-x', event.clientX - rect.left + 'px');
@@ -84,9 +84,9 @@ export function SpotlightCard({ children }: Content) {
   }}>{children}</div>;
 }
 
-export function BorderBeamCard({ children }: Content) {
+export function BorderBeamCard({ children, className = '' }: Content & { className?: string }) {
   const calm = useCalmMotion();
-  return <div className={styles.card}>
+  return <div className={`${styles.card} ${className}`.trim()}>
     {!calm && <span aria-hidden className={styles.beam} />}
     {children}
   </div>;
@@ -116,8 +116,8 @@ export function StaggerRow({ children, index = 0 }: Content & { index?: number }
   </motion.li>;
 }
 
-export function StaggerList({ children }: Content) {
-  return <ul className={styles.list}>{Children.map(children, (child, index) => (
+export function StaggerList({ children, className = '' }: Content & { className?: string }) {
+  return <ul className={`${styles.list} ${className}`.trim()}>{Children.map(children, (child, index) => (
     <StaggerRow index={index}>{child}</StaggerRow>
   ))}</ul>;
 }

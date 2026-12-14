@@ -5,7 +5,8 @@ import { isClerkAPIResponseError } from '@clerk/nextjs/errors';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { SocialAction } from '../account-entry/social-action';
+import { ArcLoader, EntryCode, EntryField, EntryHeading, HandoffScanner, PasswordField, PrimaryAction } from '../account-entry/pen-controls';
+import { SocialAction, SocialChoices } from '../account-entry/social-action';
 
 type ClerkSignup = ReturnType<typeof useSignUp>['signUp'];
 type ProviderError = NonNullable<Awaited<ReturnType<ClerkSignup['password']>>['error']>;
@@ -19,8 +20,14 @@ type SocialOrigins = { googleOrigin?: string; appleOrigin?: string };
 export function Signup(origins: SocialOrigins) {
   const { isLoaded, isSignedIn } = useAuth();
   const { signUp } = useSignUp();
-  if (!isLoaded) return <><h1>Create an account</h1><p role="status">Loading secure signup…</p></>;
-  if (isSignedIn) return <><h1>Continue to RAFIQ</h1><Link href="/account">Check account status</Link></>;
+  if (!isLoaded) return <>
+    <div className="pen-entry-intro"><EntryHeading>Create an account</EntryHeading></div>
+    <HandoffScanner><p role="status" className="entry-status">Loading secure signup…</p></HandoffScanner>
+  </>;
+  if (isSignedIn) return <>
+    <div className="pen-entry-intro"><EntryHeading>Continue to RAFIQ</EntryHeading></div>
+    <Link className="entry-action" href="/account">Check account status</Link>
+  </>;
   return <SignupForm signUp={signUp} {...origins} />;
 }
 
@@ -30,10 +37,10 @@ function SignupForm({ signUp, googleOrigin, appleOrigin }: SocialOrigins & { sig
   const [email, setEmail] = useState('');
   const [editEmail, setEditEmail] = useState<string | null>(null);
   const [code, setCode] = useState('');
-  const [selection, setSelection] = useState([0, 0]);
   const [needsCode, setNeedsCode] = useState(() => !signUp.verifications.emailAddress.strategy);
   const [expired, setExpired] = useState(() => signUp.verifications.emailAddress.status === 'expired');
   const [complete, setComplete] = useState(() => signUp.status === 'complete');
+  const [handoff, setHandoff] = useState(false);
   const [pending, setPending] = useState('');
   const [socialPending, setSocialPending] = useState(false);
   const [notice, setNotice] = useState('');
@@ -123,7 +130,6 @@ function SignupForm({ signUp, googleOrigin, appleOrigin }: SocialOrigins & { sig
     setNeedsCode(false);
     setExpired(false);
     setCode('');
-    setSelection([0, 0]);
     setEditEmail(null);
     setNotice('Verification code sent.');
     moveFocus('code');
@@ -164,7 +170,6 @@ function SignupForm({ signUp, googleOrigin, appleOrigin }: SocialOrigins & { sig
         }
         setAddress(signUp.emailAddress ?? corrected);
         setCode('');
-        setSelection([0, 0]);
         setExpired(false);
         setNeedsCode(true);
       }
@@ -190,6 +195,7 @@ function SignupForm({ signUp, googleOrigin, appleOrigin }: SocialOrigins & { sig
         return;
       }
       setCode('');
+      setHandoff(true);
       const { error: activationError } = await signUp.finalize({
         navigate: ({ session, decorateUrl }) => {
           if (!session || session.currentTask) {
@@ -215,36 +221,51 @@ function SignupForm({ signUp, googleOrigin, appleOrigin }: SocialOrigins & { sig
   const errorText = feedback && <p id="signup-error" className="entry-error" role="alert">{feedback.message}</p>;
   const resend = (
     <button ref={resendButton} type="button"
-      className={resendFirst ? 'entry-action' : 'entry-link'}
+      className={resendFirst ? 'entry-action pen-entry-primary' : 'entry-link'}
       aria-disabled={disabled || Boolean(cooldown)} aria-describedby={cooldown ? 'resend-wait' : undefined}
       onClick={() => {
         if (!cooldown) void run('Sending code…', 'We couldn’t send a code. Try again.', sendCode);
-      }}>{needsCode ? 'Send verification code' : 'Resend verification'}</button>
+      }}><ArcLoader active={pending === 'Sending code…' && editEmail === null} />
+      {needsCode ? 'Send verification code' : 'Resend verification'}</button>
   );
+  const wait = cooldown && <p id="resend-wait" className="entry-hint">Please wait before requesting another code.</p>;
 
   return (
     <>
-      <h1 ref={heading} tabIndex={-1}>{complete ? 'Continue to sign in' : address ? 'Verify your email' : 'Create an account'}</h1>
+      <div className="pen-entry-intro">
+        <EntryHeading ref={heading}>{complete ? 'Continue to sign in' : address ? 'Verify your email' : 'Create an account'}</EntryHeading>
+        {!complete && address && <p>Verify your email to access your account.</p>}
+        {!complete && !address && <p>We’ll ask you to verify your email. RAFIQ is for adult drivers.</p>}
+      </div>
       <p className="entry-status" role="status">{complete ? 'Email verified' : pending || notice}</p>
+      {handoff && !complete && <HandoffScanner />}
       {complete ? (
-        <Link className="entry-action" href="/sign-in">Sign in</Link>
+        <div className="pen-entry-actions"><Link className="entry-action pen-entry-primary" href="/sign-in">Sign in</Link></div>
       ) : address ? (
         <>
-          <p id="verification-destination">
-            {needsCode ? 'Send a six-digit code to ' : 'Enter the six-digit code sent to '}
-            <strong>{address}</strong> to verify your email.
-          </p>
+          <div className="pen-entry-address">
+            <p id="verification-destination">
+              {needsCode ? 'Send a six-digit code to ' : 'We sent a 6-digit code to '}
+              <strong>{address}</strong>
+            </p>
+            {editEmail === null && <button ref={changeButton} type="button" className="entry-link" disabled={disabled} onClick={() => {
+              setEditEmail(address);
+              setFeedback(null);
+              setNotice('');
+              moveFocus('email');
+            }}>Change email</button>}
+          </div>
           {editEmail !== null ? (
             <form method="post" onSubmit={correctAddress}>
-              <label htmlFor="corrected-email">Corrected email address</label>
-              <input id="corrected-email" ref={emailInput} type="email" autoComplete="email"
+              <EntryField label="Corrected email address" id="corrected-email" ref={emailInput} type="email" autoComplete="email"
                 value={editEmail} onChange={(event) => setEditEmail(event.target.value)} required readOnly={disabled}
                 aria-invalid={errorFor('email')} aria-describedby={errorFor('email') ? 'signup-error' : undefined} />
               {errorText}
-              {cooldown && <p id="resend-wait">Please wait before requesting another code.</p>}
-              <div className="entry-actions">
-                <button className="entry-action" disabled={disabled || cooldown?.scope === 'verify'
-                  || (Boolean(cooldown) && (cooldown?.scope === 'send' || editEmail.trim() === address))}>Send code</button>
+              {wait}
+              <div className="entry-actions pen-entry-actions">
+                <PrimaryAction type="submit" pending={pending} busyLabel="Sending code…"
+                  disabled={disabled || cooldown?.scope === 'verify'
+                  || (Boolean(cooldown) && (cooldown?.scope === 'send' || editEmail.trim() === address))}>Send code</PrimaryAction>
                 <button className="entry-action entry-secondary" type="button" disabled={disabled} onClick={() => {
                   setEditEmail(null);
                   setFeedback(null);
@@ -253,67 +274,51 @@ function SignupForm({ signUp, googleOrigin, appleOrigin }: SocialOrigins & { sig
               </div>
             </form>
           ) : (
-            <>
-              <button ref={changeButton} type="button" className="entry-link" disabled={disabled} onClick={() => {
-                setEditEmail(address);
-                setFeedback(null);
-                setNotice('');
-                moveFocus('email');
-              }}>Change email</button>
-              <form method="post" onSubmit={verify}>
-                <label htmlFor="signup-code">Verification code</label>
-                <div className="entry-code">
-                  {Array.from({ length: 6 }, (_, index) => (
-                    <span key={index} aria-hidden="true"
-                      data-caret={index === Math.min(5, selection[0]) && selection[0] === selection[1] ? '' : undefined}
-                      data-selected={index >= selection[0] && index < selection[1] ? '' : undefined}>{code[index]}</span>
-                  ))}
-                  <input id="signup-code" type="text" inputMode="numeric" autoComplete="one-time-code"
-                    spellCheck={false} ref={codeInput} value={code} readOnly={disabled || resendFirst}
-                    aria-invalid={errorFor('code')} aria-describedby={errorFor('code') ? 'signup-error' : 'verification-destination'}
-                    onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
-                    onSelect={(event) => setSelection([event.currentTarget.selectionStart ?? 0, event.currentTarget.selectionEnd ?? 0])} />
+            <form method="post" onSubmit={verify}>
+              <EntryCode label="Verification code" id="signup-code" ref={codeInput} value={code} onValueChange={setCode}
+                readOnly={disabled || resendFirst} aria-invalid={errorFor('code')}
+                aria-describedby={errorFor('code') ? 'signup-error' : 'verification-destination'} />
+              {errorText}
+              {wait}
+              <div className="entry-actions pen-entry-actions">
+                {!resendFirst && <PrimaryAction type="submit" disabled={disabled || cooldown?.scope === 'verify'}
+                  pending={pending} busyLabel="Verifying…">Verify email</PrimaryAction>}
+                <div className="pen-entry-resend">
+                  {!resendFirst && <span>Didn’t get a code?</span>}
+                  {resend}
                 </div>
-                {errorText}
-                {cooldown && <p id="resend-wait">Please wait before requesting another code.</p>}
-                <div className="entry-actions">
-                  {resendFirst && resend}
-                  {!resendFirst && <button className="entry-action" disabled={disabled || cooldown?.scope === 'verify'}>Verify email</button>}
-                  {!resendFirst && resend}
-                </div>
-              </form>
-            </>
+              </div>
+            </form>
           )}
         </>
       ) : (
         <>
-          <p>RAFIQ is for adults 18 and older.</p>
           <form method="post" onSubmit={register}>
-            <label htmlFor="signup-email">Email address</label>
-            <input id="signup-email" ref={emailInput} type="email" autoComplete="email"
+            <EntryField label="Email address" id="signup-email" ref={emailInput} type="email" autoComplete="email"
               required value={email} onChange={(event) => setEmail(event.target.value)} readOnly={disabled}
               aria-invalid={errorFor('email')} aria-describedby={errorFor('email') ? 'signup-error' : undefined} />
             {errorFor('email') && errorText}
-            <label htmlFor="signup-password">Password</label>
-            <input id="signup-password" ref={passwordInput} type="password" autoComplete="new-password"
-              required readOnly={disabled}
-              aria-invalid={errorFor('password')}
-              aria-describedby={errorFor('password') ? 'signup-password-help signup-error' : 'signup-password-help'} />
-            <p id="signup-password-help">Use a unique password. Clerk checks the requirements for this environment.</p>
+            <PasswordField label="Password" id="signup-password" ref={passwordInput} autoComplete="new-password"
+              required readOnly={disabled} aria-invalid={errorFor('password')}
+              hint="Use a unique password. Clerk checks the requirements for this environment."
+              aria-describedby={errorFor('password') ? 'signup-error' : undefined} />
             {feedback && !errorFor('email') && errorText}
             <div id="clerk-captcha" />
-            <div className="entry-actions">
-              <button className="entry-action" disabled={disabled || Boolean(cooldown)}>Create account</button>
+            <div className="entry-actions pen-entry-actions">
+              <PrimaryAction type="submit" disabled={disabled || Boolean(cooldown)}
+                pending={pending} busyLabel="Creating account…">Create account</PrimaryAction>
             </div>
           </form>
-          {googleOrigin && <SocialAction provider="google" origin={googleOrigin} busy={disabled} onPending={setSocialPending} />}
-          {appleOrigin && <>
-            <SocialAction provider="apple" origin={appleOrigin} busy={disabled} onPending={setSocialPending} />
-            <p>Already have a RAFIQ account? Sign in to connect Apple in Profile.</p>
-          </>}
+          <SocialChoices offered={Boolean(googleOrigin || appleOrigin)}>
+            {googleOrigin && <SocialAction provider="google" origin={googleOrigin} busy={disabled} onPending={setSocialPending} />}
+            {appleOrigin && <>
+              <SocialAction provider="apple" origin={appleOrigin} busy={disabled} onPending={setSocialPending} />
+              <p className="entry-hint">Already have a RAFIQ account? Sign in to connect Apple in Profile.</p>
+            </>}
+          </SocialChoices>
         </>
       )}
-      {!complete && <p>Already have an account? <Link href="/sign-in">Sign in</Link></p>}
+      {!complete && <div className="pen-entry-footer"><p>Already have an account? <Link href="/sign-in">Sign in</Link></p></div>}
     </>
   );
 }

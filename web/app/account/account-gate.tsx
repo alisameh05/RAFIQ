@@ -5,13 +5,14 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { accountPath, privateDestination, privatePath, privateTitles, signInPath, type EntryContext, type PrivateDestination } from '../account-entry/return';
-import { RestrictedAccountMessage } from '../account-entry/restricted-account';
+import { ControlledUse, RestrictedAccount, SignOutStatus, UnavailableLink, sections, type Conditions } from '../account-entry/guards';
 import { VerifyEmail } from '../account-entry/verify-email';
 import { hasPendingSignOut, listenForPrivateAccess, notifyPrivateAccess, rememberPendingSignOut, setPendingSignOut } from './private-access';
 import type { AppleLinkResult } from '../account-entry/apple-link-return';
 import { DriverProfile, type ProfileAccount } from './driver-profile';
 import { AnalysisNavigation, DriverNavigation, SettingsLayout } from './settings-layout';
 import { DashboardReview } from './dashboard-review';
+import { Banner, BlurText, ShimmerButton } from '../pen';
 import { PersonalOverview } from './personal-overview';
 import { forgetOverviewReturn, pendingOverviewReturn } from './overview-contract';
 import { Benchmark } from './benchmark';
@@ -46,14 +47,6 @@ import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type G
 import { offerVisionHandoff } from './vision-handoff';
 import { offerSupervisorHandoff, takeSupervisorHandoff } from './supervisor-handoff';
 
-const sections = [
-  ['stationary', 'Stationary setup'],
-  ['supervised', 'Approved supervised use'],
-  ['camera', 'Camera setup'],
-  ['recording', 'Recording choice'],
-] as const;
-
-type Conditions = { version: string } & Record<(typeof sections)[number][0], string>;
 type View = PrivateDestination | 'checking' | 'onboarding' | 'restricted' | 'verification' | 'signIn'
   | 'detail' | 'unavailable' | 'unavailableLink' | 'signingOut' | 'signOutFailed' | 'accountDeleted';
 type GateProps = {
@@ -179,6 +172,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [supportContact, setSupportContact] = useState<string | undefined>();
+  const [monitoringStopped, setMonitoringStopped] = useState(false);
+  const [previousVersion, setPreviousVersion] = useState<string>();
   const panel = useRef<HTMLDivElement>(null);
   const linkExpiryTimer = useRef<number | undefined>(undefined);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -268,6 +263,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           if (!signal.aborted && !suspendedPage.current) setSessionReadsActive(true);
         } else if (account.status === 'onboardingRequired') {
           clearHistoryReturn();
+          setPreviousVersion(typeof account.acceptedVersion === 'string' ? account.acceptedVersion : undefined);
           await loadConditions(signal);
         } else {
           throw new Error();
@@ -391,6 +387,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     requestPrivateView(path, signal, 'GET', undefined, undefined, format === 'pdf' ? 'reportPdf' : 'reportDocx');
 
   function clearPrivateView(next: View, contact?: string) {
+    if (next === 'restricted' && activeViewRef.current !== 'restricted') {
+      setMonitoringStopped(activeViewRef.current === 'session');
+    }
     if (next === 'signIn' || next === 'signingOut' || next === 'restricted' || next === 'accountDeleted') forgetOverviewReturn();
     if (view === 'readiness' || view === 'session') window.dispatchEvent(new Event('rafiq:camera-cleanup'));
     requestScope.current?.abort();
@@ -1017,7 +1016,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       <SettingsLayout current="clips" heading={heading} title={privateTitles[destination]}>
         {view === 'replay' && settingsAccountId ? <ClipPlayer key={clipId} clipId={clipId} accountId={settingsAccountId}
           authorityId={sessionId} active={sessionReadsActive} generation={privateReadGeneration}
-          request={requestSessionView} media={requestClipMedia} />
+          request={requestSessionView} media={requestClipMedia} onUnavailable={unavailableResource} />
           : view === 'clips' && settingsAccountId ? <ClipLibrary accountId={settingsAccountId} authorityId={sessionId}
             active={sessionReadsActive} generation={privateReadGeneration} request={requestSessionView} />
             : view === 'checking' ? <p role="status">Checking account status…</p>
@@ -1028,8 +1027,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   }
 
   if (destination && isAnalysisEntry(destination) && (view === destination || view === 'checking' || view === 'unavailable')) {
-    return <div ref={panel} className="driver-private">
-      <SettingsLayout current="analysis" heading={heading}
+    return <div ref={panel} className="driver-private analysis-shell rafiq-theme">
+      <SettingsLayout current="analysis" heading={heading} showStart={view === destination}
         title={destination === 'what-if' && whatIfRunId ? 'What-If comparison' : privateTitles[destination]}>
         <AnalysisNavigation current={destination} />
         {view === 'what-if' && <WhatIfSources key={sessionId} sourceId={whatIfSourceId} runId={whatIfRunId}
@@ -1038,7 +1037,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           download={requestStudyDownload} />}
         {view === 'benchmark' && <Benchmark key={sessionId} releaseId={benchmarkReleaseId}
           request={requestSessionView} active={sessionReadsActive} generation={privateReadGeneration} />}
-        {view === 'analysis' && <p><Link href={privatePath('readiness')} prefetch={false}>Start session</Link></p>}
+        {view === 'analysis' && <p>Choose What-If, Experiment Studio, or Benchmark above to inspect validated analysis evidence.</p>}
         {view === 'checking' && <p role="status">Checking account status…</p>}
         {view === 'unavailable' && <><p role="alert">Couldn’t check account access.</p>
           <button type="button" onClick={retry}>Retry</button></>}
@@ -1162,7 +1161,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           <ReportDetail key={settingsAccountId + ':' + (reportId ?? '')}
             reportId={reportId} active={sessionReadsActive}
             generation={privateReadGeneration} request={requestSessionView}
-            download={requestReportDownload} />
+            download={requestReportDownload} onUnavailable={unavailableResource} />
         ) : view === 'checking' ? (
           <p role="status">Checking account status…</p>
         ) : (
@@ -1193,7 +1192,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           : settingsAccountId ? <SessionHistory accountId={settingsAccountId} authorityId={sessionId}
             request={requestSessionView} active={sessionReadsActive} />
             : <p>Session history is currently unavailable.</p>}
-        <Link href={privatePath('profile')} prefetch={false}>Return to Profile</Link>
+        <Link className="pen-return-link" href={privatePath('profile')} prefetch={false}>Return to Profile</Link>
       </SettingsLayout>
     </div>;
   }
@@ -1203,55 +1202,77 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       <SettingsLayout current="profile" heading={heading}>
         {view === 'checking' ? <>
           <p role="status">Loading profile…</p>
-          <div className="profile-placeholders" aria-hidden="true"><span /><span /></div>
-        </> : <>
-          <p role="alert">Couldn’t load profile</p>
-          <button className="entry-action" type="button" onClick={retry}>Retry</button>
-        </>}
+          <div className="pen-profile-skeletons" aria-hidden="true">
+            <span className="pen-profile-skeleton-field" />
+            <span className="pen-profile-skeleton-line" />
+          </div>
+        </> : <div className="pen-alert-row">
+          <Banner warning>Couldn’t load profile</Banner>
+          <button className="pen-secondary-action" type="button" onClick={retry}>Retry</button>
+        </div>}
       </SettingsLayout>
     </div>;
   }
 
-  if (view === 'signingOut' || view === 'signOutFailed') {
-    return <div ref={panel}>
-      <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>
-      {view === 'signOutFailed' && <>
-        <p>Your private workspace is locked. Retry to finish signing out.</p>
-        <button className="entry-action" type="button" onClick={() => void exit(signOutRedirect.current)}>Retry sign-out</button>
-      </>}
-    </div>;
+  function unavailableResource() {
+    // A late media/report failure cannot supersede a restriction or sign-out.
+    if (!requestScope.current?.signal.aborted && activeViewRef.current === view) clearPrivateView('unavailableLink');
   }
 
-  if (view === 'accountDeleted') return <div ref={panel}>
-    <h1 ref={heading} tabIndex={-1}>Account access removed</h1>
-    <p>Retained copies are due for purge within 30 days. <Link href="/">Return to RAFIQ</Link></p>
+  if (view === 'signingOut' || view === 'signOutFailed') return <div ref={panel}>
+    <SignOutStatus heading={heading} retry={view === 'signOutFailed' ? () => void exit(signOutRedirect.current) : undefined} />
+  </div>;
+
+  if (view === 'onboarding') return <div ref={panel}>
+    <ControlledUse heading={heading} conditions={conditions} updated={!!previousVersion && previousVersion !== conditions?.version} verified={verified}
+      accepted={accepted} select={setSelectedVersion} message={message} saving={saving}
+      submit={submit} accept={accept} retry={retry} signOut={() => void exit('/')} />
+  </div>;
+
+  if (view === 'restricted') return <div ref={panel}>
+    <RestrictedAccount heading={heading} context={monitoringStopped ? 'monitoring' : 'records'}
+      supportContact={supportContact} signIn={() => void exit(signInPath('account'))} />
+  </div>;
+
+  if (view === 'unavailableLink') return <div ref={panel}>
+    <UnavailableLink heading={heading} signOut={() => void exit('/')}
+      resource={destination === 'replay' || destination === 'report' ? destination : undefined}
+      sessionReturn={destination === 'summary' || destination === 'session' || destination === 'detail'
+        ? historyBackHref() : undefined} />
+  </div>;
+
+  if (view === 'accountDeleted') return <div ref={panel} className="rafiq-theme pen-deleted-shell">
+    <div className="pen-deleted-card">
+      <h1 ref={heading} tabIndex={-1}>Account access removed</h1>
+      <p>Retained copies are due for purge within 30 days. <Link className="pen-arrow-link" href="/">Return to RAFIQ</Link></p>
+    </div>
   </div>;
 
   return (
-    <div ref={panel} className={view === 'dashboard' ? 'driver-private' : undefined}>
-      {view === 'dashboard' && <>
+    <div ref={panel} className={view === 'dashboard' || view === 'readiness' ? 'driver-private driver-setup rafiq-theme' : undefined}>
+      {(view === 'dashboard' || view === 'readiness') && <>
         <a className="driver-skip" href="#driver-content">Skip to content</a>
-        <DriverNavigation current="dashboard" />
+        <DriverNavigation current={view} />
       </>}
       <p className="entry-status" role="status">{saving ? 'Saving acceptance…' : view === 'checking' ? 'Checking account status…' : verified ? 'Email verified' : ''}</p>
-      <h1 id={view === 'dashboard' ? 'driver-content' : undefined} ref={heading} tabIndex={-1}>{titles[view]}</h1>
-      {view === 'onboarding' && <>
-        <p role="alert" className="entry-notice">{message}</p>
-        {conditions ? (
-          <form className="entry-conditions" onSubmit={(event) => { event.preventDefault(); void accept(); }}>
-            <p>Conditions version {conditions.version}</p>
-            {sections.map(([key, label]) => <section key={key}><h2>{label}</h2><p>{conditions[key]}</p></section>)}
-            <label className="entry-consent">
-              <input type="checkbox" checked={accepted} disabled={saving} onChange={(event) => setSelectedVersion(event.target.checked ? conditions.version : null)} />
-              <span>I accept the current controlled-use conditions.</span>
-            </label>
-            <button ref={submit} className="entry-action" type="submit" aria-disabled={!accepted || saving}>Accept and continue</button>
-          </form>
-        ) : message && <button className="entry-action" onClick={retry}>Retry loading conditions</button>}
-      </>}
+      {view === 'dashboard' ? <div className="dashboard-header">
+        <h1 id="driver-content" ref={heading} tabIndex={-1}><BlurText>Dashboard</BlurText></h1>
+        {(monitoringFixture || liveRuntime) && <Link className="overview-link" href={privatePath('overview')} prefetch={false}>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
+            <path d="M2 14V8m5 6V2m5 12V5" />
+          </svg>Personal Overview
+        </Link>}
+        <ShimmerButton ref={startSessionLink} className="start-session" href={privatePath('readiness')} prefetch={false}>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <path d="M4 2l9 6-9 6z" />
+          </svg>Start session
+        </ShimmerButton>
+      </div> : view === 'readiness' ? <div className="readiness-header">
+        <h1 id="driver-content" ref={heading} tabIndex={-1} aria-label={titles[view]}><BlurText>Start session</BlurText></h1>
+        <p>Complete setup while stationary.</p>
+        {acceptedVersion && <span>Conditions accepted</span>}
+      </div> : <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>}
       {view === 'dashboard' && <>
-        <p><Link ref={startSessionLink} className="entry-action" href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
-        {(monitoringFixture || liveRuntime) && <p><Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link></p>}
         {currentAccount.current && <DashboardReview key={currentAccount.current} accountId={currentAccount.current}
           active={sessionReadsActive} generation={privateReadGeneration} request={requestSessionView}
           onRevalidated={restoreDashboardFocus} />}
@@ -1259,10 +1280,6 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           accountId={currentAccount.current} request={requestSessionView} />}
       </>}
       {view === 'readiness' && <>
-        <p>Your account and controlled-use acceptance are current. Set up the camera while stationary.</p>
-        <p><Link href={privatePath('emergency-contacts') + '?from=readiness'} prefetch={false}
-          onClick={() => window.dispatchEvent(new Event('rafiq:camera-cleanup'))}>Emergency contacts</Link></p>
-        <ReadinessPreferences request={requestPreferences} />
         {currentAccount.current && <SessionReadiness accountId={currentAccount.current} fixture={monitoringFixture}
           liveRuntime={liveRuntime} acceptedVersion={acceptedVersion} request={request as GateRequest}
           requestPreferences={requestPreferences} requestRecordingConsent={requestRecordingConsent}
@@ -1287,25 +1304,20 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
             router.push(sessionHref('session', id));
             return true;
           }} />}
+        <ReadinessPreferences request={requestPreferences} />
+        <p><Link href={privatePath('emergency-contacts') + '?from=readiness'} prefetch={false}
+          onClick={() => window.dispatchEvent(new Event('rafiq:camera-cleanup'))}>Emergency contacts</Link></p>
         <p><Link href={privatePath('dashboard')} prefetch={false} onClick={leaveReadiness}>Return to Dashboard</Link></p>
-      </>}
-      {view === 'restricted' && <RestrictedAccountMessage supportContact={supportContact} />}
-      {view === 'unavailableLink' && <>
-        <p>This item is unavailable.</p>
-        <p>{destination === 'summary' || destination === 'session'
-          || destination === 'detail'
-          ? <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
-          : <Link href={privatePath('dashboard')} prefetch={false}>Return to Dashboard</Link>}</p>
       </>}
       {view === 'verification' && <p>Confirm your email with Clerk before continuing.</p>}
       {view === 'unavailable' && <button className="entry-action" onClick={retry}>Retry account check</button>}
       <div className="entry-actions">
         <button className="entry-action entry-secondary" onClick={() => void exit(
           view === 'signIn' ? signInPath(scopedEntry.current, false, whatIfRunId, mcpTicket)
-            : view === 'verification' || view === 'restricted' ? signInPath('account') : '/',
+            : view === 'verification' ? signInPath('account') : '/',
           view === 'signIn',
         )}>
-          {view === 'restricted' ? 'Sign in' : view === 'signIn' || view === 'verification' ? 'Return to sign in' : 'Sign out'}
+          {view === 'signIn' || view === 'verification' ? 'Return to sign in' : 'Sign out'}
         </button>
       </div>
     </div>
