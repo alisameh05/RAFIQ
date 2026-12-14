@@ -371,11 +371,19 @@ test('D16 Benchmark approved and awaiting-approval states match Pen layout, Numb
   await page.setViewportSize({ width: 390, height: 900 });
   await page.screenshot({ path: info.outputPath('d16-approved-390.png'), fullPage: true, animations: 'disabled' });
 
-  // Expand View data and confirm zero overflow at 320px
+  // Expand Evaluation details and View data and confirm zero overflow at 320px and 400% zoom
+  await page.getByText('Evaluation details', { exact: true }).click();
   await page.getByText('View data', { exact: true }).click();
   await expect(page.getByRole('region', { name: 'Benchmark exact values' })).toBeVisible();
   await page.setViewportSize({ width: 320, height: 800 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.evaluate(() => { document.documentElement.style.zoom = '4'; });
+  try {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  } finally {
+    await page.evaluate(() => { document.documentElement.style.zoom = ''; });
+  }
 
   // Awaiting approval state (AFkwT)
   state = 'pending';

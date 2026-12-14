@@ -1,10 +1,12 @@
 /* D16 Benchmark — composed exclusively from canonical --rafiq-* Pen tokens. */
 
 .shell {
+  container-type: inline-size;
   display: grid;
   gap: var(--rafiq-spacing-xl);
   max-width: 1344px;
-  overflow-wrap: break-word;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .topBar {
@@ -37,7 +39,13 @@
 .evidence {
   display: grid;
   gap: var(--rafiq-spacing-xl);
-  overflow-wrap: break-word;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.evidence > *,
+.comparison > * {
+  min-width: 0;
 }
 
 .sectionHeading {
@@ -433,9 +441,11 @@
 .disclosureSection {
   display: grid;
   gap: 0;
+  min-width: 0;
 }
 
 .disclosureItem {
+  min-width: 0;
   border-block-end: 1px solid var(--rafiq-border);
   padding-block: var(--rafiq-spacing-xs);
 }
@@ -443,6 +453,7 @@
 .disclosurePanel {
   display: grid;
   gap: var(--rafiq-spacing-sm);
+  min-width: 0;
   padding: var(--rafiq-spacing-sm) 0 var(--rafiq-spacing-md);
 }
 
@@ -464,6 +475,7 @@
 .tableRegion {
   display: grid;
   gap: var(--rafiq-spacing-lg);
+  min-width: 0;
   max-inline-size: 100%;
   overflow-x: auto;
 }
@@ -504,6 +516,27 @@
   display: block;
   color: var(--rafiq-stone);
   font-size: 0.75rem;
+}
+
+@container (max-width: 56rem) {
+  .comparison {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kpiGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 32rem) {
+  .bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .barTrack {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
 }
 
 @media (max-width: 56rem) {

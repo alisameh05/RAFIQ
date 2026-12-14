@@ -99,7 +99,7 @@
 /* Analysis shell (D12–D16) using canonical Pen tokens exclusively. */
 .entry .driver-private .driver-navigation .nav-start-session {
   margin-inline-start: auto;
-  min-width: 154px;
+  min-width: min(100%, 154px);
   min-height: 42px;
   padding: var(--rafiq-spacing-sm) var(--rafiq-spacing-md);
   border: 1px solid var(--rafiq-primary);
@@ -114,8 +114,15 @@
   height: 16px;
   flex: none;
 }
+.entry .analysis-shell .driver-navigation {
+  gap: 12px 24px;
+}
+.entry .analysis-shell .driver-navigation svg {
+  max-width: 100%;
+}
 .entry .analysis-shell .driver-layout.driver-layout-analysis {
   grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
 }
 .entry .analysis-shell dl {
   margin: 0;

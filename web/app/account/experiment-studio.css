@@ -1,10 +1,12 @@
 /* D14 Experiment Studio & D15 Study Result — composed exclusively from canonical --rafiq-* Pen tokens. */
 
 .studio-shell {
+  container-type: inline-size;
   display: grid;
   gap: var(--rafiq-spacing-xl);
   max-width: 1344px;
-  overflow-wrap: break-word;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .studio-subtitle {
@@ -33,10 +35,12 @@
 }
 
 .studio-result {
+  container-type: inline-size;
   display: grid;
   gap: var(--rafiq-spacing-xl);
   max-width: 980px;
-  overflow-wrap: break-word;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .studio-section-heading {
@@ -592,6 +596,19 @@
 
 .studio-status-message:empty {
   min-height: 0;
+}
+
+@container (max-width: 960px) {
+  .studio-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--rafiq-spacing-xl);
+  }
+}
+
+@container (max-width: 440px) {
+  .studio-conditions {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 960px) {

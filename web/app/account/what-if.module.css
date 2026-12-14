@@ -1,10 +1,12 @@
 /* D12 What-If & D13 What-If Result — composed exclusively from canonical --rafiq-* Pen tokens. */
 
 .workspace {
+  container-type: inline-size;
   display: grid;
   gap: var(--rafiq-spacing-xl);
   max-width: 1344px;
-  overflow-wrap: break-word;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .stack {
@@ -705,6 +707,43 @@
 
 .disclosureContent {
   padding-top: var(--rafiq-spacing-sm);
+}
+
+@container (max-width: 52rem) {
+  .sourceColumns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--rafiq-spacing-md);
+  }
+
+  .provenance {
+    padding-inline-start: 0;
+    padding-block-start: var(--rafiq-spacing-md);
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--rafiq-border);
+  }
+}
+
+@container (max-width: 40rem) {
+  .inputs,
+  .historyRow,
+  .provenance dl,
+  .provenanceFlat dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .exactInput {
+    width: 100%;
+    text-align: start;
+  }
+
+  .barRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .barTrack {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
 }
 
 @media (max-width: 52rem) {

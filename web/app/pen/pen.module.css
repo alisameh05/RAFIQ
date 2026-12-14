@@ -69,7 +69,7 @@
 .tabs button { position: relative; isolation: isolate; background: none; color: var(--rafiq-stone); }
 .tabs button[aria-selected=true] { color: var(--rafiq-ink); }
 .pill { position: absolute; inset: 0; z-index: -1; background: var(--rafiq-surface-active); border-radius: var(--rafiq-radius-nav); }
-.disclosure { overflow: clip; }
+.disclosure { overflow: clip; min-width: 0; max-width: 100%; }
 .disclosure > button { margin: var(--rafiq-spacing-sm); }
 .disclosureTrigger {
   display: inline-flex;
