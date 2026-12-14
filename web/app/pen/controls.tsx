@@ -62,20 +62,48 @@ export function AnimatedDisclosure({ label, children }: Panel) {
   </>;
 }
 
-export function AnimatedDialog({ label, trigger, children }: Panel & { trigger: string }) {
+type DialogProps = Panel & {
+  trigger: string;
+  triggerSuffix?: ReactNode;
+  triggerClassName?: string;
+  dialogClassName?: string;
+  closeLabel?: string;
+  closeClassName?: string;
+  closeFirst?: boolean;
+  eyebrow?: string;
+};
+
+export function AnimatedDialog({
+  label, trigger, triggerSuffix, triggerClassName = '', dialogClassName = '',
+  closeLabel = 'Close', closeClassName = '', closeFirst = false, eyebrow, children,
+}: DialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const calm = useCalmMotion();
   const id = useId();
+  const closeButton = (
+    <button ref={closeRef} type="button" className={`${styles.action} ${closeClassName}`.trim()}
+      onClick={() => dialog.current?.close()}>{closeLabel}</button>
+  );
+
   return <>
-    <button type="button" className={styles.action} aria-haspopup="dialog"
-      onClick={() => { dialog.current?.showModal(); setOpen(true); }}>{trigger}</button>
-    <dialog ref={dialog} aria-labelledby={id} className={styles.card} onClose={() => setOpen(false)}>
+    <button ref={triggerRef} type="button" className={`${styles.action} ${triggerClassName}`.trim()}
+      aria-haspopup="dialog" onClick={() => {
+        dialog.current?.showModal();
+        setOpen(true);
+        if (closeFirst) closeRef.current?.focus();
+      }}>{trigger}{triggerSuffix ? <> {triggerSuffix}</> : null}</button>
+    <dialog ref={dialog} aria-labelledby={id} className={`${styles.card} ${dialogClassName}`.trim()}
+      onClose={() => { setOpen(false); triggerRef.current?.focus(); }}>
       <motion.div initial={false} animate={{ opacity: open ? 1 : 0, y: open ? 0 : 6 }}
         transition={{ duration: calm ? 0 : .16 }}>
+        {closeFirst && <div className={styles.dialogHead}>{closeButton}</div>}
+        {eyebrow && <p className={styles.dialogEyebrow}>{eyebrow}</p>}
         <h2 id={id}>{label}</h2>
         {children}
-        <button type="button" className={styles.action} onClick={() => dialog.current?.close()}>Close</button>
+        {!closeFirst && closeButton}
       </motion.div>
     </dialog>
   </>;

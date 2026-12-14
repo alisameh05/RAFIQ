@@ -1,19 +1,23 @@
 'use client';
 
 import { motion, useSpring, useTransform } from 'motion/react';
-import { Children, useEffect, type ComponentProps, type ReactNode } from 'react';
+import Link from 'next/link';
+import { Children, useEffect, type ComponentProps, type PointerEvent, type ReactNode } from 'react';
 import { useCalmMotion } from './safety';
 import styles from './pen.module.css';
 
 type Content = { children: ReactNode };
-type Action = ComponentProps<'button'>;
+type ButtonAction = ComponentProps<'button'> & { href?: undefined };
+type LinkAction = Omit<ComponentProps<'a'>, 'href'> & { href: string; prefetch?: boolean };
+type Action = ButtonAction | LinkAction;
 
 export function BlurText({ children }: { children: string }) {
   const calm = useCalmMotion();
   if (calm) return <span>{children}</span>;
   return <span>{children.split(/(\s+)/).map((word, i) => i % 2 ? word : (
     <motion.span className={styles.word} key={i} initial={{ opacity: 0, filter: 'blur(6px)', y: 4 }}
-      animate={{ opacity: 1, filter: 'blur(0px)', y: 0 }} transition={{ duration: .32, delay: i * .025 }}>
+      whileInView={{ opacity: 1, filter: 'blur(0px)', y: 0 }} viewport={{ once: true, amount: 0.2 }}
+      transition={{ duration: .32, delay: i * .025 }}>
       {word}
     </motion.span>
   ))}</span>;
@@ -21,33 +25,53 @@ export function BlurText({ children }: { children: string }) {
 
 export { BlurText as SplitReveal };
 
-export function ShimmerButton({ className = '', ...props }: Action) {
-  const calm = useCalmMotion();
-  return <button type="button" {...props}
-    className={`${styles.action} ${calm ? '' : styles.shimmer} ${className}`} />;
+function renderAction(
+  props: Action,
+  classes: string,
+  content: ReactNode,
+  pointer?: { onMove: (event: PointerEvent<HTMLElement>) => void; onLeave: () => void },
+) {
+  if (typeof props.href === 'string') {
+    const { href, prefetch, onPointerMove, onPointerLeave, ...rest } = props;
+    const handlers = pointer ? {
+      onPointerMove: (event: PointerEvent<HTMLAnchorElement>) => { onPointerMove?.(event); pointer.onMove(event); },
+      onPointerLeave: (event: PointerEvent<HTMLAnchorElement>) => { onPointerLeave?.(event); pointer.onLeave(); },
+    } : { onPointerMove, onPointerLeave };
+    if (href.startsWith('#')) return <a {...rest} {...handlers} href={href} className={classes}>{content}</a>;
+    return <Link {...rest} {...handlers} href={href} prefetch={prefetch} className={classes}>{content}</Link>;
+  }
+  const { onPointerMove, onPointerLeave, ...rest } = props;
+  const handlers = pointer ? {
+    onPointerMove: (event: PointerEvent<HTMLButtonElement>) => { onPointerMove?.(event); pointer.onMove(event); },
+    onPointerLeave: (event: PointerEvent<HTMLButtonElement>) => { onPointerLeave?.(event); pointer.onLeave(); },
+  } : { onPointerMove, onPointerLeave };
+  return <button type="button" {...rest} {...handlers} className={classes}>{content}</button>;
 }
 
-export function MagneticButton({ className = '', children, onPointerMove, onPointerLeave, ...props }: Action) {
+export function ShimmerButton(props: Action) {
+  const calm = useCalmMotion();
+  const classes = `${styles.action} ${calm ? '' : styles.shimmer} ${props.className ?? ''}`.trim();
+  return renderAction(props, classes, props.children);
+}
+
+export function MagneticButton(props: Action) {
   const calm = useCalmMotion();
   const x = useSpring(0);
   const y = useSpring(0);
-  return (
-    <button type="button" {...props} className={`${styles.action} ${className}`}
-      onPointerMove={event => {
-        onPointerMove?.(event);
-        if (calm || event.pointerType !== 'mouse') return;
-        const box = event.currentTarget.getBoundingClientRect();
-        x.set((event.clientX - box.left - box.width / 2) * .1);
-        y.set((event.clientY - box.top - box.height / 2) * .1);
-      }}
-      onPointerLeave={event => {
-        onPointerLeave?.(event);
-        x.set(0);
-        y.set(0);
-      }}>
-      {calm ? children : <motion.span className={styles.word} style={{ x, y }}>{children}</motion.span>}
-    </button>
-  );
+  const classes = `${styles.action} ${props.className ?? ''}`.trim();
+  const label = calm ? props.children : <motion.span className={styles.word} style={{ x, y }}>{props.children}</motion.span>;
+  return renderAction(props, classes, label, {
+    onMove: event => {
+      if (calm || event.pointerType !== 'mouse') return;
+      const box = event.currentTarget.getBoundingClientRect();
+      x.set((event.clientX - box.left - box.width / 2) * .1);
+      y.set((event.clientY - box.top - box.height / 2) * .1);
+    },
+    onLeave: () => {
+      x.set(0);
+      y.set(0);
+    },
+  });
 }
 
 export function SpotlightCard({ children }: Content) {
