@@ -1,0 +1,1680 @@
+/* Canonical Pen styles for D19–D22 Driver Settings and the unified Settings shell.
+   Uses exclusively --rafiq-* tokens from web/app/pen/tokens.css (zero raw hex overrides). */
+
+.pen-settings-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 246px) minmax(0, 1fr);
+  gap: clamp(24px, 4vw, 64px);
+  align-items: start;
+  padding-block: 16px 32px;
+}
+
+.pen-settings-layout[data-pen-section="emergency-contacts"],
+.pen-settings-layout[data-pen-section="privacy"] {
+  grid-template-columns: minmax(0, 222px) minmax(0, 1fr);
+  gap: clamp(24px, 3vw, 36px);
+}
+
+.pen-settings-rail-title {
+  display: block;
+  padding: 0 12px 16px;
+  color: var(--rafiq-ink);
+  font: 600 24px/1.32 var(--rafiq-font);
+  letter-spacing: -0.02em;
+}
+
+.pen-settings-layout .settings-navigation nav {
+  display: grid;
+}
+
+.pen-settings-tabs {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+}
+
+.entry .pen-settings-layout .pen-settings-tabs a {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--rafiq-radius-md);
+  color: var(--rafiq-stone);
+  font: 500 15px/1.32 var(--rafiq-font);
+  text-decoration: none;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.entry .pen-settings-layout .pen-settings-tabs a:hover {
+  color: var(--rafiq-ink);
+  background: var(--rafiq-surface);
+}
+
+.entry .pen-settings-layout .pen-settings-tabs a[aria-current] {
+  color: var(--rafiq-ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.pen-settings-tabs a > span:empty {
+  border-radius: var(--rafiq-radius-md);
+}
+
+.pen-settings-nav-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--rafiq-stone);
+}
+
+.entry .pen-settings-layout .pen-settings-tabs a[aria-current] .pen-settings-nav-icon {
+  color: var(--rafiq-lime);
+}
+
+.pen-settings-layout[data-pen-section="profile"] .pen-settings-tabs a[aria-current] .pen-settings-nav-icon,
+.pen-settings-layout[data-pen-section="monitoring"] .pen-settings-tabs a[aria-current] .pen-settings-nav-icon {
+  color: var(--rafiq-ink);
+}
+
+/* Narrow mobile settings selector (390 / 320 and <= 768px) */
+.pen-settings-layout .settings-selector {
+  display: none;
+  border: 0;
+}
+
+.pen-settings-selector-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+  color: var(--rafiq-stone);
+  font: 500 15px/1.32 var(--rafiq-font);
+  list-style: none;
+  cursor: pointer;
+}
+
+.pen-settings-selector-summary::-webkit-details-marker {
+  display: none;
+}
+
+.pen-settings-selector-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--rafiq-stone);
+}
+
+.pen-settings-selector-current {
+  color: var(--rafiq-ink);
+  font-weight: 500;
+  text-align: end;
+}
+
+.pen-settings-selector-chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--rafiq-ink);
+  transition: transform 160ms ease;
+}
+
+.settings-selector[open] .pen-settings-selector-chevron {
+  transform: rotate(180deg);
+}
+
+.pen-settings-selector-panel {
+  margin-block-start: 8px;
+  padding: 8px;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+}
+
+.entry .pen-settings-selector-panel nav {
+  display: grid;
+  gap: 4px;
+}
+
+.entry .pen-settings-selector-panel a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--rafiq-radius-md);
+  color: var(--rafiq-stone);
+  font: 500 15px/1.32 var(--rafiq-font);
+  text-decoration: none;
+}
+
+.entry .pen-settings-selector-panel a[aria-current] {
+  background: var(--rafiq-surface-active);
+  color: var(--rafiq-ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+/* Shared reading column + heading typography across D19–D22 */
+.pen-settings-page .settings-content {
+  min-width: 0;
+  max-width: 640px;
+}
+
+.pen-settings-page[data-pen-section="monitoring"] .settings-content {
+  max-width: 672px;
+}
+
+.pen-settings-page[data-pen-section="emergency-contacts"] .settings-content {
+  max-width: none;
+}
+
+.pen-settings-page[data-pen-section="privacy"] .settings-content {
+  max-width: 885px;
+}
+
+.entry .pen-settings-page .settings-content > h1 {
+  margin: 0 0 12px;
+  color: var(--rafiq-ink);
+  font: 600 clamp(32px, 4.5vw, 48px)/1.12 var(--rafiq-font);
+  letter-spacing: -0.03em;
+}
+
+.entry .pen-settings-page[data-pen-section="monitoring"] .settings-content > h1 {
+  font-weight: 500;
+}
+
+.entry .pen-settings-page[data-pen-section="emergency-contacts"] .settings-content > h1 {
+  font: 500 clamp(32px, 4.5vw, 50px)/1.14 var(--rafiq-font);
+}
+
+.entry .pen-settings-page[data-pen-section="privacy"] .settings-content > h1 {
+  margin-block-end: 24px;
+  font: 600 clamp(36px, 5vw, 64px)/1.12 var(--rafiq-font);
+}
+
+.pen-settings-page p {
+  color: var(--rafiq-stone);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.pen-settings-page a {
+  color: var(--rafiq-ink);
+}
+
+.pen-settings-page .pen-return-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-block-start: 20px;
+  color: var(--rafiq-stone);
+  font: 500 15px/1.35 var(--rafiq-font);
+  text-decoration: none;
+}
+
+.pen-settings-page .pen-return-link:hover {
+  color: var(--rafiq-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+/* Shared Pen buttons, loaders, banners, cards, dialogs inside D19–D22 */
+.pen-inline-loader {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.pen-inline-loader svg {
+  width: 18px;
+  height: 18px;
+}
+
+.entry .pen-settings-page .pen-primary-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid var(--rafiq-primary);
+  border-radius: var(--rafiq-radius-xs);
+  background: var(--rafiq-primary);
+  color: var(--rafiq-canvas);
+  font: 600 15px/1.25 var(--rafiq-font);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.entry .pen-settings-page .pen-primary-action[aria-disabled="true"],
+.entry .pen-settings-page .pen-primary-action:disabled {
+  background: var(--rafiq-surface);
+  border-color: var(--rafiq-border);
+  color: var(--rafiq-stone);
+  opacity: 1;
+  cursor: default;
+}
+
+.entry .pen-settings-page .pen-primary-action[aria-disabled="true"]::after,
+.entry .pen-settings-page .pen-primary-action:disabled::after {
+  display: none;
+}
+
+.entry .pen-secondary-action,
+.entry .pen-dialog .pen-secondary-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-canvas);
+  color: var(--rafiq-ink);
+  font: 500 14px/1.25 var(--rafiq-font);
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.entry .pen-secondary-action:not(:disabled, [aria-disabled="true"]):hover,
+.entry .pen-dialog .pen-secondary-action:not(:disabled, [aria-disabled="true"]):hover {
+  border-color: var(--rafiq-cyan);
+  background: var(--rafiq-surface);
+}
+
+.entry .pen-secondary-action:is(:disabled, [aria-disabled="true"]),
+.entry .pen-dialog .pen-secondary-action:is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.entry .pen-danger-action,
+.entry .pen-dialog .pen-danger-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid color-mix(in srgb, var(--rafiq-provider-red) 55%, var(--rafiq-border));
+  border-radius: var(--rafiq-radius-md);
+  background: color-mix(in srgb, var(--rafiq-provider-red) 28%, var(--rafiq-surface));
+  color: color-mix(in srgb, var(--rafiq-provider-red) 35%, var(--rafiq-ink));
+  font: 600 15px/1.25 var(--rafiq-font);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.entry .pen-danger-action:not(:disabled, [aria-disabled="true"]):hover,
+.entry .pen-dialog .pen-danger-action:not(:disabled, [aria-disabled="true"]):hover {
+  border-color: color-mix(in srgb, var(--rafiq-provider-red) 75%, var(--rafiq-ink));
+  background: color-mix(in srgb, var(--rafiq-provider-red) 36%, var(--rafiq-surface));
+}
+
+.entry .pen-danger-action:is(:disabled, [aria-disabled="true"]),
+.entry .pen-dialog .pen-danger-action:is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.entry .pen-settings-page .pen-ghost-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--rafiq-radius-md);
+  background: transparent;
+  color: var(--rafiq-ink);
+  font: 500 15px/1.32 var(--rafiq-font);
+  cursor: pointer;
+}
+
+.entry .pen-settings-page .pen-ghost-action:hover {
+  color: var(--rafiq-primary);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+.entry .pen-settings-page .pen-alert-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-block-start: 12px;
+}
+
+.entry .pen-settings-page .pen-alert-row > [role="alert"],
+.entry .pen-dialog .pen-dialog-alert {
+  flex: 1 1 220px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--rafiq-amber-bright) 40%, var(--rafiq-border));
+  border-radius: var(--rafiq-radius-control);
+  background: var(--rafiq-surface-warning);
+  color: var(--rafiq-amber-bright);
+  font: 500 14px/1.4 var(--rafiq-font);
+}
+
+.pen-field-error {
+  color: var(--rafiq-peach);
+  font-size: 14px;
+}
+
+/* Pen Modal / AlertDialog (D19 sign-out, D20 opt-in, D21 remove, D22 account deletion) */
+.pen-dialog {
+  box-sizing: border-box;
+  width: min(532px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: 24px;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: calc(var(--rafiq-radius-md) + var(--rafiq-radius-xs));
+  background: var(--rafiq-surface);
+  color: var(--rafiq-ink);
+  overflow: auto;
+}
+
+.pen-dialog::backdrop {
+  background: color-mix(in srgb, var(--rafiq-black) 72%, transparent);
+}
+
+.pen-dialog h2 {
+  margin: 0 0 12px;
+  color: var(--rafiq-ink);
+  font: 600 clamp(22px, 3vw, 29px)/1.16 var(--rafiq-font);
+}
+
+.pen-dialog p {
+  margin: 0 0 12px;
+  color: var(--rafiq-stone);
+  font: 400 15px/1.45 var(--rafiq-font);
+  overflow-wrap: anywhere;
+}
+
+.pen-dialog p strong {
+  color: var(--rafiq-ink);
+  font-weight: 600;
+}
+
+.pen-dialog-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+  color: var(--rafiq-ink);
+  font: 500 15px/1.4 var(--rafiq-font);
+}
+
+.pen-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-block-start: 18px;
+}
+
+/* ==================== D19 PROFILE ==================== */
+.entry .pen-settings-page .profile-row {
+  margin: 0;
+  padding: 22px 0;
+  border-block-start: 1px solid var(--rafiq-border);
+}
+
+.entry .pen-settings-page .profile-form-row {
+  padding-block: 16px 26px;
+  border-block-start: 0;
+}
+
+.entry .pen-settings-page .profile-row h2 {
+  margin: 0 0 8px;
+  color: var(--rafiq-ink);
+  font: 600 16px/1.32 var(--rafiq-font);
+}
+
+.entry .pen-settings-page .profile-field {
+  margin: 0 0 12px;
+}
+
+.entry .pen-settings-page .profile-field label {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 600 16px/1.32 var(--rafiq-font);
+}
+
+.entry .pen-settings-page .profile-field input {
+  max-width: 100%;
+  min-height: 50px;
+  padding: 0 14px;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface-alt);
+  color: var(--rafiq-ink);
+  font: 500 16px/1.35 var(--rafiq-font);
+}
+
+.entry .pen-settings-page .profile-field input[aria-invalid="true"] {
+  border-color: var(--rafiq-amber-bright);
+}
+
+.pen-settings-page .pen-profile-email {
+  margin: 0 0 8px;
+  color: var(--rafiq-ink);
+  font: 400 clamp(20px, 2.6vw, 23px)/1.32 var(--rafiq-font);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.pen-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  margin: 0;
+  color: var(--rafiq-stone);
+  font: 500 14px/1.35 var(--rafiq-font);
+}
+
+.pen-status-inline[data-tone="ok"] {
+  color: var(--rafiq-lime);
+}
+
+.pen-status-inline[data-tone="warn"] {
+  color: var(--rafiq-amber-bright);
+}
+
+.pen-saved-check {
+  display: inline-flex;
+  color: var(--rafiq-lime);
+  animation: pen-fade-in 150ms ease-out;
+}
+
+@keyframes pen-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.pen-settings-page .profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-block-start: 12px;
+}
+
+.pen-profile-nav-rows {
+  padding: 0;
+}
+
+.pen-profile-nav-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 0;
+  border-block-start: 1px solid var(--rafiq-border);
+}
+
+.pen-profile-nav-item:first-child {
+  border-block-start: 0;
+}
+
+.pen-profile-nav-item:hover {
+  background: color-mix(in srgb, var(--rafiq-surface) 60%, transparent);
+}
+
+.pen-profile-nav-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.entry .pen-settings-page .pen-profile-nav-copy a {
+  display: inline-flex;
+  align-items: center;
+  min-height: auto;
+  color: var(--rafiq-ink);
+  font: 600 16px/1.32 var(--rafiq-font);
+  text-decoration: none;
+}
+
+.entry .pen-settings-page .pen-profile-nav-copy a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.pen-profile-nav-copy span {
+  color: var(--rafiq-stone);
+  font: 400 14px/1.35 var(--rafiq-font);
+}
+
+.pen-profile-nav-icon {
+  width: 19px;
+  height: 19px;
+  color: var(--rafiq-stone);
+}
+
+.pen-profile-skeletons {
+  display: grid;
+  gap: 14px;
+  max-width: 480px;
+  margin-block: 16px;
+}
+
+.pen-profile-skeleton-field {
+  display: block;
+  height: 50px;
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface-recessed);
+}
+
+.pen-profile-skeleton-line {
+  display: block;
+  width: 195px;
+  max-width: 100%;
+  height: 19px;
+  border-radius: var(--rafiq-radius-xs);
+  background: var(--rafiq-surface-recessed);
+}
+
+/* ==================== D20 MONITORING SETTINGS ==================== */
+.pen-settings-page .monitoring-form {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+
+.pen-settings-page .monitoring-intro {
+  margin: 0 0 24px;
+  color: var(--rafiq-stone);
+  font: 400 clamp(15px, 2vw, 17px)/1.35 var(--rafiq-font);
+}
+
+.entry .pen-settings-page .monitoring-section {
+  min-inline-size: 0;
+  padding-block: 24px;
+  border-block-start: 1px solid var(--rafiq-border);
+}
+
+.pen-settings-page .monitoring-section h2 {
+  margin: 0 0 14px;
+  color: var(--rafiq-ink);
+  font: 500 clamp(23px, 2.5vw, 26px)/1.16 var(--rafiq-font);
+}
+
+.pen-surface-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+}
+
+.pen-camera-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pen-camera-card-head svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--rafiq-ink);
+}
+
+.entry .pen-settings-page .monitoring-section label[for="monitoring-camera"] {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 500 16px/1.32 var(--rafiq-font);
+}
+
+.entry .pen-settings-page .monitoring-section select {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface-alt);
+  color: var(--rafiq-ink);
+  font: 500 15px/1.32 var(--rafiq-font);
+  color-scheme: dark;
+}
+
+.entry .pen-settings-page .monitoring-section select:focus-visible {
+  outline: 3px solid var(--rafiq-cyan);
+  outline-offset: 3px;
+}
+
+/* DTYj5 Switch (46x28 track, 20x20 thumb) */
+.entry .pen-settings-page .pen-d20-switch-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 44px;
+  margin: 0 0 16px;
+  color: var(--rafiq-ink);
+  font: 500 16px/1.32 var(--rafiq-font);
+  cursor: pointer;
+}
+
+.pen-d20-switch-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 46px;
+  height: 28px;
+  flex: none;
+}
+
+.entry .pen-settings-page .pen-d20-switch-input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.pen-d20-switch-track {
+  display: flex;
+  align-items: center;
+  width: 46px;
+  height: 28px;
+  padding: 3px;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: var(--rafiq-radius-pill);
+  background: var(--rafiq-surface-active);
+  pointer-events: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.pen-d20-switch-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--rafiq-radius-pill);
+  background: var(--rafiq-stone);
+  transform: translateX(0);
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.pen-d20-switch-input:checked + .pen-d20-switch-track {
+  background: var(--rafiq-primary);
+  border-color: var(--rafiq-primary);
+}
+
+.pen-d20-switch-input:checked + .pen-d20-switch-track .pen-d20-switch-thumb {
+  background: var(--rafiq-canvas);
+  transform: translateX(18px);
+}
+
+.pen-d20-switch-input:focus-visible + .pen-d20-switch-track {
+  outline: 3px solid var(--rafiq-cyan);
+  outline-offset: 3px;
+}
+
+.pen-d20-switch-state {
+  min-width: 24px;
+  color: var(--rafiq-ink);
+  font: 500 14px/1.32 var(--rafiq-font);
+}
+
+/* DTYj5 / CLW1T Segmented Radio Pill (Warning visibility) */
+.pen-settings-page .monitoring-visibility {
+  min-inline-size: 0;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+.pen-settings-page .monitoring-visibility legend {
+  margin: 0 0 8px;
+  padding: 0;
+  color: var(--rafiq-ink);
+  font: 500 16px/1.32 var(--rafiq-font);
+}
+
+.pen-segmented-radio {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  max-width: 420px;
+  padding: 4px;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+}
+
+.entry .pen-settings-page .pen-segmented-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  margin: 0;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--rafiq-radius-xs);
+  color: var(--rafiq-stone);
+  font: 500 14px/1.3 var(--rafiq-font);
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.entry .pen-settings-page .pen-segmented-option input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.entry .pen-settings-page .pen-segmented-option:has(input:checked) {
+  background: var(--rafiq-surface-active);
+  border-color: var(--rafiq-border-strong);
+  color: var(--rafiq-ink);
+}
+
+.entry .pen-settings-page .pen-segmented-option:has(input:focus-visible) {
+  outline: 3px solid var(--rafiq-cyan);
+  outline-offset: 2px;
+}
+
+.pen-settings-page .warning-example {
+  margin-block-start: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+  color: var(--rafiq-ink);
+}
+
+.pen-settings-page .warning-example[data-visibility="enhanced"] {
+  border-width: 2px;
+  border-color: var(--rafiq-amber-bright);
+  background: var(--rafiq-surface-warning);
+  font-size: 1.25rem;
+}
+
+.pen-settings-page .warning-example p {
+  color: var(--rafiq-ink);
+  font-size: inherit;
+}
+
+/* DTYj5 Checkboxes (20x20 square, --rafiq-primary fill on checked) */
+.pen-behavior-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 20px;
+  margin-block-start: 8px;
+}
+
+.entry .pen-settings-page .pen-d20-checkbox {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 500 15px/1.32 var(--rafiq-font);
+  cursor: pointer;
+}
+
+.entry .pen-settings-page .pen-d20-checkbox input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.pen-d20-checkbox-box {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: var(--rafiq-radius-xs);
+  background: var(--rafiq-surface-alt);
+  color: var(--rafiq-canvas);
+  pointer-events: none;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.pen-d20-checkbox input:checked + .pen-d20-checkbox-box {
+  background: var(--rafiq-primary);
+  border-color: var(--rafiq-primary);
+}
+
+.pen-d20-checkbox input:focus-visible + .pen-d20-checkbox-box {
+  outline: 3px solid var(--rafiq-cyan);
+  outline-offset: 3px;
+}
+
+.pen-d20-checkbox:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* DTYj5 Duration Step Controls + Synchronized Visual Track */
+.pen-settings-page .recording-context {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 28px;
+  margin: 20px 0 16px;
+}
+
+.pen-settings-page .recording-context legend {
+  margin-block-end: 10px;
+  color: var(--rafiq-ink);
+  font: 500 17px/1.32 var(--rafiq-font);
+}
+
+.pen-duration-field {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pen-duration-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.entry .pen-settings-page .pen-duration-head label {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 500 15px/1.32 var(--rafiq-font);
+}
+
+.pen-duration-stepper {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-sm);
+  background: var(--rafiq-surface);
+}
+
+.entry .pen-settings-page .pen-duration-stepper select {
+  min-height: 40px;
+  border: 0;
+  border-radius: var(--rafiq-radius-xs);
+  background: transparent;
+  text-align: center;
+  padding: 6px 4px;
+}
+
+.pen-step-button {
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--rafiq-radius-xs);
+  background: var(--rafiq-surface-alt);
+  color: var(--rafiq-ink);
+  cursor: pointer;
+}
+
+.pen-step-button:not(:disabled):hover {
+  border-color: var(--rafiq-border-strong);
+  background: var(--rafiq-surface-active);
+}
+
+.pen-step-button:disabled {
+  color: var(--rafiq-muted);
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pen-duration-track {
+  position: relative;
+  height: 16px;
+  display: flex;
+  align-items: center;
+}
+
+.pen-duration-track-rail {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  border-radius: var(--rafiq-radius-pill);
+  background: var(--rafiq-muted);
+}
+
+.pen-duration-track-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--rafiq-ink);
+}
+
+.pen-duration-track-thumb {
+  position: absolute;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--rafiq-canvas);
+  border-radius: var(--rafiq-radius-pill);
+  background: var(--rafiq-ink);
+  transform: translate(-50%, -50%);
+}
+
+.pen-duration-track[data-step="0"] .pen-duration-track-fill { width: 0%; }
+.pen-duration-track[data-step="0"] .pen-duration-track-thumb { left: 0%; }
+.pen-duration-track[data-step="1"] .pen-duration-track-fill { width: 20%; }
+.pen-duration-track[data-step="1"] .pen-duration-track-thumb { left: 20%; }
+.pen-duration-track[data-step="2"] .pen-duration-track-fill { width: 40%; }
+.pen-duration-track[data-step="2"] .pen-duration-track-thumb { left: 40%; }
+.pen-duration-track[data-step="3"] .pen-duration-track-fill { width: 60%; }
+.pen-duration-track[data-step="3"] .pen-duration-track-thumb { left: 60%; }
+.pen-duration-track[data-step="4"] .pen-duration-track-fill { width: 80%; }
+.pen-duration-track[data-step="4"] .pen-duration-track-thumb { left: 80%; }
+.pen-duration-track[data-step="5"] .pen-duration-track-fill { width: 100%; }
+.pen-duration-track[data-step="5"] .pen-duration-track-thumb { left: 100%; }
+
+.pen-duration-scale {
+  display: flex;
+  justify-content: space-between;
+  color: var(--rafiq-stone);
+  font: 500 12px/1.2 var(--rafiq-font);
+  font-variant-numeric: tabular-nums;
+}
+
+.pen-d20-disclosure {
+  margin-block: 8px;
+}
+
+.pen-d20-disclosure summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--rafiq-ink);
+  font: 500 15px/1.32 var(--rafiq-font);
+  cursor: pointer;
+}
+
+.pen-arrow-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  color: var(--rafiq-ink);
+  font: 500 15px/1.32 var(--rafiq-font);
+  text-decoration: none;
+}
+
+.pen-arrow-link:hover {
+  color: var(--rafiq-cyan-soft);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+/* ==================== D21 EMERGENCY CONTACTS ==================== */
+.pen-settings-page .emergency-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, clamp(280px, 34vw, 360px));
+  gap: 32px clamp(20px, 3vw, 40px);
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+
+.pen-emergency-intro {
+  margin: 0 0 20px;
+  color: var(--rafiq-stone);
+  font: 400 17px/1.35 var(--rafiq-font);
+}
+
+.pen-settings-page .emergency-list-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-block-end: 8px;
+}
+
+.pen-settings-page .emergency-list-heading h2 {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 500 24px/1.2 var(--rafiq-font);
+}
+
+.pen-emergency-capacity {
+  margin: 0;
+  color: var(--rafiq-stone);
+  font: 500 14px/1.35 var(--rafiq-font);
+}
+
+.pen-settings-page .emergency-list > li {
+  padding-block: 18px;
+  border-block-start: 1px solid var(--rafiq-border);
+}
+
+.pen-settings-page .emergency-list > li:last-child {
+  border-block-end: 1px solid var(--rafiq-border);
+}
+
+.pen-settings-page .emergency-list h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  color: var(--rafiq-ink);
+  font: 500 22px/1.2 var(--rafiq-font);
+}
+
+.pen-contact-rank {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--rafiq-radius-pill);
+  background: var(--rafiq-surface-active);
+  color: var(--rafiq-lime);
+  font: 500 16px/1 var(--rafiq-font);
+  font-variant-numeric: tabular-nums;
+}
+
+.pen-settings-page .emergency-destinations {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+
+.pen-destination-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.pen-destination-icon {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin-top: 3px;
+  color: var(--rafiq-stone);
+}
+
+.pen-destination-body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pen-destination-value {
+  color: var(--rafiq-ink);
+  font: 400 16px/1.35 var(--rafiq-font);
+  overflow-wrap: anywhere;
+}
+
+.pen-eligibility-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 3px 10px;
+  border-radius: var(--rafiq-radius-pill);
+  background: var(--rafiq-surface-recessed);
+  color: var(--rafiq-stone);
+  font: 500 13px/1.35 var(--rafiq-font);
+}
+
+.pen-eligibility-badge[data-eligibility="eligible"] {
+  background: var(--rafiq-surface-active);
+  color: var(--rafiq-lime);
+}
+
+.pen-eligibility-badge[data-eligibility="unavailable"] {
+  background: var(--rafiq-surface-warning);
+  color: var(--rafiq-amber-bright);
+}
+
+.pen-settings-page .emergency-editor {
+  display: grid;
+  gap: 12px;
+  margin-block: 16px;
+  padding: 20px;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+}
+
+.pen-settings-page .emergency-editor label {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 500 15px/1.35 var(--rafiq-font);
+}
+
+.pen-settings-page .emergency-editor input {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface-alt);
+  color: var(--rafiq-ink);
+  font: 400 15px/1.35 var(--rafiq-font);
+}
+
+.pen-settings-page .emergency-editor input[aria-invalid="true"] {
+  border-color: var(--rafiq-amber-bright);
+}
+
+.pen-settings-page .emergency-privacy {
+  display: grid;
+  gap: 26px;
+  min-width: 0;
+}
+
+.pen-settings-page .emergency-privacy > section + section {
+  margin-block-start: 0;
+  border-block-start: 0;
+}
+
+.pen-location-card {
+  display: grid;
+  gap: 12px;
+  padding: 22px;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+}
+
+.pen-location-card h2,
+.pen-settings-page .emergency-preview h2 {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 500 21px/1.2 var(--rafiq-font);
+}
+
+.entry .pen-settings-page .emergency-location-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 500 15px/1.35 var(--rafiq-font);
+  cursor: pointer;
+}
+
+.pen-location-switch-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 42px;
+  height: 24px;
+  flex: none;
+}
+
+.entry .pen-settings-page .pen-location-switch-input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.pen-location-switch-track {
+  display: flex;
+  align-items: center;
+  width: 42px;
+  height: 24px;
+  padding: 3px;
+  border-radius: var(--rafiq-radius-pill);
+  background: var(--rafiq-border-strong);
+  pointer-events: none;
+  transition: background-color 140ms ease;
+}
+
+.pen-location-switch-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--rafiq-radius-pill);
+  background: var(--rafiq-ink);
+  transform: translateX(0);
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.pen-location-switch-input:checked + .pen-location-switch-track {
+  background: var(--rafiq-lime);
+}
+
+.pen-location-switch-input:checked + .pen-location-switch-track .pen-location-switch-thumb {
+  background: var(--rafiq-canvas);
+  transform: translateX(18px);
+}
+
+.pen-location-switch-input:focus-visible + .pen-location-switch-track {
+  outline: 3px solid var(--rafiq-cyan);
+  outline-offset: 3px;
+}
+
+.pen-settings-page .emergency-preview {
+  display: grid;
+  gap: 12px;
+}
+
+.pen-settings-page .emergency-preview h3 {
+  margin: 0 0 8px;
+  color: var(--rafiq-stone);
+  font: 500 14px/1.35 var(--rafiq-font);
+}
+
+.pen-emergency-preview-card {
+  display: grid;
+  gap: 10px;
+  padding: 18px;
+  border-color: var(--rafiq-border);
+  background: var(--rafiq-surface);
+}
+
+.pen-emergency-preview-active {
+  border-color: var(--rafiq-lime);
+}
+
+.pen-settings-page .emergency-preview blockquote {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.pen-settings-page .emergency-preview blockquote p {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 400 16px/1.45 var(--rafiq-font);
+  user-select: text;
+}
+
+.pen-settings-page .emergency-preview blockquote p + p {
+  margin-block-start: 10px;
+  color: var(--rafiq-stone);
+  font-size: 15px;
+}
+
+/* ==================== D22 PRIVACY ==================== */
+.pen-settings-page .privacy-settings {
+  display: grid;
+  gap: 32px;
+  max-width: 885px;
+}
+
+.pen-settings-page .privacy-settings > section {
+  padding-block: 0;
+  border-bottom: 0;
+}
+
+.pen-privacy-consent-group {
+  display: grid;
+  gap: 0;
+}
+
+.pen-privacy-consent-row {
+  display: grid;
+  gap: 8px;
+  padding-block: 16px;
+  border-block-end: 1px solid var(--rafiq-border);
+}
+
+.pen-privacy-consent-row:first-child {
+  padding-block-start: 0;
+}
+
+.pen-privacy-consent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+
+.pen-privacy-consent-head h2 {
+  margin: 0;
+  min-width: min(245px, 100%);
+  color: var(--rafiq-ink);
+  font: 600 22px/1.25 var(--rafiq-font);
+}
+
+.pen-privacy-section h2 {
+  margin: 0 0 14px;
+  color: var(--rafiq-ink);
+  font: 600 clamp(26px, 3vw, 34px)/1.14 var(--rafiq-font);
+}
+
+.pen-retention-card {
+  margin-block-end: 14px;
+}
+
+.pen-settings-page .privacy-settings table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0 8px;
+  text-align: start;
+}
+
+.pen-settings-page .privacy-settings thead th {
+  padding: 0 16px 4px;
+  border: 0;
+  color: var(--rafiq-stone);
+  font: 600 13px/1.3 var(--rafiq-font);
+  letter-spacing: 0.02em;
+  text-align: start;
+}
+
+.pen-settings-page .privacy-settings tbody th,
+.pen-settings-page .privacy-settings tbody td {
+  padding: 14px 16px;
+  border-block: 1px solid var(--rafiq-border);
+  background: var(--rafiq-surface);
+  vertical-align: top;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.pen-settings-page .privacy-settings tbody th {
+  width: 42%;
+  border-inline-start: 1px solid var(--rafiq-border);
+  border-start-start-radius: var(--rafiq-radius-md);
+  border-end-start-radius: var(--rafiq-radius-md);
+  color: var(--rafiq-ink);
+  font: 500 16px/1.35 var(--rafiq-font);
+}
+
+.pen-settings-page .privacy-settings tbody td {
+  border-inline-end: 1px solid var(--rafiq-border);
+  border-start-end-radius: var(--rafiq-radius-md);
+  border-end-end-radius: var(--rafiq-radius-md);
+}
+
+.pen-retention-duration {
+  display: block;
+  color: var(--rafiq-ink);
+  font: 600 19px/1.25 var(--rafiq-font);
+}
+
+.pen-retention-event {
+  display: block;
+  color: var(--rafiq-stone);
+  font: 400 15px/1.4 var(--rafiq-font);
+}
+
+.pen-settings-page .pen-privacy-purge {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 400 16px/1.45 var(--rafiq-font);
+}
+
+.pen-consequence-list {
+  display: grid;
+  gap: 18px;
+  margin-block-end: 18px;
+}
+
+.pen-consequence-item {
+  display: grid;
+  gap: 4px;
+}
+
+.pen-consequence-item h3 {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 600 19px/1.3 var(--rafiq-font);
+}
+
+.pen-consequence-item p {
+  margin: 0;
+  color: var(--rafiq-stone);
+  font: 400 16px/1.45 var(--rafiq-font);
+}
+
+/* D22 Accordion rows using AnimatedDisclosure */
+.pen-accordion {
+  border-block-start: 1px solid var(--rafiq-border);
+}
+
+.pen-accordion-item {
+  border-block-end: 1px solid var(--rafiq-border);
+}
+
+.pen-accordion-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 4px;
+  border: 0;
+  border-radius: var(--rafiq-radius-xs);
+  background: transparent;
+  color: var(--rafiq-ink);
+  font: 500 16px/1.4 var(--rafiq-font);
+  text-align: start;
+  cursor: pointer;
+}
+
+.pen-accordion-trigger:hover {
+  color: var(--rafiq-primary);
+}
+
+.pen-accordion-chevron {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--rafiq-ink);
+  transition: transform 160ms ease;
+}
+
+.pen-accordion-trigger[aria-expanded="true"] .pen-accordion-chevron {
+  transform: rotate(180deg);
+}
+
+.pen-accordion-panel p {
+  margin: 0 0 14px;
+  padding: 0 4px;
+  color: var(--rafiq-stone);
+  font: 400 15px/1.45 var(--rafiq-font);
+}
+
+.pen-privacy-delete-section {
+  padding-block-start: 24px;
+  border-block-start: 1px solid var(--rafiq-border);
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+
+/* Public /account/deleted acknowledgment (F8Dyt) */
+.pen-deleted-shell {
+  min-height: 100vh;
+  padding: clamp(24px, 5vw, 56px) clamp(20px, 4vw, 48px);
+}
+
+.pen-deleted-card {
+  display: grid;
+  gap: 20px;
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+.pen-deleted-divider {
+  height: 1px;
+  border: 0;
+  margin: 0;
+  background: var(--rafiq-border);
+}
+
+.pen-deleted-card h1 {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 600 clamp(28px, 4vw, 36px)/1.14 var(--rafiq-font);
+}
+
+.pen-deleted-card p {
+  margin: 0;
+  color: var(--rafiq-stone);
+  font: 400 17px/1.45 var(--rafiq-font);
+}
+
+/* ==================== RESPONSIVE REFLOW (1024 / 768 / 390 / 320 / 200% zoom) ==================== */
+@media (max-width: 1199px) {
+  .pen-settings-layout,
+  .pen-settings-layout[data-pen-section="emergency-contacts"],
+  .pen-settings-layout[data-pen-section="privacy"] {
+    grid-template-columns: minmax(0, 192px) minmax(0, 1fr);
+    gap: 24px;
+  }
+}
+
+@media (max-width: 960px) {
+  .pen-settings-page .emergency-settings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  .pen-settings-layout,
+  .pen-settings-layout[data-pen-section="emergency-contacts"],
+  .pen-settings-layout[data-pen-section="privacy"] {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    padding-block: 4px 24px;
+  }
+
+  .pen-settings-layout .settings-navigation {
+    display: none;
+  }
+
+  .pen-settings-layout .settings-selector {
+    display: block;
+  }
+}
+
+@media (max-width: 560px) {
+  .pen-behavior-grid,
+  .pen-settings-page .recording-context,
+  .pen-segmented-radio {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Stack retention table into distinct cards on narrow 390/320 viewports while keeping table semantics */
+  .pen-retention-card {
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .pen-settings-page .privacy-settings table,
+  .pen-settings-page .privacy-settings tbody,
+  .pen-settings-page .privacy-settings tr,
+  .pen-settings-page .privacy-settings tbody th,
+  .pen-settings-page .privacy-settings tbody td {
+    display: block;
+    width: 100%;
+  }
+
+  .pen-settings-page .privacy-settings thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .pen-settings-page .privacy-settings tbody {
+    display: grid;
+    gap: 10px;
+  }
+
+  .pen-settings-page .privacy-settings tbody tr {
+    padding: 14px 16px;
+    border: 1px solid var(--rafiq-border);
+    border-radius: var(--rafiq-radius-md);
+    background: var(--rafiq-surface);
+  }
+
+  .pen-settings-page .privacy-settings tbody th {
+    padding: 0 0 6px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .pen-settings-page .privacy-settings tbody td {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+}
+
+/* Full prefers-reduced-motion: reduce static fallback */
+@media (prefers-reduced-motion: reduce) {
+  .pen-settings-tabs a,
+  .pen-settings-selector-chevron,
+  .pen-secondary-action,
+  .pen-danger-action,
+  .pen-saved-check,
+  .pen-d20-switch-track,
+  .pen-d20-switch-thumb,
+  .pen-segmented-option,
+  .pen-d20-checkbox-box,
+  .pen-location-switch-track,
+  .pen-location-switch-thumb,
+  .pen-accordion-chevron {
+    animation: none !important;
+    transition: none !important;
+  }
+}
