@@ -116,8 +116,8 @@ export function StaggerRow({ children, index = 0 }: Content & { index?: number }
   </motion.li>;
 }
 
-export function StaggerList({ children, className = '' }: Content & { className?: string }) {
-  return <ul className={`${styles.list} ${className}`.trim()}>{Children.map(children, (child, index) => (
+export function StaggerList({ children, className = '', label }: Content & { className?: string; label?: string }) {
+  return <ul className={`${styles.list} ${className}`.trim()} aria-label={label}>{Children.map(children, (child, index) => (
     <StaggerRow index={index}>{child}</StaggerRow>
   ))}</ul>;
 }

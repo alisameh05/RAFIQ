@@ -184,3 +184,8 @@
   .shimmer::after, .beam::before { animation: none !important; }
   .disclosureChevron { transition: none !important; }
 }
+
+.icon { flex: none; display: inline-block; vertical-align: middle; }
+.disclosureSummary { list-style: none; cursor: pointer; }
+.disclosureSummary::-webkit-details-marker { display: none; }
+details[open] > .disclosureSummary .disclosureChevron { transform: rotate(90deg); color: var(--rafiq-ink); }

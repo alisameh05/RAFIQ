@@ -8,6 +8,7 @@ import {
 import './settings.css';
 import './driver-workspace.css';
 import './pen-settings.css';
+import './connections.css';
 
 type WorkspaceSection = 'sessions' | 'clips' | 'analysis' | 'overview' | 'reports' | 'report';
 type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | 'connections' | 'chat-connection' | 'chat' | 'mcp-authorize' | WorkspaceSection;
@@ -119,21 +120,19 @@ function SettingsMobileSelector({ current, label }: { current: SettingsSection; 
   </details>;
 }
 
-// D24 opens from an external client, so it carries only the compact identity header from sign-in.
-function CompactIdentityHeader({ accountEmail }: { accountEmail?: string }) {
-  return <header className="driver-identity" aria-label="Signed-in account">
-    <span className="driver-identity-brand">RAFIQ</span>
-    {accountEmail && <span className="driver-identity-email">{accountEmail}</span>}
+// D24 opens from an external client, so it carries only the compact identity header (E6xoN) from sign-in.
+function CompactIdentityHeader() {
+  return <header className="driver-identity rafiq-theme" aria-label="Signed-in account">
+    <span className="driver-identity-brand"><span aria-hidden="true"><RafiqLogo variant="static" /></span><span className="sr-only">RAFIQ</span></span>
   </header>;
 }
 
-export function SettingsLayout({ current, heading, children, title = privateTitles[current], beforeHeading, accountEmail, showStart = true }: {
+export function SettingsLayout({ current, heading, children, title = privateTitles[current], beforeHeading, showStart = true }: {
   current: Section;
   heading: Ref<HTMLHeadingElement>;
   children: ReactNode;
   title?: string;
   beforeHeading?: ReactNode;
-  accountEmail?: string;
   showStart?: boolean;
 }) {
   const workspace = current === 'sessions' || current === 'clips' || current === 'analysis' || current === 'overview'
@@ -141,17 +140,20 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
   const selectorLabel = current === 'monitoring' ? 'Monitoring'
     : privateTitles[current === 'chat-connection' || current === 'chat' ? 'connections' : current];
   const compact = current === 'mcp-authorize';
+  const connectionsSection = current === 'connections' || current === 'chat-connection' || current === 'chat';
   const penSettings = penSettingsSections.has(current);
   const layoutClass = current === 'overview' ? 'driver-layout driver-layout-overview'
     : current === 'analysis' ? 'driver-layout driver-layout-analysis'
       : !workspace ? `driver-layout pen-settings-layout${penSettings ? ' pen-settings-page rafiq-theme' : ''}`
         : 'driver-layout';
+  // D23–D26 content styles are scoped to this class; D24 keeps the compact shell without the settings rail.
+  const connectionsClass = connectionsSection || compact ? ' driver-layout-connections rafiq-theme' : '';
   return <>
-    {compact ? <CompactIdentityHeader accountEmail={accountEmail} /> : <>
+    {compact ? <CompactIdentityHeader /> : <>
       <a className="driver-skip" href="#driver-content">Skip to content</a>
       <DriverNavigation current={workspace ? current : 'settings'} showStart={showStart} />
     </>}
-    <div className={layoutClass} data-pen-section={!workspace ? current : undefined}>
+    <div className={`${layoutClass}${connectionsClass}`} data-pen-section={!workspace ? current : undefined}>
       {!workspace && <>
         <SettingsSidebar current={current} />
         <SettingsMobileSelector current={current} label={selectorLabel} />

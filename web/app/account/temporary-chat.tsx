@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { privatePath } from '../account-entry/return';
+import { AnimatedDisclosure, CompactArcLoader, FaceScannerLoader, PenIcon } from '../pen';
 import {
   chatConnectionPath,
   chatProviderName,
@@ -24,6 +25,7 @@ import {
   type GateRequest,
   type SessionRecord,
 } from './session-contract';
+import { PendingLine } from './pending-line';
 import { listenForPrivateAccess } from './private-access';
 
 const MAX_MESSAGE_LENGTH = 8000;
@@ -217,7 +219,7 @@ function DataScopeContent({
         </p>
       </div>
       <p className="chat-scope-consent" data-state="ready">
-        <span aria-hidden="true">✓ </span>Data sharing is on
+        <PenIcon name="circle-check" />Data sharing is on
       </p>
       <div className="chat-scope-links">
         <Link
@@ -226,7 +228,7 @@ function DataScopeContent({
           prefetch={false}
           onClick={onNavigateConnections}
         >
-          Manage sharing
+          <PenIcon name="settings" />Manage sharing
         </Link>
         <p className="connections-note">
           In-app chat cannot start or submit reports.{' '}
@@ -724,8 +726,8 @@ export function TemporaryChat({
   if (access.kind === 'loading') {
     return (
       <div className="temporary-chat-shell">
-        <p className="chat-provider-identity">{name}</p>
-        <p role="status">Checking chat access…</p>
+        <p className="chat-provider-identity"><PenIcon name="message-circle" size={18} />{name}</p>
+        <PendingLine label="Checking chat access…" />
       </div>
     );
   }
@@ -733,7 +735,7 @@ export function TemporaryChat({
   if (access.kind === 'loadFailed') {
     return (
       <div className="temporary-chat-shell">
-        <p className="chat-provider-identity">{name}</p>
+        <p className="chat-provider-identity"><PenIcon name="message-circle" size={18} />{name}</p>
         <p role="alert">Couldn’t check chat access.</p>
         <div className="profile-actions">
           <button
@@ -760,7 +762,7 @@ export function TemporaryChat({
     const gate = describeAccessGate(access, name);
     return (
       <div className="temporary-chat-shell">
-        <p className="chat-provider-identity">{name}</p>
+        <p className="chat-provider-identity"><PenIcon name="message-circle" size={18} />{name}</p>
         <section className="chat-gate-panel" aria-labelledby="chat-gate-heading">
           <h2 id="chat-gate-heading">{gate.heading}</h2>
           <p role={gate.role}>{gate.body}</p>
@@ -801,11 +803,11 @@ export function TemporaryChat({
   return (
     <div className="temporary-chat-shell">
       <header className="chat-session-header">
-        <p className="chat-provider-identity">{name}</p>
+        <p className="chat-provider-identity"><PenIcon name="message-circle" size={18} />{name}</p>
         <p className="connections-note">RAFIQ clears this conversation when you close it.</p>
         <p className="chat-handling-row">
           <Link href={chatConnectionPath(validProvider)} prefetch={false}>
-            Provider data handling
+            <PenIcon name="info" />Provider data handling
           </Link>
           <span className="connections-note">
             {' '}· RAFIQ’s clearing applies to its own conversation; provider handling follows the disclosed policy.
@@ -819,15 +821,14 @@ export function TemporaryChat({
 
       <div className="chat-workspace-grid">
         {!isWideLayout && (
-          <details className="chat-scope-disclosure">
-            <summary>
-              <span className="chat-scope-summary-title">Data scope</span>
-              <span className="chat-scope-summary-note">
-                Data sharing is on. Excludes camera media, clips, contacts, location, raw measurements, and reports.
-              </span>
-            </summary>
+          <AnimatedDisclosure native chevron className="chat-scope-disclosure" label={<>
+            <span className="chat-scope-summary-title">Data scope</span>
+            <span className="chat-scope-summary-note">
+              Data sharing is on. Excludes camera media, clips, contacts, location, raw measurements, and reports.
+            </span>
+          </>}>
             <DataScopeContent name={name} onNavigateConnections={navigateConnections} />
-          </details>
+          </AnimatedDisclosure>
         )}
 
         <div className="chat-conversation-column">
@@ -851,7 +852,8 @@ export function TemporaryChat({
                       className="chat-starter-button"
                       onClick={() => selectExample(example)}
                     >
-                      {example}
+                      <span>{example}</span>
+                      <PenIcon name="corner-down-left" />
                     </button>
                   ))}
                 </div>
@@ -862,8 +864,15 @@ export function TemporaryChat({
                   <article key={turn.id} className="chat-turn chat-user-turn" data-chat-turn="user" tabIndex={-1}>
                     <p className="chat-speaker">You</p>
                     <p className="chat-message-text">{turn.text}</p>
-                    {turn.status === 'sending' && <p className="chat-turn-status">Sending…</p>}
-                    {turn.status === 'waiting' && <p className="chat-turn-status">Waiting for {name}…</p>}
+                    {turn.status === 'sending' && (
+                      <p className="chat-turn-status"><CompactArcLoader decorative />Sending…</p>
+                    )}
+                    {turn.status === 'waiting' && (
+                      <div className="chat-pending-reply">
+                        <FaceScannerLoader label={`Waiting for ${name}`} />
+                        <p className="chat-turn-status">Waiting for {name}…</p>
+                      </div>
+                    )}
                     {turn.status === 'failedRetryable' && (
                       <div className="chat-turn-error">
                         <p role="alert">{turn.errorText}</p>
@@ -875,7 +884,7 @@ export function TemporaryChat({
                             if (!inFlightTurnId) retryTurn(turn.id);
                           }}
                         >
-                          Retry
+                          <PenIcon name="rotate-ccw" />Retry
                         </button>
                       </div>
                     )}
@@ -910,8 +919,7 @@ export function TemporaryChat({
                         </Link>
                       </div>
                     )}
-                    <details className="chat-sessions-used">
-                      <summary>Sessions used</summary>
+                    <AnimatedDisclosure native chevron className="chat-sessions-used" label="Sessions used">
                       {turn.scope.length === 0 ? (
                         <p className="connections-note">
                           No eligible completed sessions were included for this reply.
@@ -934,7 +942,7 @@ export function TemporaryChat({
                           })}
                         </ul>
                       )}
-                    </details>
+                    </AnimatedDisclosure>
                   </article>
                 ),
               )
@@ -981,7 +989,7 @@ export function TemporaryChat({
                   if (canSend) submitDraft();
                 }}
               >
-                Send
+                <PenIcon name="arrow-up" />Send
               </button>
             </div>
           </div>
