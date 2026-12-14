@@ -1,0 +1,247 @@
+.entry .driver-layout.session-review {
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.entry .session-review .settings-content {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+.session-review .settings-content > * { grid-column: 1 / -1; min-width: 0; }
+.entry .session-review h1 {
+  grid-column: 1;
+  margin: 0;
+  font: 600 51px/1.2 var(--rafiq-font);
+  letter-spacing: -.04em;
+}
+.entry .session-review a { color: var(--rafiq-ink); text-underline-offset: 4px; }
+.entry .session-review .review-start {
+  grid-column: 2;
+  justify-self: end;
+  gap: 8px;
+  background: var(--rafiq-ink);
+  color: var(--rafiq-canvas);
+  font-size: 15px;
+  border-radius: var(--rafiq-radius-xs);
+  min-height: 42px;
+  min-width: 154px;
+  text-decoration: none;
+}
+.entry .session-review p { color: var(--rafiq-stone); margin: 8px 0 16px; }
+.session-review .session-history > p { margin-bottom: 32px; }
+.session-review .history-columns, .session-review .session-row-data, .session-review .history-placeholder {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr .9fr 1.55fr minmax(130px, .75fr);
+  align-items: center;
+  padding: 8px 16px;
+  gap: 12px;
+  min-height: 80px;
+  border-bottom: 1px solid var(--rafiq-border);
+}
+.session-review .history-columns {
+  background: var(--rafiq-surface);
+  border: none;
+  border-radius: var(--rafiq-radius-xs);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--rafiq-stone);
+  min-height: 44px;
+}
+.session-review .history-placeholder span { width: 60%; height: 12px; background: var(--rafiq-surface-active); }
+.session-review .history-list { gap: 0; }
+.session-review .session-row-data dd { margin: 0; font-size: 17px; font-weight: 500; }
+.session-review .session-row-data div:first-child time:first-child { font-size: 19px; font-weight: 600; }
+.session-review .session-row-data div:first-child time + time { display: block; color: var(--rafiq-stone); font-size: 16px; }
+.session-review .session-row-data div:nth-child(4) dd { color: var(--rafiq-stone); font-size: 15px; }
+.session-review .session-row-data dd span { font-size: 17px; font-weight: 600; }
+.session-review [data-analytics=ready] dd span { color: var(--rafiq-lime); }
+.session-review [data-analytics=ready] dd span::before { content: '✓ ' / ''; }
+.session-review [data-analytics=unavailable] dd span::before { content: '⊘ ' / ''; }
+.session-review .session-row-data svg { vertical-align: middle; margin-right: 6px; }
+.session-review .session-row-data svg + span { color: var(--rafiq-cyan-soft); }
+.entry .session-review .session-row-data a { text-decoration: none; gap: 10px; font-size: 16px; }
+.session-review .session-row-data a::after { content: '›' / ''; }
+.session-review .session-actions { justify-content: end; }
+.session-review .session-actions, .session-review .pen-return-link { font-size: 15px; }
+.session-review [data-restored] { box-shadow: inset 3px 0 var(--rafiq-stone); }
+@media (prefers-reduced-motion: no-preference) {
+  .session-review [data-restored] { animation: history-return 150ms ease-out; }
+}
+@keyframes history-return { from { background: var(--rafiq-surface-active); } to { background: var(--rafiq-canvas); } }
+@container (min-width: 760px) {
+  .session-history dt { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+}
+@container (width < 760px) {
+  .entry .session-review h1 { grid-column: 1 / -1; font-size: clamp(32px, 10cqw, 39px); }
+  .entry .session-review .review-start { grid-column: 1 / -1; justify-self: start; margin: 16px 0; }
+  .session-review .history-columns { display: none; }
+  .session-review .session-row-data, .session-review .history-placeholder {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    padding: 16px 0;
+  }
+  .session-review .session-row-data > div:not(:first-child,:last-child) { display: grid; grid-template-columns: 34% 1fr; }
+  .session-review .session-row-data div:first-child time + time { display: inline; font-size: 19px; color: var(--rafiq-ink); }
+  .session-review .session-row-data div:last-child dt { position: absolute; clip-path: inset(50%); }
+  .session-review .session-row-data dd { font-size: 16px; }
+  .session-review [data-restored] { padding-left: 8px; }
+}
+.entry .session-review .history-list > li { border: 0; border-radius: 0; padding: 0; }
+.entry .session-review h1 { justify-self: start; }
+.review-menu { display: none; }
+@media (max-width: 760px) {
+  .driver-navigation:has(.review-menu) > div { display: none; }
+  .review-menu { display: block; margin-left: auto; }
+  .review-menu summary {
+    padding: 10px 16px;
+    border-radius: var(--rafiq-radius-nav);
+    background: var(--rafiq-surface);
+    cursor: pointer;
+  }
+  .review-menu[open] { width: 100%; }
+}
+.entry .session-review :is(.session-actions button, .profile-actions button, .timeline-controls button, .review-destinations a, .incident-evidence button, .review-timeline > button):not(.deletion-action) {
+  background: var(--rafiq-surface);
+  border: 1px solid var(--rafiq-border);
+  color: var(--rafiq-ink);
+  font: 500 15px var(--rafiq-font);
+  border-radius: var(--rafiq-radius-control);
+  min-height: 42px;
+  padding: 8px 14px;
+  cursor: pointer;
+  text-decoration: none;
+}
+.entry .session-review :is(.session-actions button, .review-destinations a):not(.deletion-action) {
+  border-radius: var(--rafiq-radius-pill);
+  padding-inline: 24px;
+}
+.entry .session-review button:disabled { color: var(--rafiq-muted); cursor: default; }
+.entry .session-review .session-detail { display: grid; grid-template-columns: minmax(0, 1fr); }
+.session-detail > * { min-width: 0; }
+.entry .session-review .review-back { color: var(--rafiq-stone); text-decoration: none; padding: 12px 0; }
+.review-back::before { content: '←  ' / ''; }
+.review-destinations, .review-date { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.review-date { margin-top: 16px; font-size: clamp(24px, 4cqw, 32px); font-weight: 500; }
+.review-date span { color: var(--rafiq-lime); font-size: 15px; }
+.entry .session-review .session-detail > p { margin: 4px 0; font-size: 15px; }
+.entry .session-review h2 { font: 500 24px/1.25 var(--rafiq-font); margin: 0 0 12px; }
+.entry .session-review .review-scope { margin-top: 24px; font-size: 19px; }
+.session-review .session-kpis {
+  background: var(--rafiq-surface);
+  border-radius: var(--rafiq-radius-md);
+  padding: 16px 0;
+  gap: 0;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.session-review .session-metric, .session-review .session-kpis article {
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  min-width: 0;
+}
+.session-review .session-kpis article { padding: 6px 18px; }
+.session-review .session-metric + .session-metric { border-left: 1px solid var(--rafiq-border); }
+.entry .session-review .session-kpis h2 { color: var(--rafiq-stone); font-size: 15px; margin: 0 0 6px; }
+.session-review .session-kpis strong { font-size: clamp(24px, 3cqw, 37px); font-weight: 500; }
+.session-review .session-kpis strong span { display: inline; }
+.session-review .session-kpis small { font-size: 13px; color: var(--rafiq-stone); }
+.session-review .review-timeline, .session-review .incident-evidence {
+  background: var(--rafiq-surface);
+  border: none;
+  padding: clamp(14px, 2cqw, 28px);
+  margin: 24px 0 0;
+  border-radius: var(--rafiq-radius-md);
+}
+.session-review .timeline-scroll { border: none; padding: 12px 0; }
+.session-review .timeline-grid { min-inline-size: 0; gap: 6px; margin-right: 20px; }
+.session-review .timeline-row { grid-template-columns: 10rem minmax(0, 1fr); font-size: 14px; }
+.session-review .timeline-axis { margin: 8px 20px 8px calc(10rem + 12px); display: flex; justify-content: space-between; font-size: 12px; }
+.session-review .timeline-lane { background: var(--rafiq-surface-active); border: 0; min-height: 16px; min-block-size: 16px; }
+.session-review .timeline-segment {
+  left: attr(data-start %);
+  width: attr(data-span %);
+  border: none;
+  border-radius: 2px;
+}
+.session-review .timeline-usable { background: var(--rafiq-stone); }
+.session-review .timeline-deliberatePause { background: repeating-linear-gradient(135deg, var(--rafiq-stone) 0 2px, var(--rafiq-border) 2px 6px); }
+.session-review .timeline-observationLoss { background: radial-gradient(var(--rafiq-amber-bright) 1px, var(--rafiq-surface-warning) 1px) 0 0 / 5px 5px; }
+.session-review .timeline-cues-unavailable { background: repeating-linear-gradient(90deg, var(--rafiq-muted) 0 1px, transparent 1px 5px); }
+.session-review .timeline-detection { background: var(--rafiq-violet); }
+.session-review .timeline-row:nth-child(odd) .timeline-detection { background: var(--rafiq-cyan-soft); }
+.session-review .timeline-event-lane { min-height: calc(attr(data-rows type(<number>)) * 2.75rem); background: var(--rafiq-surface); }
+.session-review .timeline-marker {
+  left: attr(data-start %);
+  inset-block-start: calc(.25rem + attr(data-row type(<number>)) * 2.75rem);
+  border-color: var(--rafiq-ink);
+}
+.session-review .timeline-legend { font-size: 13px; color: var(--rafiq-stone); }
+.session-review .timeline-swatch { border-color: var(--rafiq-border-strong); }
+.session-review .timeline-marker-incident { color: var(--rafiq-canvas); background: var(--rafiq-ink); }
+.session-review .timeline-marker-warning { color: var(--rafiq-amber); background: var(--rafiq-canvas); }
+.session-review .timeline-marker[aria-pressed=true] { background: var(--rafiq-lime); color: var(--rafiq-canvas); }
+.session-review .timeline-table-scroll :is(th, td) { border-color: var(--rafiq-border); }
+.session-review .review-events { margin: 28px 0; }
+.session-review .review-events ol { padding: 0; list-style: none; }
+.session-review .review-events li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border-block-end: 1px solid var(--rafiq-border);
+  padding: 6px;
+}
+.session-review .review-events button {
+  min-height: 44px;
+  background: none;
+  text-align: left;
+  font: inherit;
+  color: var(--rafiq-ink);
+  border: none;
+  cursor: pointer;
+}
+.session-review .review-events li:has([aria-pressed=true]) { box-shadow: inset 3px 0 var(--rafiq-lime); background: var(--rafiq-surface-active); }
+.session-review .incident-evidence h3, .session-review .incident-clip { border-top: 1px solid var(--rafiq-border); padding-top: 14px; }
+.session-review .incident-clip > div { display: flex; gap: 12px; flex-wrap: wrap; }
+.session-review summary { cursor: pointer; padding-block: 12px; }
+@container (width < 900px) {
+  .session-review .session-kpis { grid-template-columns: 1fr; padding: 0 16px; }
+  .session-review .session-metric + .session-metric { border: 0; border-top: 1px solid var(--rafiq-border); }
+  .session-review .session-kpis article { padding: 14px 0; }
+  .session-review .session-kpis article strong { font-size: 24px; }
+}
+@container (width < 600px) {
+  .session-review .timeline-grid { margin-inline: 20px; }
+  .session-review .timeline-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .session-review .timeline-axis { margin-inline: 20px; }
+  .session-review .timeline-legend { gap: 8px; }
+}
+.session-review .session-row-data { border-width: 0 0 1px; border-radius: 0; }
+.session-review .history-empty { padding: 40px 0; border-top: 1px solid var(--rafiq-border); }
+.session-review .history-empty h3 { font-size: 32px; margin: 0; }
+.session-review .history-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--rafiq-surface);
+  padding: 16px;
+  border-radius: var(--rafiq-radius-md);
+}
+.session-review .session-kpis [data-low-coverage] strong { color: var(--rafiq-amber-bright); }
+.session-review .incident-facts { display: grid; gap: 24px; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.session-review .incident-clip, .session-review .incident-clip h3 { border: 0; padding-top: 0; }
+.session-review .incident-clip h3 { margin-top: 8px; }
+.entry .session-review .incident-evidence h2 { color: var(--rafiq-lime); }
+@container (min-width: 900px) {
+  .session-review .settings-content { position: relative; }
+  .session-review .review-destinations { position: absolute; right: 172px; top: 48px; }
+  .session-review .review-timeline { display: flow-root; }
+  .session-review .timeline-controls { float: right; margin: -70px 0 8px 12px; }
+  .session-review .timeline-scroll { clear: both; }
+}
+@container (width < 900px) {
+  .session-review .incident-facts { grid-template-columns: minmax(0, 1fr); }
+}

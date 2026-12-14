@@ -1,12 +1,13 @@
 'use client';
 
+import { CompactArcLoader } from '../pen';
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { ClipStatus } from './clip-library';
 import {
   clearClipOrigin, clipHref, consumeClipDeleted, incidentHref, parseClip, readClipOrigin, rememberClipOrigin, type ClipEvidence,
 } from './clip-playback-contract';
-import { canRetryRead, type GateRequest } from './session-contract';
+import { canRetryRead, GateProblem, type GateRequest } from './session-contract';
 
 export function IncidentClip({ accountId, authorityId, sessionId, incidentId, active, request, range }: {
   accountId: string;
@@ -17,7 +18,7 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
   request: GateRequest;
   range: { start: number; end: number } | null;
 }) {
-  const [status, setStatus] = useState<'loading' | 'settled' | 'retry'>('loading');
+  const [status, setStatus] = useState<'loading' | 'expired' | 'settled' | 'retry'>('loading');
   const [clip, setClip] = useState<ClipEvidence | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [deleted, setDeleted] = useState(false);
@@ -47,13 +48,21 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
       const next = parseClip(data);
       if (next.sessionId !== sessionId || next.incidentId !== incidentId) throw new Error('Unexpected incident');
       const remaining = Date.parse(next.expiresAt) - Date.now();
-      if (remaining > 0) {
-        setClip(next);
-        expiry = window.setTimeout(() => setClip(null), remaining);
+      if (remaining <= 0 || next.unavailableReason === 'expired') {
+        setStatus('expired');
+        return;
       }
+      function expire() {
+        setClip(null);
+        setStatus('expired');
+      }
+      setClip(next);
+      expiry = window.setTimeout(expire, remaining);
       setStatus('settled');
     }).catch((error: unknown) => {
-      if (!signal.aborted) setStatus(canRetryRead(error) ? 'retry' : 'settled');
+      if (signal.aborted) return;
+      setStatus(error instanceof GateProblem && error.code === 'capture_expired'
+        ? 'expired' : canRetryRead(error) ? 'retry' : 'settled');
     });
     return () => {
       controller.abort();
@@ -75,7 +84,8 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
   return <section className="incident-clip">
     <h3 ref={heading} tabIndex={-1}>Incident clip</h3>
     {deleted && <p role="status">Clip deleted</p>}
-    {status === 'loading' || !active ? <p role="status">Checking clip availability…</p>
+    {status === 'loading' || !active ? <p role="status"><CompactArcLoader label="Checking clip" /> Checking clip availability…</p>
+      : status === 'expired' ? <p>Clip expired. The incident and its recorded evidence are still available.</p>
       : status === 'retry' ? <p>Clip status could not load. <button type="button" onClick={() => setAttempt(attempt + 1)}>Retry clip status</button></p>
         : clip ? <div><ClipStatus clip={clip} />
           {clip.state === 'available' && <Link href={clipHref(clip.clipId)} ref={open} prefetch={false}

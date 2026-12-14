@@ -1,5 +1,6 @@
 'use client';
 
+import { CompactArcLoader, Skeleton, StaggerList } from '../pen';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -83,7 +84,7 @@ export function sessionActionLabel(record: SessionRecord) {
 
 function noSubscription() { return () => {}; }
 
-function localDateTime(value: string) {
+function localDateTime(value: string, compact = false) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
   return {
@@ -91,9 +92,16 @@ function localDateTime(value: string) {
       year: 'numeric', month: 'short', day: 'numeric',
     }).format(date),
     time: new Intl.DateTimeFormat(undefined, {
-      hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+      hour: 'numeric', minute: '2-digit', timeZoneName: compact ? undefined : 'short',
     }).format(date),
   };
+}
+
+function localZoneLabel() {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone.split('/').at(-1)?.replaceAll('_', ' ');
+  const offset = new Intl.DateTimeFormat('en', { timeZoneName: 'longOffset' }).formatToParts()
+    .find(part => part.type === 'timeZoneName')?.value.replace('GMT', 'UTC');
+  return offset ? `${zone} (${offset})` : zone;
 }
 
 function sessionDuration(startedAt: string, endedAt: string | null) {
@@ -134,8 +142,8 @@ export function SessionRow({ record, onOpen, restored }: {
 }) {
   const recovery = useSyncExternalStore(noSubscription,
     () => interruptedSnapshot(record.sessionId), () => false);
-  const startedLocal = localDateTime(record.startedAt);
-  const endedLocal = record.endedAt ? localDateTime(record.endedAt) : null;
+  const startedLocal = localDateTime(record.startedAt, !!onOpen);
+  const endedLocal = record.endedAt ? localDateTime(record.endedAt, !!onOpen) : null;
   const startLabel = startedLocal ? `${startedLocal.date} ${startedLocal.time}` : 'this session';
   const endLabel = !record.endedAt || !endedLocal ? 'End time unavailable'
     : `${endedLocal.date !== startedLocal?.date ? `${endedLocal.date} ` : ''}${endedLocal.time}`;
@@ -145,9 +153,11 @@ export function SessionRow({ record, onOpen, restored }: {
     : sessionHref(summary ? 'summary' : 'session', record.sessionId);
   const action = recovery ? 'Recover interrupted session'
     : detail ? 'View details' : onOpen && summary ? 'View status' : sessionActionLabel(record);
-  return <li className="session-history-row" data-state={record.state} data-analytics={record.analyticsState} data-recovery={recovery}
-    data-restored={restored ? 'true' : undefined}
-    style={restored ? { borderInlineStart: '3px solid var(--settings-stone)' } : undefined}>
+  const Row = onOpen ? 'div' : 'li';
+  const status = sessionStateLabel(record);
+  const pending = status === 'Processing' || record.state === 'syncing';
+  return <Row className="session-history-row" data-state={record.state} data-analytics={record.analyticsState} data-recovery={recovery}
+    data-restored={restored || undefined}>
     <dl className="session-row-data">
       <div><dt>Started</dt><dd>{startedLocal
         ? <><time dateTime={record.startedAt}>{startedLocal.date}</time> <time dateTime={record.startedAt}>{startedLocal.time}</time></>
@@ -157,7 +167,9 @@ export function SessionRow({ record, onOpen, restored }: {
           <time dateTime={record.endedAt}>{endedLocal.time}</time></>
         : endLabel}</dd></div>
       <div><dt>Duration</dt><dd>{sessionDuration(record.startedAt, record.endedAt)}</dd></div>
-      <div><dt>Review status</dt><dd>{sessionStateLabel(record)}{record.finalizationKind === 'interrupted'
+      <div><dt>Review status</dt><dd>
+        {onOpen && pending && <CompactArcLoader label={status} />}
+        <span>{status}</span>{record.finalizationKind === 'interrupted'
         ? ' · Interrupted; finalized at the last durable observation' : ''}</dd></div>
       <div><dt>Open</dt><dd><Link href={href} data-history-row={onOpen ? record.sessionId : undefined}
         aria-label={onOpen ? `${action} for ${startLabel}` : undefined} prefetch={false}
@@ -168,7 +180,7 @@ export function SessionRow({ record, onOpen, restored }: {
           onOpen(event.currentTarget, href, record.sessionId, summary);
         } : undefined}>{action}</Link></dd></div>
     </dl>
-  </li>;
+  </Row>;
 }
 
 /** D01 recent status; true first use shows the empty state instead of a dead list. */
@@ -253,6 +265,8 @@ function nearestSurvivor(saved: HistoryReturn, page: SessionPage) {
 export function rememberSessionDeleted(accountId: string) {
   try { sessionStorage.setItem('rafiq-session-deleted', accountId); } catch { /* optional storage */ }
 }
+
+const historyColumns = ['Started', 'Ended', 'Duration', 'Review status', 'Open'];
 
 export function SessionHistory({ accountId, authorityId, request, active }: {
   accountId: string;
@@ -368,9 +382,6 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
     if (link && history.restoreOffset !== undefined) {
       const row = link.closest('li');
       if (row) window.scrollBy({ top: row.getBoundingClientRect().top - history.restoreOffset, behavior: 'instant' });
-      if (row && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        row.animate([{ backgroundColor: '#282b24' }, { backgroundColor: 'transparent' }], { duration: 150 });
-      }
     } else {
       target.scrollIntoView({ block: 'nearest', behavior: 'instant' });
     }
@@ -404,11 +415,30 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
 
   return <div className="session-history">
     {deleted && <p role="status">Session deleted</p>}
-    <p>Newest first · {Intl.DateTimeFormat().resolvedOptions().timeZone}</p>
+    <p>Newest first · {localZoneLabel()}</p>
     <div ref={results} aria-busy={busy}>
-      <h2 ref={resultsHeading} tabIndex={-1}>Session history</h2>
-      {busy && <p role="status">{history ? 'Loading another page…' : 'Loading sessions…'}</p>}
-      {failure && <div className="profile-actions">
+      <h2 className="sr-only" ref={resultsHeading} tabIndex={-1}>Session history</h2>
+      {busy && !history && <p role="status">Loading sessions…</p>}
+      {(history?.page.items.length || (busy && !history)) ? <div className="history-columns" aria-hidden="true">
+        {historyColumns.map(label => <span key={label}>{label}</span>)}
+      </div> : null}
+      {busy && !history && Array.from({ length: 4 }, (_, index) => <div className="history-placeholder" key={index} aria-hidden="true">
+        {historyColumns.map(label => <Skeleton key={label} />)}
+      </div>)}
+      {history && (history.page.items.length === 0
+        ? <div className="history-empty">
+          <h3>No sessions to show.</h3>
+          <p>After you finish a session, its review status will appear here.</p>
+        </div>
+        : <StaggerList className="history-list">
+          {history.page.items.map((record) => <SessionRow key={record.sessionId} record={record}
+            onOpen={openRow} restored={history.focusRow === record.sessionId && history.restoreOffset !== undefined} />)}
+        </StaggerList>)}
+      {busy && history && <p role="status" className="history-feedback">
+        <CompactArcLoader label="Refreshing sessions" /> Loading another page…
+      </p>}
+      {failure && <div className="profile-actions history-feedback">
+        {!navigator.onLine && <p>Reconnect to load sessions.</p>}
         <p role="alert">{failure.expired ? 'This page is no longer available.'
           : history ? 'Couldn’t load sessions.' : 'Session history is currently unavailable.'}</p>
         <button className="entry-action entry-secondary" type="button"
@@ -416,12 +446,6 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
           {failure.expired ? 'Reload sessions' : 'Retry'}
         </button>
       </div>}
-      {history && (history.page.items.length === 0
-        ? <p>No sessions to show.</p>
-        : <ul className="readiness-list">
-          {history.page.items.map((record) => <SessionRow key={record.sessionId} record={record}
-            onOpen={openRow} restored={history.focusRow === record.sessionId && history.restoreOffset !== undefined} />)}
-        </ul>)}
     </div>
     {history && (history.cursors.length > 0 || history.page.nextCursor) && <div className="session-actions">
       {history.cursors.length > 0 && <button className="entry-action entry-secondary" type="button"
@@ -432,7 +456,6 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
       </button>}
     </div>}
     <div className="session-actions">
-      <Link href={privatePath('readiness')} prefetch={false}>Start session</Link>
       <Link href={privatePath('dashboard')} prefetch={false}>Return to Dashboard</Link>
     </div>
   </div>;

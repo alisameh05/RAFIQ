@@ -1750,7 +1750,7 @@ test('ANA-02 keeps the validated Dashboard session and focus until the driver op
   }
 });
 
-test('D07 decrypts local timeline evidence and keeps full-session metrics invariant under zoom', async ({ page }) => {
+async function openReviewFixture(page: Page) {
   await signInFixture(page, 'd07-detail');
   const record = { ...endedRecord(), analyticsState: 'ready' };
   await summaryFixture(page, record);
@@ -1815,6 +1815,45 @@ test('D07 decrypts local timeline evidence and keeps full-session metrics invari
     })() }));
 
   await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  return incidentId;
+}
+
+test('D07 and D08 reflow, keep timing geometry and return focus to each selection', async ({ page }, info) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const incidentId = await openReviewFixture(page);
+  await page.route(sessionsApi + '/*/incidents/' + incidentId + '/clip', route =>
+    route.request().method() === 'OPTIONS' ? respondToPreflight(route)
+      : route.fulfill({ status: 410, headers: corsHeaders, json: { code: 'capture_expired' } }));
+  const marker = page.locator('.timeline-marker-incident[data-timeline-marker]');
+  await expect(marker).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'Count' })).toBeChecked();
+  for (const [width, zoom] of [[1440, 1], [1024, 1], [390, 1], [320, 1], [1440, 2]]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.locator('html').evaluate((root, scale) => { root.style.zoom = String(scale); }, zoom);
+    for (const view of ['detail', 'incident']) {
+      if (view === 'incident') {
+        await marker.press('Enter');
+        await page.getByRole('button', { name: /Supporting measurements · Drowsiness/ }).click();
+        await expect(page.getByText(/eyeClosure=0.6/)).toBeVisible();
+        await expect(page.getByText(/Clip expired/)).toBeVisible();
+        await expect(page.getByRole('link', { name: 'Open clip' })).toHaveCount(0);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      expect(await page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running').length)).toBe(0);
+      expect(await page.locator('.timeline-detection').first().evaluate(el => el.getBoundingClientRect().width)).toBeGreaterThan(2);
+      await page.screenshot({ path: info.outputPath(`${view}-${width}-${zoom}.png`), fullPage: true });
+    }
+    await page.getByRole('button', { name: 'Close details' }).click();
+    await expect(marker).toBeFocused();
+  }
+  const row = page.getByRole('region', { name: 'Visible range events' }).getByRole('button').first();
+  await row.press('Enter');
+  await page.getByRole('button', { name: 'Close details' }).click();
+  await expect(row).toBeFocused();
+});
+
+test('D07 decrypts local timeline evidence and keeps full-session metrics invariant under zoom', async ({ page }) => {
+  const incidentId = await openReviewFixture(page);
   const main = page.getByRole('main');
   await expect(main.getByRole('heading', { name: 'Session Detail', exact: true })).toBeFocused();
   await expect(main.getByRole('heading', { name: 'Elapsed timeline' })).toBeVisible();

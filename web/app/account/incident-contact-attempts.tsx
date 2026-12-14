@@ -1,5 +1,6 @@
 'use client';
 
+import { AnimatedDisclosure, CompactArcLoader } from '../pen';
 import { useEffect, useEffectEvent, useState } from 'react';
 import {
   attemptLabel, attemptTime, deliveryPollDelay, initialDeliveryPollMs, outcomeLabel, parseAttempts,
@@ -75,7 +76,7 @@ export function IncidentContactAttempts({ sessionId, incidentId, request }: {
   return <section aria-labelledby="incident-contact-heading">
     <h3 id="incident-contact-heading">Contact attempts</h3>
     {attempts?.length ? <RecordedContactAttempts attempts={attempts} />
-      : <p role="status">{failed ? 'Contact evidence is unavailable.'
+      : <p role="status">{!failed && !attempts && <CompactArcLoader label="Checking delivery" />}{failed ? 'Contact evidence is unavailable.'
         : attempts ? 'No contact attempt was recorded.' : 'Loading contact evidence…'}</p>}
   </section>;
 }
@@ -85,12 +86,12 @@ export function RecordedContactAttempts({ attempts }: { attempts: ContactAttempt
   return <ul>{attempts.map((attempt) => (
     <li key={attempt.attemptId}><span>{attemptLabel(attempt)}</span>{' · '}
       <time dateTime={attempt.updatedAt}>{attemptTime(attempt.updatedAt)}</time>
-      {attempt.updates?.length ? <details><summary>Delivery updates</summary>
+      {attempt.updates?.length ? <AnimatedDisclosure label="Delivery updates" chevron>
         <ol>{attempt.updates.map((update, index) => (
           <li key={index}>{outcomeLabel(update)}{' · '}
             <time dateTime={update.updatedAt}>{attemptTime(update.updatedAt)}</time></li>
         ))}</ol>
-      </details> : null}
+      </AnimatedDisclosure> : null}
     </li>
   ))}</ul>;
 }

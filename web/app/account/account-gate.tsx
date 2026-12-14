@@ -981,7 +981,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   if (destination === 'detail' && (view === 'detail' || view === 'checking' || view === 'unavailable')) {
     const id = sessionIdFromLocation();
     return <div ref={panel} className="driver-private">
-      <SettingsLayout current="sessions" heading={heading} title="Session Detail">
+      <SettingsLayout current="sessions" heading={heading} title="Session Detail"
+        beforeHeading={<Link className="review-back" href={historyBackHref()} prefetch={false}>Back to Sessions</Link>}>
         {view === 'detail' && id ? <SessionDetail key={sessionId + ':' + id} sessionId={id} accountId={currentAccount.current ?? ''} authorityId={sessionId}
           request={requestSessionView} download={requestDatasetDownload} active={sessionReadsActive} headingRef={heading} syntheticDispatch={syntheticDispatch}
           fixtureAnalytics={monitoringFixture || liveRuntime} />

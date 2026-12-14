@@ -58,7 +58,7 @@ export function ConfidenceDistributionsSection({
             return <li key={row.behavior}>
               <span>{CATEGORY_LABELS[row.behavior]}</span>
               {available && <span className={styles.track} aria-hidden="true">
-                <span className={styles.bar} style={{ width: `${Math.max(0, Math.min(100, mean * 100))}%` }} />
+                <span className={styles.bar} data-width={Math.max(0, Math.min(100, mean * 100))} />
               </span>}
               <strong>
                 {!available
