@@ -2,13 +2,14 @@ import { ClerkProvider } from '@clerk/nextjs';
 import Link from 'next/link';
 import Image from 'next/image';
 import type { ReactNode } from 'react';
+import { RafiqLogo } from '../pen/logo';
 import './entry.css';
 
 export function EntryShell({ children, artwork = false }: { children: ReactNode; artwork?: boolean }) {
   return (
     <div className="entry">
       <header className="entry-header">
-        <Link className="entry-wordmark" href="/" aria-label="RAFIQ home">RAFIQ</Link>
+        <Link className="entry-wordmark" href="/" aria-label="RAFIQ home">RAFIQ<RafiqLogo /></Link>
       </header>
       <main className={artwork ? 'entry-main entry-split' : 'entry-main'}>
         {artwork && (

@@ -7,7 +7,7 @@ import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { SocialAction } from '../account-entry/social-action';
 import type { SocialResult } from '../account-entry/social-return';
 import { clerkAction, useEntryRequest } from '../account-entry/request';
-import { RestrictedAccountMessage } from '../account-entry/restricted-account';
+import { RestrictedAccount } from '../account-entry/guards';
 import { accountPath, signInPath, type EntryContext } from '../account-entry/return';
 import { VerifyEmail } from '../account-entry/verify-email';
 import { RecoverAccess } from './recover-access';
@@ -121,14 +121,11 @@ function PasswordSignIn({ signIn, entry, comparison, registrationOpen, supportCo
     });
   }
 
-  if (restricted) return <>
-    <h1 ref={restrictionHeading} tabIndex={-1}>Account restricted</h1>
-    <RestrictedAccountMessage supportContact={supportContact} />
-    <button className="entry-action" onClick={() => {
+  if (restricted) return <RestrictedAccount context="signIn" heading={restrictionHeading}
+    supportContact={supportContact} signIn={() => {
       focusAddress.current = true;
       setRestricted(false);
-    }}>Sign in</button>
-  </>;
+    }} />;
 
   if (challenge) return <>
     <VerifyEmail address={challenge}

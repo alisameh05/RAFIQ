@@ -18,7 +18,8 @@ function secondsLabel(seconds: number) {
   return Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0');
 }
 
-export function ClipPlayer({ clipId, accountId, authorityId, active, generation, request, media }: {
+export function ClipPlayer({ clipId, accountId, authorityId, active, generation, request, media, onUnavailable }: {
+  onUnavailable: () => void;
   clipId: string | null;
   accountId: string;
   authorityId: string;
@@ -203,12 +204,15 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, generation,
   }, [clipPath, clipId, active, accountId, authorityId, generation]);
 
   useEffect(() => {
-    if (phase === 'gone') unavailableHeading.current?.focus();
+    if (phase === 'gone') {
+      if (deleted) unavailableHeading.current?.focus();
+      else onUnavailable();
+    }
     if (phase === 'ready' && restorePlayFocus.current) {
       restorePlayFocus.current = false;
       transport.current?.focus();
     }
-  }, [phase]);
+  }, [phase, deleted, onUnavailable]);
 
   useEffect(() => {
     if (!retryAt) return;
@@ -294,8 +298,9 @@ export function ClipPlayer({ clipId, accountId, authorityId, active, generation,
     ? incidentHref(from.sessionId, from.incidentId) : privatePath('clips');
   const back = <Link href={backLink} prefetch={false}>{fromIncident ? 'Back to incident' : 'Back to Clips'}</Link>;
   if (!active || phase === 'checking') return <p role="status">Checking clip access…</p>;
+  if (phase === 'gone' && !deleted) return null;
   if (phase === 'gone') return <section>
-    <h2 ref={unavailableHeading} tabIndex={-1}>{deleted ? 'Clip deleted' : 'This item is unavailable.'}</h2>
+    <h2 ref={unavailableHeading} tabIndex={-1}>Clip deleted</h2>
     {back}
   </section>;
 

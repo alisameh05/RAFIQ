@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { accountPath, privateDestination, privatePath, privateTitles, signInPath, type EntryContext, type PrivateDestination } from '../account-entry/return';
-import { RestrictedAccountMessage } from '../account-entry/restricted-account';
+import { ControlledUse, RestrictedAccount, SignOutStatus, UnavailableLink, sections, type Conditions } from '../account-entry/guards';
 import { VerifyEmail } from '../account-entry/verify-email';
 import { hasPendingSignOut, listenForPrivateAccess, notifyPrivateAccess, rememberPendingSignOut, setPendingSignOut } from './private-access';
 import type { AppleLinkResult } from '../account-entry/apple-link-return';
@@ -46,14 +46,6 @@ import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type G
 import { offerVisionHandoff } from './vision-handoff';
 import { offerSupervisorHandoff, takeSupervisorHandoff } from './supervisor-handoff';
 
-const sections = [
-  ['stationary', 'Stationary setup'],
-  ['supervised', 'Approved supervised use'],
-  ['camera', 'Camera setup'],
-  ['recording', 'Recording choice'],
-] as const;
-
-type Conditions = { version: string } & Record<(typeof sections)[number][0], string>;
 type View = PrivateDestination | 'checking' | 'onboarding' | 'restricted' | 'verification' | 'signIn'
   | 'detail' | 'unavailable' | 'unavailableLink' | 'signingOut' | 'signOutFailed' | 'accountDeleted';
 type GateProps = {
@@ -179,6 +171,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [supportContact, setSupportContact] = useState<string | undefined>();
+  const [monitoringStopped, setMonitoringStopped] = useState(false);
+  const [previousVersion, setPreviousVersion] = useState<string>();
   const panel = useRef<HTMLDivElement>(null);
   const linkExpiryTimer = useRef<number | undefined>(undefined);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -268,6 +262,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           if (!signal.aborted && !suspendedPage.current) setSessionReadsActive(true);
         } else if (account.status === 'onboardingRequired') {
           clearHistoryReturn();
+          setPreviousVersion(typeof account.acceptedVersion === 'string' ? account.acceptedVersion : undefined);
           await loadConditions(signal);
         } else {
           throw new Error();
@@ -391,6 +386,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     requestPrivateView(path, signal, 'GET', undefined, undefined, format === 'pdf' ? 'reportPdf' : 'reportDocx');
 
   function clearPrivateView(next: View, contact?: string) {
+    if (next === 'restricted' && activeViewRef.current !== 'restricted') {
+      setMonitoringStopped(activeViewRef.current === 'session');
+    }
     if (next === 'signIn' || next === 'signingOut' || next === 'restricted' || next === 'accountDeleted') forgetOverviewReturn();
     if (view === 'readiness' || view === 'session') window.dispatchEvent(new Event('rafiq:camera-cleanup'));
     requestScope.current?.abort();
@@ -1017,7 +1015,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       <SettingsLayout current="clips" heading={heading} title={privateTitles[destination]}>
         {view === 'replay' && settingsAccountId ? <ClipPlayer key={clipId} clipId={clipId} accountId={settingsAccountId}
           authorityId={sessionId} active={sessionReadsActive} generation={privateReadGeneration}
-          request={requestSessionView} media={requestClipMedia} />
+          request={requestSessionView} media={requestClipMedia} onUnavailable={unavailableResource} />
           : view === 'clips' && settingsAccountId ? <ClipLibrary accountId={settingsAccountId} authorityId={sessionId}
             active={sessionReadsActive} generation={privateReadGeneration} request={requestSessionView} />
             : view === 'checking' ? <p role="status">Checking account status…</p>
@@ -1162,7 +1160,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           <ReportDetail key={settingsAccountId + ':' + (reportId ?? '')}
             reportId={reportId} active={sessionReadsActive}
             generation={privateReadGeneration} request={requestSessionView}
-            download={requestReportDownload} />
+            download={requestReportDownload} onUnavailable={unavailableResource} />
         ) : view === 'checking' ? (
           <p role="status">Checking account status…</p>
         ) : (
@@ -1212,15 +1210,32 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     </div>;
   }
 
-  if (view === 'signingOut' || view === 'signOutFailed') {
-    return <div ref={panel}>
-      <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>
-      {view === 'signOutFailed' && <>
-        <p>Your private workspace is locked. Retry to finish signing out.</p>
-        <button className="entry-action" type="button" onClick={() => void exit(signOutRedirect.current)}>Retry sign-out</button>
-      </>}
-    </div>;
+  function unavailableResource() {
+    // A late media/report failure cannot supersede a restriction or sign-out.
+    if (!requestScope.current?.signal.aborted && activeViewRef.current === view) clearPrivateView('unavailableLink');
   }
+
+  if (view === 'signingOut' || view === 'signOutFailed') return <div ref={panel}>
+    <SignOutStatus heading={heading} retry={view === 'signOutFailed' ? () => void exit(signOutRedirect.current) : undefined} />
+  </div>;
+
+  if (view === 'onboarding') return <div ref={panel}>
+    <ControlledUse heading={heading} conditions={conditions} updated={!!previousVersion && previousVersion !== conditions?.version} verified={verified}
+      accepted={accepted} select={setSelectedVersion} message={message} saving={saving}
+      submit={submit} accept={accept} retry={retry} signOut={() => void exit('/')} />
+  </div>;
+
+  if (view === 'restricted') return <div ref={panel}>
+    <RestrictedAccount heading={heading} context={monitoringStopped ? 'monitoring' : 'records'}
+      supportContact={supportContact} signIn={() => void exit(signInPath('account'))} />
+  </div>;
+
+  if (view === 'unavailableLink') return <div ref={panel}>
+    <UnavailableLink heading={heading} signOut={() => void exit('/')}
+      resource={destination === 'replay' || destination === 'report' ? destination : undefined}
+      sessionReturn={destination === 'summary' || destination === 'session' || destination === 'detail'
+        ? historyBackHref() : undefined} />
+  </div>;
 
   if (view === 'accountDeleted') return <div ref={panel}>
     <h1 ref={heading} tabIndex={-1}>Account access removed</h1>
@@ -1235,20 +1250,6 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       </>}
       <p className="entry-status" role="status">{saving ? 'Saving acceptance…' : view === 'checking' ? 'Checking account status…' : verified ? 'Email verified' : ''}</p>
       <h1 id={view === 'dashboard' ? 'driver-content' : undefined} ref={heading} tabIndex={-1}>{titles[view]}</h1>
-      {view === 'onboarding' && <>
-        <p role="alert" className="entry-notice">{message}</p>
-        {conditions ? (
-          <form className="entry-conditions" onSubmit={(event) => { event.preventDefault(); void accept(); }}>
-            <p>Conditions version {conditions.version}</p>
-            {sections.map(([key, label]) => <section key={key}><h2>{label}</h2><p>{conditions[key]}</p></section>)}
-            <label className="entry-consent">
-              <input type="checkbox" checked={accepted} disabled={saving} onChange={(event) => setSelectedVersion(event.target.checked ? conditions.version : null)} />
-              <span>I accept the current controlled-use conditions.</span>
-            </label>
-            <button ref={submit} className="entry-action" type="submit" aria-disabled={!accepted || saving}>Accept and continue</button>
-          </form>
-        ) : message && <button className="entry-action" onClick={retry}>Retry loading conditions</button>}
-      </>}
       {view === 'dashboard' && <>
         <p><Link ref={startSessionLink} className="entry-action" href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
         {(monitoringFixture || liveRuntime) && <p><Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link></p>}
@@ -1289,23 +1290,15 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           }} />}
         <p><Link href={privatePath('dashboard')} prefetch={false} onClick={leaveReadiness}>Return to Dashboard</Link></p>
       </>}
-      {view === 'restricted' && <RestrictedAccountMessage supportContact={supportContact} />}
-      {view === 'unavailableLink' && <>
-        <p>This item is unavailable.</p>
-        <p>{destination === 'summary' || destination === 'session'
-          || destination === 'detail'
-          ? <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
-          : <Link href={privatePath('dashboard')} prefetch={false}>Return to Dashboard</Link>}</p>
-      </>}
       {view === 'verification' && <p>Confirm your email with Clerk before continuing.</p>}
       {view === 'unavailable' && <button className="entry-action" onClick={retry}>Retry account check</button>}
       <div className="entry-actions">
         <button className="entry-action entry-secondary" onClick={() => void exit(
           view === 'signIn' ? signInPath(scopedEntry.current, false, whatIfRunId, mcpTicket)
-            : view === 'verification' || view === 'restricted' ? signInPath('account') : '/',
+            : view === 'verification' ? signInPath('account') : '/',
           view === 'signIn',
         )}>
-          {view === 'restricted' ? 'Sign in' : view === 'signIn' || view === 'verification' ? 'Return to sign in' : 'Sign out'}
+          {view === 'signIn' || view === 'verification' ? 'Return to sign in' : 'Sign out'}
         </button>
       </div>
     </div>
