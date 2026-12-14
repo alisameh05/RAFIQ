@@ -32,6 +32,13 @@
   --rafiq-provider-green: #34A853;
   --rafiq-provider-yellow: #FBBC05;
   --rafiq-provider-red: #EA4335;
+  /* D23–D26 outline, destructive, confirmed and unavailable-control values measured in RAFIQ.pen. */
+  --rafiq-outline: #72776B;
+  --rafiq-danger: #FFB4A7;
+  --rafiq-danger-border: #7E574E;
+  --rafiq-success-soft: #B9E3C4;
+  --rafiq-disabled-surface: #242824;
+  --rafiq-disabled-border: #81877E;
 
   --rafiq-radius-xs: 4px;
   --rafiq-radius-control: 6px;

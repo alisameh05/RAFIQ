@@ -12,7 +12,7 @@ import type { AppleLinkResult } from '../account-entry/apple-link-return';
 import { DriverProfile, type ProfileAccount } from './driver-profile';
 import { AnalysisNavigation, DriverNavigation, SettingsLayout } from './settings-layout';
 import { DashboardReview } from './dashboard-review';
-import { BlurText, ShimmerButton } from '../pen';
+import { BlurText, PenIcon, ShimmerButton } from '../pen';
 import { PersonalOverview } from './personal-overview';
 import { forgetOverviewReturn, pendingOverviewReturn } from './overview-contract';
 import { Benchmark } from './benchmark';
@@ -1086,7 +1086,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
             prefetch={false}
             onClick={() => { if (isChatProvider(chatProvider)) rememberReturnProvider(chatProvider); }}
           >
-            Back to Connections
+            <PenIcon name="arrow-left" />Back to Connections
           </Link>
         </p>
         {isChatProvider(chatProvider) && (
@@ -1102,7 +1102,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
               }
             }}
           >
-            Close chat
+            <PenIcon name="x" />Close chat
           </button>
         )}
       </div>
@@ -1113,10 +1113,18 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           prefetch={false}
           onClick={() => { if (isChatProvider(chatProvider)) rememberReturnProvider(chatProvider); }}
         >
-          Back to Connections
+          <PenIcon name="arrow-left" size={17} />Back to Connections
         </Link>
       </p>
-    ) : undefined;
+    ) : (
+      // D23 page introduction: Back returns to the originating Settings, Privacy or Reports context.
+      <div className="connections-intro">
+        <button type="button" className="entry-action entry-secondary"
+          onClick={() => { if (window.history.length > 1) router.back(); else router.push(privatePath('profile')); }}>
+          <PenIcon name="arrow-left" />Back
+        </button>
+      </div>
+    );
     return <div ref={panel} className="driver-private">
       <SettingsLayout current={layoutCurrent} heading={heading} title={privateTitles[destination]}
         beforeHeading={beforeHeading}>

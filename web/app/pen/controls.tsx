@@ -3,6 +3,7 @@
 import { motion } from 'motion/react';
 import Link from 'next/link';
 import { useId, useRef, useState, type ReactNode } from 'react';
+import { PenIcon } from './icons';
 import { useCalmMotion } from './safety';
 import styles from './pen.module.css';
 
@@ -62,19 +63,42 @@ export function AnimatedTabs(props: TabsProps) {
 
 type Panel = { children: ReactNode; label: string };
 
-export function AnimatedDisclosure({ label, children }: Panel) {
+type DisclosureProps = {
+  children: ReactNode;
+  label: ReactNode;
+  /** Pen chevron trigger (RcI4y and the D24 permission details) instead of the pill action. */
+  chevron?: boolean;
+  /** Native details/summary keeps find-in-page and the browser's open state for consumers that rely on it. */
+  native?: boolean;
+  className?: string;
+  triggerClassName?: string;
+  /** Seconds; the D24 permission storyboard (WkVM6) specifies 140 ms. */
+  duration?: number;
+};
+
+export function AnimatedDisclosure({
+  label, children, chevron = false, native = false, className, triggerClassName, duration = .2,
+}: DisclosureProps) {
   const [expanded, setExpanded] = useState(false);
   const calm = useCalmMotion();
   const id = useId();
-  return <>
-    <button type="button" className={styles.action} aria-expanded={expanded} aria-controls={id}
-      onClick={() => setExpanded(!expanded)}>{label}</button>
-    <motion.div id={id} initial={false} inert={!expanded} className={styles.disclosure}
-      animate={{ height: expanded ? 'auto' : 0, opacity: expanded ? 1 : 0 }}
-      transition={{ duration: calm ? 0 : .2 }}>
+  const marker = chevron && <span className={styles.chevron}><PenIcon name="chevron-right" /></span>;
+  if (native) return <details className={className} onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary className={`${styles.disclosureSummary} ${triggerClassName ?? ''}`.trim()}>{marker}{label}</summary>
+    <motion.div initial={false}
+      animate={{ opacity: expanded ? 1 : 0, y: expanded ? 0 : -4 }} transition={{ duration: calm ? 0 : duration, ease: 'easeOut' }}>
       {children}
     </motion.div>
-  </>;
+  </details>;
+  const panel = <motion.div id={id} initial={false} inert={!expanded}
+    className={styles.disclosure}
+    animate={{ height: expanded ? 'auto' : 0, opacity: expanded ? 1 : 0 }}
+    transition={{ duration: calm ? 0 : duration, ease: 'easeOut' }}>
+    {children}
+  </motion.div>;
+  const trigger = <button type="button" className={triggerClassName ?? styles.action} aria-expanded={expanded}
+    aria-controls={id} onClick={() => setExpanded(!expanded)}>{marker}{label}</button>;
+  return className ? <div className={className}>{trigger}{panel}</div> : <>{trigger}{panel}</>;
 }
 
 type DialogProps = Panel & {

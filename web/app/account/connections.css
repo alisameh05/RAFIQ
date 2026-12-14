@@ -1,0 +1,727 @@
+/* D23–D26 from RAFIQ.pen: Connections (USNTi), MCP authorization (bl12N), chat connection and
+   consent (d25016eb3c78) and temporary chat (xuo2N). Colours, spacing and radii come from tokens.css;
+   component dimensions and type sizes are measured from the Pen frames. Selectors
+   stay scoped to .driver-layout-connections so the shared D17/D18 connection classes keep their styles. */
+
+/* Settings workspace shell shared by D23, D25 and D26. */
+.entry .driver-layout-connections {
+  --connections-rail: 222px;
+  grid-template-columns: var(--connections-rail) minmax(0, 1fr);
+  gap: 48px;
+  padding-block: var(--rafiq-spacing-sm) var(--rafiq-spacing-xl);
+  background: none;
+}
+.entry .driver-layout-connections:has(.chat-connection-shell) {
+  --connections-rail: 246px;
+  grid-template-columns: var(--connections-rail) minmax(0, 680px);
+  gap: 72px;
+}
+.entry .driver-layout-connections:has(.temporary-chat-shell) { --connections-rail: 246px; }
+.entry .driver-layout-connections .settings-navigation nav { gap: 4px; }
+.entry .driver-layout-connections .settings-navigation-title {
+  margin: 0;
+  padding: 0 12px var(--rafiq-spacing-md);
+  color: var(--rafiq-ink);
+  font: 600 24px/1.32 var(--rafiq-font);
+}
+.entry .driver-layout-connections :is(.settings-navigation, .settings-selector) nav a {
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--rafiq-radius-md);
+  color: var(--rafiq-stone);
+  font: 500 15px/1.32 var(--rafiq-font);
+  text-decoration: none;
+}
+.entry .driver-layout-connections :is(.settings-navigation, .settings-selector) nav a:hover { background: var(--rafiq-surface); }
+.entry .driver-layout-connections :is(.settings-navigation, .settings-selector) nav a[aria-current] {
+  background: var(--rafiq-surface-active);
+  color: var(--rafiq-ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+.entry .driver-layout-connections .settings-selector {
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+}
+.entry .driver-layout-connections .settings-selector summary {
+  display: flex;
+  align-items: center;
+  gap: var(--rafiq-spacing-sm);
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--rafiq-stone);
+  font: 500 15px/1.32 var(--rafiq-font);
+  list-style: none;
+  cursor: pointer;
+}
+.entry .driver-layout-connections .settings-selector summary::-webkit-details-marker { display: none; }
+.entry .driver-layout-connections .settings-selector summary > span:nth-of-type(1) { flex: 1; }
+.entry .driver-layout-connections .settings-selector summary > span:nth-of-type(3) { color: var(--rafiq-ink); }
+.settings-selector-chevron { display: inline-flex; color: var(--rafiq-ink); transform: rotate(90deg); }
+.settings-selector[open] .settings-selector-chevron { transform: rotate(-90deg); }
+.entry .driver-layout-connections .settings-selector nav { padding: 0 4px var(--rafiq-spacing-sm); }
+.entry .driver-layout-connections .settings-content > h1 {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 600 48px/1.12 var(--rafiq-font);
+  letter-spacing: -1px;
+}
+.entry .driver-layout-connections:has(.chat-connection-shell) .settings-content > h1 { line-height: 1.08; letter-spacing: -1.2px; }
+.entry .driver-layout-connections:has(.temporary-chat-shell) .settings-content > h1 {
+  font-size: 52px;
+  line-height: 1.08;
+  letter-spacing: -1.4px;
+}
+.entry .driver-layout-connections .settings-content {
+  display: grid;
+  align-content: start;
+  gap: var(--rafiq-spacing-xl);
+  min-width: 0;
+}
+.entry .driver-layout-connections .settings-content > :is(.connections-intro, .connections-back, .chat-topbar) { margin-block-end: -16px; }
+.entry .driver-layout-connections p { margin: 0; }
+.entry .driver-layout-connections a { color: var(--rafiq-cyan-soft); }
+
+/* Outlined Pen action: 44 px, 8 px radius and a 1 px outline. */
+.entry .driver-layout-connections :is(.entry-action, .connections-button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--rafiq-spacing-sm);
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0 13px;
+  border: 1px solid var(--rafiq-outline);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-canvas);
+  color: var(--rafiq-ink);
+  font: 500 15px/1.32 var(--rafiq-font);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.entry .driver-layout-connections .entry-action:not(.entry-secondary, .deletion-action) {
+  border-color: var(--rafiq-primary);
+  background: var(--rafiq-primary);
+  color: var(--rafiq-canvas);
+  font-weight: 600;
+}
+.entry .driver-layout-connections :is(.entry-action, .connections-button):not([aria-disabled=true], :disabled):hover {
+  border-color: var(--rafiq-ink);
+}
+.entry .driver-layout-connections .deletion-action {
+  border-color: var(--rafiq-danger-border);
+  background: var(--rafiq-canvas);
+  color: var(--rafiq-danger);
+}
+.entry .driver-layout-connections :is(.entry-action, .connections-button):is([aria-disabled=true], :disabled) {
+  border-color: var(--rafiq-disabled-border);
+  background: var(--rafiq-disabled-surface);
+  color: var(--rafiq-stone);
+  opacity: 1;
+  cursor: default;
+}
+.entry .driver-layout-connections .entry-error { color: var(--rafiq-danger); }
+.entry .driver-layout-connections .connections-note { color: var(--rafiq-stone); font: 400 16px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .profile-status { color: var(--rafiq-stone); }
+.entry .driver-layout-connections .profile-actions { gap: var(--rafiq-spacing-sm) 12px; margin: 0; }
+.connections-status-line { display: inline-flex; align-items: center; gap: var(--rafiq-spacing-sm); }
+
+/* D23 Connections. */
+.entry .driver-layout-connections .connections-settings {
+  gap: var(--rafiq-spacing-xl);
+  max-inline-size: none;
+}
+.entry .driver-layout-connections .connections-section {
+  gap: var(--rafiq-spacing-md);
+  padding-block-start: var(--rafiq-spacing-xl);
+  border-block-start: 1px solid var(--rafiq-border);
+}
+.entry .driver-layout-connections .connections-section > h2 {
+  color: var(--rafiq-ink);
+  font: 600 30px/1.12 var(--rafiq-font);
+}
+.entry .driver-layout-connections .connections-endpoint-box {
+  gap: var(--rafiq-spacing-sm);
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.entry .driver-layout-connections .connections-endpoint-label { color: var(--rafiq-ink); font: 500 16px/1.35 var(--rafiq-font); }
+.connections-endpoint-row { display: flex; align-items: center; gap: var(--rafiq-spacing-base); min-width: 0; }
+.entry .driver-layout-connections .connections-endpoint {
+  flex: 1;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+  color: var(--rafiq-ink);
+  font: 400 16px/1.35 var(--rafiq-font);
+}
+.entry .driver-layout-connections .connections-endpoint-box .profile-actions { flex: none; }
+.entry .driver-layout-connections .connections-disclosure { padding: 0; }
+.entry .driver-layout-connections .connections-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--rafiq-spacing-base);
+  min-height: 44px;
+  color: var(--rafiq-ink);
+  font: 400 18px/1.3 var(--rafiq-font);
+}
+.entry .driver-layout-connections .connections-disclosure ol {
+  margin: 4px 0 var(--rafiq-spacing-sm);
+  padding-inline-start: 48px;
+  color: var(--rafiq-stone);
+}
+.entry .driver-layout-connections .connections-disclosure p { color: var(--rafiq-stone); padding-inline-start: 28px; }
+.connections-reports { display: grid; justify-items: start; gap: var(--rafiq-spacing-sm); }
+.entry .driver-layout-connections .connections-list { gap: var(--rafiq-spacing-md); }
+.entry .driver-layout-connections .connections-card {
+  gap: var(--rafiq-spacing-md);
+  padding: var(--rafiq-spacing-md);
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+}
+.entry .driver-layout-connections .connections-card :is(h2, h3) {
+  color: var(--rafiq-ink);
+  font: 600 22px/1.35 var(--rafiq-font);
+  overflow-wrap: anywhere;
+}
+.entry .driver-layout-connections .connections-host { color: var(--rafiq-stone); font-weight: 400; }
+/* Legacy styles.css boxes every dl until the Contract ticket; Pen rows use flat dividers instead. */
+.entry .driver-layout-connections dl { margin: 0; padding: 0; border: 0; border-radius: 0; }
+.entry .driver-layout-connections .connections-card .connections-rows { gap: var(--rafiq-spacing-md); }
+/* Horizontal status row (Yh4JZ) with the stacked fallback (fqIDy) below. */
+.entry .driver-layout-connections .connections-card .connections-rows > div {
+  grid-template-columns: minmax(0, 210px) minmax(0, 1fr);
+  gap: var(--rafiq-spacing-base) var(--rafiq-spacing-xl);
+  align-items: start;
+  padding-block: var(--rafiq-spacing-md) 0;
+  border-block-start: 1px solid var(--rafiq-border);
+}
+.entry .driver-layout-connections .connections-card .connections-rows dt { color: var(--rafiq-ink); font: 500 17px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .connections-card .connections-rows dd {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 6px var(--rafiq-spacing-base);
+  color: var(--rafiq-ink);
+  font: 500 18px/1.35 var(--rafiq-font);
+}
+.entry .driver-layout-connections .connections-rows dd > svg { margin-block-start: 3px; color: var(--rafiq-stone); }
+.entry .driver-layout-connections .connections-rows dd[data-state=ready] > svg { color: var(--rafiq-green); }
+.entry .driver-layout-connections .connections-rows dd[data-state=unavailable] > svg { color: var(--rafiq-amber); }
+.entry .driver-layout-connections .connections-rows .connections-reason {
+  grid-column: 2;
+  color: var(--rafiq-stone);
+  font: 400 16px/1.35 var(--rafiq-font);
+}
+.entry .driver-layout-connections .connections-rows dd > button { grid-column: 2; justify-self: start; margin-block-start: 4px; }
+.entry .driver-layout-connections .connections-card .connections-rows + .connections-actions { padding-block-start: 0; }
+.entry .driver-layout-connections .connections-actions { gap: var(--rafiq-spacing-sm); }
+.entry .driver-layout-connections .connections-boundary { color: var(--rafiq-stone); font: 400 15px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .connections-error { gap: 12px; }
+
+/* Local MCP client gallery as spotlight and border-beam cards. */
+.entry .driver-layout-connections .mcp-gallery { display: grid; gap: var(--rafiq-spacing-md); padding: 0; border: 0; }
+.entry .driver-layout-connections .mcp-gallery-card { display: grid; gap: var(--rafiq-spacing-md); padding: 20px; }
+.entry .driver-layout-connections .mcp-gallery-header h3 { color: var(--rafiq-ink); font: 600 22px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .mcp-gallery-inline-code,
+.entry .driver-layout-connections .mcp-gallery-code { font-family: var(--rafiq-mono); color: var(--rafiq-ink); }
+.entry .driver-layout-connections .mcp-gallery-tunnel { display: grid; gap: var(--rafiq-spacing-sm); }
+.entry .driver-layout-connections .mcp-gallery-tunnel label { margin: 0; color: var(--rafiq-ink); font: 500 15px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .mcp-gallery-tunnel-row { display: flex; flex-wrap: wrap; gap: var(--rafiq-spacing-sm); }
+.entry .driver-layout-connections .mcp-gallery-tunnel-row input {
+  flex: 1 1 16rem;
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface-alt);
+  color: var(--rafiq-ink);
+}
+.entry .driver-layout-connections .mcp-gallery-tabs { display: flex; flex-wrap: wrap; gap: var(--rafiq-spacing-sm); border: 0; }
+.entry .driver-layout-connections .mcp-gallery-tab {
+  min-height: 41px;
+  padding: 0 var(--rafiq-spacing-md);
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-nav);
+  background: var(--rafiq-canvas);
+  color: var(--rafiq-stone);
+  font: 500 15px/1.32 var(--rafiq-font);
+  cursor: pointer;
+}
+.entry .driver-layout-connections .mcp-gallery-tab-active {
+  border-color: var(--rafiq-surface-active);
+  background: var(--rafiq-surface-active);
+  color: var(--rafiq-ink);
+}
+.entry .driver-layout-connections .mcp-gallery-panel { display: grid; gap: var(--rafiq-spacing-md); padding: 0; border: 0; background: none; }
+.entry .driver-layout-connections .mcp-gallery-beam { display: grid; gap: var(--rafiq-spacing-md); background: var(--rafiq-surface-alt); }
+.entry .driver-layout-connections .mcp-gallery-client-summary { color: var(--rafiq-ink); }
+.entry .driver-layout-connections .mcp-gallery-panel .connections-rows > div {
+  grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+}
+.entry .driver-layout-connections .mcp-gallery-panel .connections-rows dt { color: var(--rafiq-stone); }
+.entry .driver-layout-connections .mcp-gallery-panel .connections-rows dd { color: var(--rafiq-ink); font-weight: 500; }
+.entry .driver-layout-connections .mcp-gallery-steps { margin: 0; padding-inline-start: 20px; color: var(--rafiq-stone); }
+.entry .driver-layout-connections .mcp-gallery-code {
+  margin: 0;
+  padding: 12px;
+  overflow-x: auto;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-canvas);
+  font-size: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Revocation and disconnect dialogs (HtnPk, T0RLX). */
+.entry .driver-layout-connections .profile-dialog {
+  width: min(32rem, calc(100% - 2.5rem));
+  padding: 22px;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+  color: var(--rafiq-ink);
+}
+.entry .driver-layout-connections .profile-dialog::backdrop { background: color-mix(in srgb, var(--rafiq-black) 72%, transparent); }
+.entry .driver-layout-connections .profile-dialog h2 {
+  margin: 0;
+  padding-block-end: 14px;
+  border-block-end: 1px solid var(--rafiq-border);
+  color: var(--rafiq-ink);
+  font: 500 22px/1.14 var(--rafiq-font);
+  overflow-wrap: anywhere;
+}
+.entry .driver-layout-connections .profile-dialog > p { margin-block: 14px 0; color: var(--rafiq-ink); font: 400 16px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .profile-dialog .profile-actions { margin-block-start: var(--rafiq-spacing-md); gap: 6px var(--rafiq-spacing-sm); }
+.entry .driver-layout-connections .profile-dialog .connections-pending { display: flex; align-items: center; gap: var(--rafiq-spacing-base); color: var(--rafiq-ink); }
+
+/* D25 chat connection and consent. */
+.entry .driver-layout-connections .connections-back a {
+  gap: var(--rafiq-spacing-base);
+  min-height: 44px;
+  color: var(--rafiq-stone);
+  font: 500 15px/1.38 var(--rafiq-font);
+  text-decoration: none;
+}
+.entry .driver-layout-connections .chat-connection-shell { gap: var(--rafiq-spacing-xl); max-inline-size: 680px; }
+.entry .driver-layout-connections .chat-connection-shell > .connections-card { gap: var(--rafiq-spacing-base); padding: 20px; }
+.entry .driver-layout-connections .chat-connection-shell > .connections-card h2 { font: 600 26px/1.38 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-connection-shell > .connections-card > .connections-note { font-size: 15px; line-height: 1.38; }
+.entry .driver-layout-connections .chat-connection-shell .connections-rows {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--rafiq-spacing-lg);
+  padding-block-start: var(--rafiq-spacing-base);
+  border-block-start: 1px solid var(--rafiq-border);
+}
+.entry .driver-layout-connections .chat-connection-shell .connections-rows > div {
+  display: grid;
+  grid-template-columns: none;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+}
+.entry .driver-layout-connections .chat-connection-shell .connections-rows dt { color: var(--rafiq-stone); font: 400 13px/1.38 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-connection-shell .connections-rows dd { display: block; color: var(--rafiq-ink); font: 600 15px/1.38 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-connection-shell .connections-rows dd[data-state=ready] { color: var(--rafiq-success-soft); }
+.entry .driver-layout-connections .chat-step-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--rafiq-spacing-md);
+}
+.entry .driver-layout-connections .chat-step-list li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+  gap: 1px var(--rafiq-spacing-base);
+  padding: 0;
+  border: 0;
+}
+.chat-step-marker {
+  display: grid;
+  grid-row: span 2;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--rafiq-border);
+  border-radius: 14px;
+  background: var(--rafiq-surface);
+  color: var(--rafiq-stone);
+  font: 600 14px/1 var(--rafiq-font);
+}
+.chat-step-marker::before { content: attr(data-step); }
+[data-step-state=current] > .chat-step-marker { background: var(--rafiq-ink); color: var(--rafiq-canvas); }
+[data-step-state=completed] > .chat-step-marker { border-color: var(--rafiq-success-soft); color: var(--rafiq-success-soft); }
+[data-step-state=completed] > .chat-step-marker::before { content: none; }
+[data-step-state=unavailable] > .chat-step-marker { border-style: dashed; }
+.entry .driver-layout-connections .chat-step-title { color: var(--rafiq-ink); font: 600 15px/1.38 var(--rafiq-font); }
+[data-step-state=upcoming] > .chat-step-title { color: var(--rafiq-stone); }
+.entry .driver-layout-connections .chat-step-status { color: var(--rafiq-stone); font: 400 13px/1.38 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-stage {
+  gap: var(--rafiq-spacing-md);
+  padding-block-start: var(--rafiq-spacing-xl);
+  border-block-start: 1px solid var(--rafiq-border);
+}
+.entry .driver-layout-connections .chat-stage > h2 { color: var(--rafiq-ink); font: 600 32px/1.38 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-stage > p { color: var(--rafiq-stone); font: 400 16px/1.38 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-stage > p:first-of-type:not([role]) { color: var(--rafiq-ink); }
+.entry .driver-layout-connections .chat-disclosure-details {
+  gap: 6px;
+  padding: 20px 0;
+  border: 0;
+  border-block: 1px solid var(--rafiq-border);
+  border-radius: 0;
+  background: none;
+}
+.entry .driver-layout-connections .chat-disclosure-details h3 { margin: 14px 0 0; color: var(--rafiq-ink); font: 600 17px/1.38 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-disclosure-details h3:first-child { margin-top: 0; }
+.entry .driver-layout-connections .chat-disclosure-details p { color: var(--rafiq-stone); font: 400 16px/1.38 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-disclosure-details .connections-disclosure > summary {
+  gap: var(--rafiq-spacing-base);
+  padding-block: 6px;
+  font: 500 15px/1.38 var(--rafiq-font);
+}
+.entry .driver-layout-connections .chat-consent-actions .chat-consent-choice { min-width: 153px; min-height: 46px; padding-inline: var(--rafiq-spacing-md); font-weight: 600; }
+.entry .driver-layout-connections .chat-consent-actions .chat-consent-choice:first-child:not([aria-disabled=true]) {
+  border-color: var(--rafiq-primary);
+  background: var(--rafiq-primary);
+  color: var(--rafiq-canvas);
+}
+.entry .driver-layout-connections .chat-stage [role=status] { display: inline-flex; align-items: center; gap: var(--rafiq-spacing-sm); }
+.entry .driver-layout-connections .chat-confirm-cue { color: var(--rafiq-success-soft); }
+
+/* D24 MCP authorization: compact identity header and a centered 640 px review. */
+.entry.entry:has(.driver-private .driver-identity) {
+  padding: 0;
+  background: var(--rafiq-canvas);
+  font-family: var(--rafiq-font);
+}
+.entry.entry:has(.driver-private .driver-identity) > .entry-header { display: none; }
+.entry.entry:has(.driver-private .driver-identity) .entry-main { max-width: none; margin: 0; padding: 0; }
+.entry .driver-private .driver-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rafiq-spacing-sm) var(--rafiq-spacing-xl);
+  margin: 0;
+  padding: 14px 48px;
+  border-block-end: 1px solid var(--rafiq-border);
+}
+.driver-identity .driver-identity-brand { display: inline-flex; color: var(--rafiq-ink); }
+.driver-identity .driver-identity-brand svg { width: 140px; height: 34px; }
+.entry .driver-identity .driver-identity-email { color: var(--rafiq-stone); font: 400 14px/1.4 var(--rafiq-font); }
+.entry .driver-layout-connections:has(.mcp-consent-shell) {
+  grid-template-columns: minmax(0, 640px);
+  justify-content: center;
+  padding: 44px 48px 56px;
+}
+.entry .driver-layout-connections:has(.mcp-consent-shell) .settings-content > h1 {
+  color: var(--rafiq-stone);
+  font: 400 14px/1.4 var(--rafiq-mono);
+  letter-spacing: .045em;
+  text-transform: uppercase;
+  margin-block-end: -16px;
+}
+.entry .driver-layout-connections .mcp-consent-shell,
+.entry .driver-layout-connections .mcp-consent-box { display: grid; gap: var(--rafiq-spacing-xl); }
+.mcp-consent-identity { display: grid; gap: var(--rafiq-spacing-md); }
+.entry .driver-layout-connections :is(.mcp-consent-identity, .mcp-consent-receipt, .mcp-consent-box) > h2 {
+  margin: 0;
+  color: var(--rafiq-ink);
+  font: 400 40px/1.12 var(--rafiq-font);
+  letter-spacing: -.9px;
+  overflow-wrap: anywhere;
+}
+.mcp-consent-meta { display: grid; gap: var(--rafiq-spacing-sm); margin: 0; }
+.mcp-consent-meta > div { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: var(--rafiq-spacing-base); }
+.mcp-consent-meta dt { color: var(--rafiq-stone); font: 400 14px/1.4 var(--rafiq-font); }
+.mcp-consent-meta dd { margin: 0; color: var(--rafiq-ink); font: 500 15px/1.4 var(--rafiq-font); overflow-wrap: anywhere; }
+.mcp-consent-divider { height: 1px; margin: 0; border: 0; background: var(--rafiq-border); }
+.entry .driver-layout-connections .mcp-consent-fieldset { display: grid; margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.entry .driver-layout-connections .mcp-consent-fieldset > legend {
+  padding: 0;
+  color: var(--rafiq-ink);
+  font: 600 22px/1.17 var(--rafiq-font);
+  letter-spacing: -.5px;
+}
+/* Permission components H2VXr/PA6iC/JoMRk/vcTwS and dSZXs/uxzrI/KgWZx/u1fqD. */
+.entry .driver-layout-connections .mcp-permission {
+  display: grid;
+  gap: 4px;
+  padding: var(--rafiq-spacing-md) 0 var(--rafiq-spacing-sm);
+  border-block-end: 1px solid var(--rafiq-border);
+}
+.entry .driver-layout-connections .mcp-permission-choice {
+  display: grid;
+  grid-template-columns: 21px minmax(0, 1fr);
+  gap: var(--rafiq-spacing-sm) 14px;
+  margin: 0;
+  cursor: pointer;
+}
+.mcp-permission-box { position: relative; width: 21px; height: 21px; }
+.entry .driver-layout-connections .mcp-permission-box input {
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  width: 21px;
+  height: 21px;
+  min-height: 0;
+  margin: 0;
+  border: 1.5px solid var(--rafiq-ink);
+  border-radius: 3px;
+  background: var(--rafiq-canvas);
+  cursor: pointer;
+}
+.entry .driver-layout-connections .mcp-permission-box input:checked { background: var(--rafiq-ink); }
+.entry .driver-layout-connections .mcp-permission-box input:disabled { cursor: default; opacity: .65; }
+.mcp-permission-box svg { position: absolute; inset: 2.5px; color: var(--rafiq-canvas); pointer-events: none; visibility: hidden; }
+.mcp-permission-box input:checked + svg { visibility: visible; }
+.mcp-permission-label { color: var(--rafiq-ink); font: 600 20px/1.17 var(--rafiq-font); letter-spacing: -.5px; }
+.entry .driver-layout-connections .mcp-permission-summary { grid-column: 2; color: var(--rafiq-stone); font: 400 16px/1.4 var(--rafiq-font); }
+.mcp-permission-details { display: grid; justify-items: start; gap: 4px; padding-inline-start: 35px; }
+.entry .driver-layout-connections .mcp-detail-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rafiq-spacing-sm);
+  min-height: 44px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--rafiq-radius-xs);
+  background: none;
+  color: var(--rafiq-ink);
+  font: 600 15px/1.4 var(--rafiq-font);
+  cursor: pointer;
+}
+.entry .driver-layout-connections .mcp-detail-trigger[aria-expanded=true] { border-color: var(--rafiq-ink); }
+.entry .driver-layout-connections .mcp-detail-text { padding: 0 6px var(--rafiq-spacing-sm); color: var(--rafiq-stone); font: 400 15px/1.4 var(--rafiq-font); overflow-wrap: anywhere; }
+/* Always private (Yg2Y0). */
+.entry .driver-layout-connections .mcp-consent-privacy { display: grid; gap: var(--rafiq-spacing-base); }
+.entry .driver-layout-connections .mcp-consent-privacy h2 { margin: 0; color: var(--rafiq-ink); font: 600 22px/1.17 var(--rafiq-font); letter-spacing: -.5px; }
+.mcp-consent-privacy ul { display: grid; gap: var(--rafiq-spacing-base); margin: 0; padding: 0 0 0 2px; list-style: none; }
+.mcp-consent-privacy li { display: grid; grid-template-columns: 5px minmax(0, 1fr); gap: var(--rafiq-spacing-base); color: var(--rafiq-stone); font: 400 15px/1.4 var(--rafiq-font); }
+.mcp-consent-privacy li::before { content: ""; width: 4px; height: 4px; margin-block-start: var(--rafiq-spacing-base); border-radius: 50%; background: var(--rafiq-stone); }
+.entry .driver-layout-connections .mcp-consent-revocation { color: var(--rafiq-ink); font: 500 15px/1.4 var(--rafiq-font); }
+.entry .driver-layout-connections .mcp-consent-decision { display: grid; gap: 12px; }
+.entry .driver-layout-connections .mcp-consent-decision > :is(p, [role]) { color: var(--rafiq-stone); font: 400 15px/1.4 var(--rafiq-font); }
+.entry .driver-layout-connections .mcp-consent-decision .connections-pending { display: flex; align-items: center; gap: var(--rafiq-spacing-base); }
+.entry .driver-layout-connections .mcp-consent-actions { display: flex; gap: var(--rafiq-spacing-sm); }
+.entry .driver-layout-connections .mcp-consent-actions > :is(button, a),
+.entry .driver-layout-connections .mcp-consent-receipt .profile-actions > :is(button, a),
+.entry .driver-layout-connections .mcp-consent-box .profile-actions > :is(button, a) {
+  flex: 1 1 0;
+  min-height: 50px;
+  padding: 13px var(--rafiq-spacing-md);
+  border-color: var(--rafiq-ink);
+  background: var(--rafiq-canvas);
+  color: var(--rafiq-ink);
+  font: 600 16px/1.4 var(--rafiq-font);
+}
+.entry .driver-layout-connections .mcp-consent-actions > button[aria-disabled=true] {
+  border-color: var(--rafiq-disabled-border);
+  background: var(--rafiq-disabled-surface);
+  color: var(--rafiq-stone);
+}
+.entry .driver-layout-connections .mcp-consent-receipt { display: grid; gap: var(--rafiq-spacing-xl); }
+.entry .driver-layout-connections .mcp-consent-receipt > h2 { font-size: 34px; }
+.mcp-consent-outcome { display: grid; gap: var(--rafiq-spacing-xxs); }
+.entry .driver-layout-connections .mcp-consent-outcome > p:first-child { color: var(--rafiq-stone); font: 400 14px/1.4 var(--rafiq-font); }
+.entry .driver-layout-connections .mcp-consent-outcome > p:last-child { color: var(--rafiq-ink); font: 600 20px/1.17 var(--rafiq-font); letter-spacing: -.5px; }
+.entry .driver-layout-connections .mcp-consent-box > p { color: var(--rafiq-stone); font: 400 16px/1.4 var(--rafiq-font); }
+
+/* D26 temporary chat. */
+.entry .driver-layout-connections .chat-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.entry .driver-layout-connections .chat-topbar .connections-back a { color: var(--rafiq-stone); font-weight: 600; }
+.entry .driver-layout-connections .chat-topbar .entry-action { border-color: var(--rafiq-outline); color: var(--rafiq-stone); font-weight: 600; padding-inline: 14px; }
+.entry .driver-layout-connections .temporary-chat-shell { display: grid; gap: var(--rafiq-spacing-xl); min-width: 0; }
+.entry .driver-layout-connections .chat-session-header { display: grid; gap: var(--rafiq-spacing-sm); padding-block-end: var(--rafiq-spacing-xl); border-block-end: 1px solid var(--rafiq-border); }
+.entry .driver-layout-connections .chat-provider-identity { display: flex; align-items: center; gap: var(--rafiq-spacing-sm); color: var(--rafiq-stone); font: 600 17px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-session-header .connections-note { color: var(--rafiq-stone); }
+.entry .driver-layout-connections .chat-handling-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--rafiq-spacing-sm); }
+.entry .driver-layout-connections .chat-handling-row a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rafiq-spacing-base);
+  min-height: 44px;
+  color: var(--rafiq-stone);
+  font: 600 15px/1.35 var(--rafiq-font);
+  text-decoration: none;
+}
+.entry .driver-layout-connections .chat-handling-row .connections-note { font-size: 14px; }
+.entry .driver-layout-connections .chat-workspace-grid { gap: 32px; }
+.entry .driver-layout-connections .chat-conversation-column { display: grid; gap: var(--rafiq-spacing-xl); min-width: 0; }
+.entry .driver-layout-connections .chat-transcript {
+  display: grid;
+  align-content: start;
+  gap: var(--rafiq-spacing-lg);
+  padding: 0 0 var(--rafiq-spacing-xl);
+  border: 0;
+  border-block-end: 1px solid var(--rafiq-border);
+  border-radius: 0;
+  background: none;
+}
+.entry .driver-layout-connections .chat-empty-state { display: grid; gap: var(--rafiq-spacing-lg); }
+.entry .driver-layout-connections :is(.chat-empty-state, .chat-gate-panel) h2 { margin: 0; color: var(--rafiq-ink); font: 600 27px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-starter-list { display: grid; gap: var(--rafiq-spacing-lg); }
+.entry .driver-layout-connections .chat-starter-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 13px 15px;
+  border: 1px solid var(--rafiq-outline);
+  border-radius: var(--rafiq-radius-md);
+  background: none;
+  color: var(--rafiq-ink);
+  font: 400 16px/1.35 var(--rafiq-font);
+  text-align: start;
+}
+.entry .driver-layout-connections .chat-starter-button > svg { color: var(--rafiq-stone); }
+.entry .driver-layout-connections .chat-starter-button:hover { border-color: var(--rafiq-ink); background: var(--rafiq-surface); }
+.entry .driver-layout-connections .chat-turn { display: grid; gap: var(--rafiq-spacing-base); padding: 0; border: 0; background: none; }
+.entry .driver-layout-connections .chat-user-turn { gap: 6px; padding: 15px var(--rafiq-spacing-lg); border-radius: var(--rafiq-radius-md); background: var(--rafiq-surface-active); }
+.entry .driver-layout-connections .chat-speaker { margin: 0; color: var(--rafiq-stone); font: 600 14px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-reply-turn .chat-speaker { font-size: 16px; }
+.entry .driver-layout-connections .chat-message-text { color: var(--rafiq-ink); font: 400 17px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-turn-status { display: flex; align-items: center; gap: var(--rafiq-spacing-base); color: var(--rafiq-stone); font: 400 15px/1.35 var(--rafiq-font); }
+.chat-pending-reply { display: grid; justify-items: start; gap: var(--rafiq-spacing-base); }
+.chat-pending-reply > [role=status]:first-child { width: min(132px, 40%); }
+.entry .driver-layout-connections .chat-turn-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--rafiq-spacing-sm) 12px; }
+.entry .driver-layout-connections .chat-turn-error p { color: var(--rafiq-danger); }
+.entry .driver-layout-connections .chat-report-boundary {
+  display: grid;
+  justify-items: start;
+  gap: var(--rafiq-spacing-base);
+  padding: 14px var(--rafiq-spacing-md);
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+}
+.entry .driver-layout-connections .chat-report-boundary p { color: var(--rafiq-stone); }
+.entry .driver-layout-connections .chat-sessions-used > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--rafiq-spacing-base);
+  min-height: 44px;
+  color: var(--rafiq-stone);
+  font: 400 18px/1.3 var(--rafiq-font);
+}
+.entry .driver-layout-connections .chat-scope-session-list { display: grid; gap: 6px; margin: 0; padding: 0 0 4px 26px; list-style: none; }
+.entry .driver-layout-connections .chat-scope-session-list :is(a, span) { color: var(--rafiq-ink); font: 600 15px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-sessions-used .connections-note { padding-inline-start: 26px; font-size: 14px; }
+.entry .driver-layout-connections .chat-composer { display: grid; gap: var(--rafiq-spacing-base); padding: 0; border: 0; }
+.entry .driver-layout-connections .chat-composer label { margin: 0; color: var(--rafiq-ink); font: 600 17px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-composer textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 82px;
+  padding: 14px;
+  border: 1px solid var(--rafiq-outline);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface-alt);
+  color: var(--rafiq-ink);
+  font: 400 16px/1.35 var(--rafiq-font);
+  resize: vertical;
+}
+.entry .driver-layout-connections .chat-composer textarea::placeholder { color: var(--rafiq-stone); }
+.entry .driver-layout-connections .chat-composer-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--rafiq-spacing-base); }
+.entry .driver-layout-connections .chat-composer-footer .entry-action { min-width: 92px; padding-inline: 14px; }
+.entry .driver-layout-connections .chat-composer-footer .entry-action[aria-disabled=true] { border-color: transparent; }
+.entry .driver-layout-connections :is(.chat-scope-rail, .chat-scope-disclosure, .chat-gate-panel) {
+  display: grid;
+  align-content: start;
+  gap: 15px;
+  padding: 22px;
+  border: 0;
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface-active);
+}
+.entry .driver-layout-connections .chat-scope-rail > h2 {
+  margin: 0;
+  padding-block-end: 15px;
+  border-block-end: 1px solid var(--rafiq-border);
+  color: var(--rafiq-ink);
+  font: 600 21px/1.35 var(--rafiq-font);
+}
+.entry .driver-layout-connections .chat-scope-disclosure > summary { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px var(--rafiq-spacing-base); }
+.entry .driver-layout-connections .chat-scope-disclosure > summary > :not(:first-child) { grid-column: 2; }
+.entry .driver-layout-connections .chat-scope-summary-title { color: var(--rafiq-ink); font: 600 18px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-scope-summary-note { color: var(--rafiq-stone); font: 400 14px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-scope-body { display: grid; gap: 15px; padding: 0; border: 0; }
+.entry .driver-layout-connections .chat-scope-group { display: grid; gap: 6px; }
+.entry .driver-layout-connections .chat-scope-group h3 { margin: 0; color: var(--rafiq-ink); font: 600 16px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-scope-group p { color: var(--rafiq-stone); font: 400 15px/1.35 var(--rafiq-font); }
+.entry .driver-layout-connections .chat-scope-consent {
+  display: flex;
+  align-items: center;
+  gap: var(--rafiq-spacing-sm);
+  padding-block-start: 15px;
+  border-block-start: 1px solid var(--rafiq-border);
+  color: var(--rafiq-success-soft);
+  font: 600 15px/1.35 var(--rafiq-font);
+}
+.entry .driver-layout-connections .chat-scope-links { display: grid; justify-items: start; gap: var(--rafiq-spacing-sm); }
+.entry .driver-layout-connections .chat-scope-links .entry-action { border-color: transparent; background: none; color: var(--rafiq-stone); font-weight: 600; padding-inline: 0; }
+.entry .driver-layout-connections .chat-scope-links .connections-note { font-size: 14px; }
+.entry .driver-layout-connections .chat-gate-panel { background: var(--rafiq-surface); border: 1px solid var(--rafiq-border); }
+.entry .driver-layout-connections .chat-gate-panel > p { color: var(--rafiq-stone); }
+.entry .driver-layout-connections .chat-jump-row { display: flex; justify-content: center; }
+
+@media (max-width: 68.75rem) {
+  .entry .driver-layout-connections,
+  .entry .driver-layout-connections:has(.chat-connection-shell, .temporary-chat-shell) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--rafiq-spacing-xl);
+  }
+  .entry .driver-layout-connections .settings-navigation { display: none; }
+  .entry .driver-layout-connections .settings-selector { display: block; }
+}
+
+@media (max-width: 48rem) {
+  .entry .driver-layout-connections .settings-content > h1 { font-size: 36px; }
+  .entry .driver-layout-connections:has(.temporary-chat-shell) .settings-content > h1 { font-size: 37px; }
+  .entry .driver-layout-connections .connections-section > h2 { font-size: 24px; }
+  .entry .driver-layout-connections .chat-stage > h2 { font-size: 26px; }
+  .connections-endpoint-row { flex-direction: column; align-items: stretch; }
+  .entry .driver-layout-connections .connections-endpoint-box .profile-actions { justify-content: flex-start; }
+  .entry .driver-layout-connections .connections-card .connections-rows > div,
+  .entry .driver-layout-connections .mcp-gallery-panel .connections-rows > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .entry .driver-layout-connections .mcp-gallery-card { padding: var(--rafiq-spacing-md); }
+  .entry .driver-layout-connections .mcp-gallery-beam { padding: 12px; }
+  .entry .driver-layout-connections .chat-connection-shell .connections-rows { grid-template-columns: minmax(0, 1fr); gap: var(--rafiq-spacing-base); }
+  .entry .driver-layout-connections .chat-step-list { grid-template-columns: minmax(0, 1fr); }
+  .entry .driver-private .driver-identity { padding-inline: 20px; }
+  .entry .driver-layout-connections:has(.mcp-consent-shell) { padding: 28px 20px 32px; }
+  .entry .driver-layout-connections :is(.mcp-consent-identity, .mcp-consent-receipt, .mcp-consent-box) > h2 { font-size: 34px; }
+  .mcp-consent-meta > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .entry .driver-layout-connections .mcp-consent-actions { flex-direction: column-reverse; }
+}
+
+/* D24 receipt states (GJgaN, CbG49, QS0Ju) and the confirmed decision with a failed return (l3FNR). */
+.entry .driver-layout-connections .mcp-return-details { padding-inline-start: 0; }
+.entry .driver-layout-connections .mcp-return-details code { font: inherit; overflow-wrap: anywhere; }
+.entry .driver-layout-connections .mcp-return-error { display: grid; gap: var(--rafiq-spacing-sm); }
+.entry .driver-layout-connections .mcp-return-error h3 { margin: 0; color: var(--rafiq-ink); font: 600 20px/1.17 var(--rafiq-font); letter-spacing: -.5px; }
+.entry .driver-layout-connections .mcp-return-error .entry-error { color: var(--rafiq-stone); font: 400 16px/1.4 var(--rafiq-font); }
+.entry .driver-layout-connections .mcp-consent-box .connections-pending,
+.entry .driver-layout-connections .mcp-consent-receipt .entry-action { gap: var(--rafiq-spacing-base); }
+.entry .driver-layout-connections .connections-pending { display: flex; align-items: center; gap: var(--rafiq-spacing-base); color: var(--rafiq-ink); }
+
+/* D24 confirmed failure with retry (c5uNw): polite status, then guidance; selections stay as they were. */
+.entry .driver-layout-connections .mcp-consent-retry { display: grid; gap: var(--rafiq-spacing-xxs); }
+.entry .driver-layout-connections .mcp-consent-retry p { margin: 0; color: var(--rafiq-stone); font: 400 15px/1.4 var(--rafiq-font); }
+.entry .driver-layout-connections .mcp-consent-retry p:first-child { color: var(--rafiq-ink); font-weight: 600; }

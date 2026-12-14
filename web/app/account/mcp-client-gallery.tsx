@@ -1,6 +1,7 @@
 'use client';
 
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
+import { BorderBeamCard, PenIcon, SpotlightCard } from '../pen';
 import {
   buildClientSnippet,
   MCP_GALLERY_CLIENTS,
@@ -62,123 +63,127 @@ export function McpClientGallery({
 
   return (
     <section className="mcp-gallery" aria-labelledby={`${galleryId}-heading`}>
-      <div className="mcp-gallery-header">
-        <h3 id={`${galleryId}-heading`}>Local MCP Client Gallery</h3>
-        <p className="connections-note">
-          Copy a ready-to-use configuration for your MCP client using the live endpoint{' '}
-          <code className="mcp-gallery-inline-code">{activeEndpoint}</code>.
-        </p>
-      </div>
+      <SpotlightCard className="mcp-gallery-card">
+        <div className="mcp-gallery-header">
+          <h3 id={`${galleryId}-heading`}>Local MCP Client Gallery</h3>
+          <p className="connections-note">
+            Copy a ready-to-use configuration for your MCP client using the live endpoint{' '}
+            <code className="mcp-gallery-inline-code">{activeEndpoint}</code>.
+          </p>
+        </div>
 
-      <div className="mcp-gallery-tunnel">
-        <label htmlFor={tunnelInputId}>Optional HTTPS dev-tunnel URL (for remote MCP clients)</label>
-        <div className="mcp-gallery-tunnel-row">
-          <input
-            id={tunnelInputId}
-            type="url"
-            inputMode="url"
-            placeholder="https://your-tunnel.trycloudflare.com"
-            value={tunnelInput}
-            aria-invalid={tunnel.error ? 'true' : undefined}
-            aria-describedby={tunnel.error ? tunnelErrorId : undefined}
-            onChange={(event) => {
-              setTunnelInput(event.target.value);
-              setCopyState(null);
-            }}
-          />
-          {tunnelInput && (
-            <button
-              type="button"
-              className="entry-action entry-secondary"
-              onClick={() => {
-                setTunnelInput(configuredTunnelEndpoint ?? '');
+        <div className="mcp-gallery-tunnel">
+          <label htmlFor={tunnelInputId}>Optional HTTPS dev-tunnel URL (for remote MCP clients)</label>
+          <div className="mcp-gallery-tunnel-row">
+            <input
+              id={tunnelInputId}
+              type="url"
+              inputMode="url"
+              placeholder="https://your-tunnel.trycloudflare.com"
+              value={tunnelInput}
+              aria-invalid={tunnel.error ? 'true' : undefined}
+              aria-describedby={tunnel.error ? tunnelErrorId : undefined}
+              onChange={(event) => {
+                setTunnelInput(event.target.value);
                 setCopyState(null);
               }}
-            >
-              Reset tunnel URL
-            </button>
-          )}
-        </div>
-        {tunnel.error ? (
-          <p id={tunnelErrorId} role="alert" className="entry-error">{tunnel.error}</p>
-        ) : tunnel.endpoint ? (
-          <p className="connections-note">
-            Snippets below use tunnel endpoint <code className="mcp-gallery-inline-code">{tunnel.endpoint}</code>.
-          </p>
-        ) : null}
-      </div>
-
-      <div className="mcp-gallery-tabs" role="tablist" aria-label="Local MCP clients">
-        {MCP_GALLERY_CLIENTS.map((client, index) => {
-          const isSelected = client.id === activeClient.id;
-          return (
-            <button
-              key={client.id}
-              ref={(node) => { tabRefs.current[client.id] = node; }}
-              id={`${galleryId}-tab-${client.id}`}
-              type="button"
-              role="tab"
-              aria-selected={isSelected}
-              aria-controls={`${galleryId}-panel-${client.id}`}
-              tabIndex={isSelected ? 0 : -1}
-              className={isSelected ? 'mcp-gallery-tab mcp-gallery-tab-active' : 'mcp-gallery-tab'}
-              onClick={() => selectClient(client.id)}
-              onKeyDown={(event) => onTabKeyDown(event, index)}
-            >
-              {client.name}
-            </button>
-          );
-        })}
-      </div>
-
-      <div
-        id={activePanelId}
-        role="tabpanel"
-        aria-labelledby={activeTabId}
-        className="mcp-gallery-panel"
-      >
-        <div className="mcp-gallery-panel-meta">
-          <p className="mcp-gallery-client-summary">{activeClient.summary}</p>
-          <dl className="connections-rows">
-            <div>
-              <dt>Transport</dt>
-              <dd>{activeClient.transport}</dd>
-            </div>
-            <div>
-              <dt>Config location</dt>
-              <dd>{activeClient.configPath}</dd>
-            </div>
-          </dl>
-        </div>
-
-        <ol className="mcp-gallery-steps">
-          {activeClient.steps.map((step) => (
-            <li key={step}>{step}</li>
-          ))}
-        </ol>
-
-        <pre className="mcp-gallery-code" tabIndex={0} aria-label={`${activeClient.name} configuration snippet`}>
-          <code>{snippet}</code>
-        </pre>
-
-        <div className="profile-actions">
-          <button
-            type="button"
-            className="entry-action entry-secondary"
-            onClick={() => void copySnippet()}
-          >
-            Copy {activeClient.name} config
-          </button>
-          <span className="profile-status" role="status">
-            {copyState?.clientId === activeClient.id && copyState.status === 'copied' && (
-              <><span aria-hidden="true">✓ </span>{activeClient.name} config copied</>
+            />
+            {tunnelInput && (
+              <button
+                type="button"
+                className="entry-action entry-secondary"
+                onClick={() => {
+                  setTunnelInput(configuredTunnelEndpoint ?? '');
+                  setCopyState(null);
+                }}
+              >
+                Reset tunnel URL
+              </button>
             )}
-          </span>
+          </div>
+          {tunnel.error ? (
+            <p id={tunnelErrorId} role="alert" className="entry-error">{tunnel.error}</p>
+          ) : tunnel.endpoint ? (
+            <p className="connections-note">
+              Snippets below use tunnel endpoint <code className="mcp-gallery-inline-code">{tunnel.endpoint}</code>.
+            </p>
+          ) : null}
         </div>
-        {copyState?.clientId === activeClient.id && copyState.status === 'failed' && (
-          <p role="alert">Couldn’t copy. Select and copy the {activeClient.name} snippet.</p>
-        )}
-      </div>
+
+        <div className="mcp-gallery-tabs" role="tablist" aria-label="Local MCP clients">
+          {MCP_GALLERY_CLIENTS.map((client, index) => {
+            const isSelected = client.id === activeClient.id;
+            return (
+              <button
+                key={client.id}
+                ref={(node) => { tabRefs.current[client.id] = node; }}
+                id={`${galleryId}-tab-${client.id}`}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                aria-controls={`${galleryId}-panel-${client.id}`}
+                tabIndex={isSelected ? 0 : -1}
+                className={isSelected ? 'mcp-gallery-tab mcp-gallery-tab-active' : 'mcp-gallery-tab'}
+                onClick={() => selectClient(client.id)}
+                onKeyDown={(event) => onTabKeyDown(event, index)}
+              >
+                {client.name}
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          id={activePanelId}
+          role="tabpanel"
+          aria-labelledby={activeTabId}
+          className="mcp-gallery-panel"
+        >
+          <BorderBeamCard key={activeClient.id} className="mcp-gallery-beam">
+            <div className="mcp-gallery-panel-meta">
+              <p className="mcp-gallery-client-summary">{activeClient.summary}</p>
+              <dl className="connections-rows">
+                <div>
+                  <dt>Transport</dt>
+                  <dd>{activeClient.transport}</dd>
+                </div>
+                <div>
+                  <dt>Config location</dt>
+                  <dd>{activeClient.configPath}</dd>
+                </div>
+              </dl>
+            </div>
+
+            <ol className="mcp-gallery-steps">
+              {activeClient.steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+
+            <pre className="mcp-gallery-code" tabIndex={0} aria-label={`${activeClient.name} configuration snippet`}>
+              <code>{snippet}</code>
+            </pre>
+
+            <div className="profile-actions">
+              <button
+                type="button"
+                className="entry-action entry-secondary"
+                onClick={() => void copySnippet()}
+              >
+                <PenIcon name="copy" />Copy {activeClient.name} config
+              </button>
+              <span className="profile-status connections-status-line" role="status">
+                {copyState?.clientId === activeClient.id && copyState.status === 'copied' && (
+                  <><PenIcon name="check" />{activeClient.name} config copied</>
+                )}
+              </span>
+            </div>
+            {copyState?.clientId === activeClient.id && copyState.status === 'failed' && (
+              <p role="alert">Couldn’t copy. Select and copy the {activeClient.name} snippet.</p>
+            )}
+          </BorderBeamCard>
+        </div>
+      </SpotlightCard>
     </section>
   );
 }

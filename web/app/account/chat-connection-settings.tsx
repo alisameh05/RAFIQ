@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { privatePath } from '../account-entry/return';
+import { AnimatedDisclosure, CompactArcLoader, PenIcon } from '../pen';
 import {
   chatProviderName,
   hasApprovedDisclosure,
@@ -17,6 +18,7 @@ import {
   type ChatConnection,
   type ChatProvider,
 } from './chat-connection-contract';
+import { PendingLine } from './pending-line';
 import { GateProblem, type GateRequest } from './session-contract';
 
 type LoadState =
@@ -376,7 +378,7 @@ export function ChatConnectionSettings({ provider, active, generation, request }
   if (load.status === 'loading') {
     return (
       <div className="chat-connection-shell">
-        <p role="status">{pending === 'checking' ? 'Checking your connection…' : `Checking ${name}…`}</p>
+        <PendingLine label={pending === 'checking' ? 'Checking your connection…' : `Checking ${name}…`} />
       </div>
     );
   }
@@ -424,8 +426,8 @@ export function ChatConnectionSettings({ provider, active, generation, request }
         ? 'Revoked'
         : 'Off';
 
-  const step1State = connected ? 'Completed' : unavailable ? 'Unavailable' : 'Current';
-  const step2State = sharingOn ? 'Completed' : connected ? 'Current' : 'Upcoming';
+  const step1State = connected ? 'Complete' : unavailable ? 'Unavailable' : 'Current';
+  const step2State = sharingOn ? 'Complete' : connected ? 'Current' : 'Up next';
 
   return (
     <div className="chat-connection-shell">
@@ -463,29 +465,29 @@ export function ChatConnectionSettings({ provider, active, generation, request }
           aria-current={!connected && !unavailable ? 'step' : undefined}
           data-step-state={connected ? 'completed' : unavailable ? 'unavailable' : 'current'}
         >
-          <span className="chat-step-title">1. Connect your subscription</span>
-          <span className="chat-step-status">
+          <span className="chat-step-marker" data-step="1" aria-hidden="true">
             {connected && (
-              <span className={justLinked ? 'chat-confirm-cue chat-confirm-animate' : 'chat-confirm-cue'} aria-hidden="true">
-                ✓{' '}
+              <span className={justLinked ? 'chat-confirm-cue chat-confirm-animate' : 'chat-confirm-cue'}>
+                <PenIcon name="check" />
               </span>
             )}
-            {step1State}
           </span>
+          <span className="chat-step-title"><span className="sr-only">1. </span>Connect your subscription</span>
+          <span className="chat-step-status">{step1State}</span>
         </li>
         <li
           aria-current={connected && !sharingOn ? 'step' : undefined}
           data-step-state={sharingOn ? 'completed' : connected ? 'current' : 'upcoming'}
         >
-          <span className="chat-step-title">2. Review sharing</span>
-          <span className="chat-step-status">
+          <span className="chat-step-marker" data-step="2" aria-hidden="true">
             {sharingOn && (
-              <span className={justConsented ? 'chat-confirm-cue chat-confirm-animate' : 'chat-confirm-cue'} aria-hidden="true">
-                ✓{' '}
+              <span className={justConsented ? 'chat-confirm-cue chat-confirm-animate' : 'chat-confirm-cue'}>
+                <PenIcon name="check" />
               </span>
             )}
-            {step2State}
           </span>
+          <span className="chat-step-title"><span className="sr-only">2. </span>Review sharing</span>
+          <span className="chat-step-status">{step2State}</span>
         </li>
       </ol>
 
@@ -540,8 +542,10 @@ export function ChatConnectionSettings({ provider, active, generation, request }
               onClick={() => void startLink()}
             >
               {item.connection === 'expired' ? 'Reconnect' : 'Connect'}
+              <PenIcon name="external-link" />
             </button>
-            <span className="profile-status" role="status">
+            <span className="profile-status connections-pending" role="status">
+              {pending !== 'idle' && <CompactArcLoader decorative />}
               {pending === 'opening' ? `Opening ${name}…` : pending === 'checking' ? 'Checking your connection…' : ''}
             </span>
           </div>
@@ -579,15 +583,15 @@ export function ChatConnectionSettings({ provider, active, generation, request }
               {disclosureReady ? (
                 <>
                   <p>{item.disclosure}</p>
-                  <details className="connections-disclosure">
-                    <summary>More about {name}’s data handling</summary>
+                  <AnimatedDisclosure native chevron className="connections-disclosure"
+                    label={<>More about {name}’s data handling</>}>
                     <p>
                       Disclosure version: <code>{item.disclosureVersion}</code>. Your decision applies only to{' '}
                       {name} and this disclosure version. RAFIQ sends only relevant, currently authorized fields
                       for each message. If {name}’s data-handling disclosure changes later, RAFIQ will ask you
                       to review and confirm the new version before sharing resumes.
                     </p>
-                  </details>
+                  </AnimatedDisclosure>
                 </>
               ) : (
                 <p role="alert">
@@ -624,7 +628,8 @@ export function ChatConnectionSettings({ provider, active, generation, request }
               >
                 Decline
               </button>
-              <span className="profile-status" role="status">
+              <span className="profile-status connections-pending" role="status">
+                {consentPhase === 'saving' && <CompactArcLoader decorative />}
                 {consentPhase === 'saving' ? 'Saving your choice…' : ''}
               </span>
             </div>
@@ -642,7 +647,7 @@ export function ChatConnectionSettings({ provider, active, generation, request }
               className={justConsented ? 'chat-confirm-cue chat-confirm-animate' : 'chat-confirm-cue'}
               aria-hidden="true"
             >
-              ✓{' '}
+              <PenIcon name="circle-check" />
             </span>
             Sharing on for {name}{item.disclosureVersion ? ` (${item.disclosureVersion})` : ''}.
           </p>
@@ -653,7 +658,7 @@ export function ChatConnectionSettings({ provider, active, generation, request }
               prefetch={false}
               onClick={() => { if (validProvider) rememberReturnProvider(validProvider); }}
             >
-              Back to Connections
+              <PenIcon name="arrow-left" />Back to Connections
             </Link>
           </div>
         </section>

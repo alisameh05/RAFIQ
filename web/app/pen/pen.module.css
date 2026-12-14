@@ -154,3 +154,12 @@
 @media (prefers-reduced-motion: reduce) {
   .shimmer::after, .beam::before { animation: none !important; }
 }
+
+.icon { flex: none; display: inline-block; vertical-align: middle; }
+.disclosureSummary { list-style: none; cursor: pointer; }
+.disclosureSummary::-webkit-details-marker { display: none; }
+.chevron { display: inline-flex; flex: none; transition: transform .16s ease-out; }
+:is([aria-expanded=true], details[open] > summary) > .chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) {
+  .chevron { transition: none; }
+}

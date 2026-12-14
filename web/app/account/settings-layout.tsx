@@ -1,9 +1,10 @@
 import Link from 'next/link';
 import type { ReactNode, Ref } from 'react';
 import { privatePath, privateTitles } from '../account-entry/return';
-import { AnimatedTabs, RafiqLogo } from '../pen';
+import { AnimatedTabs, PenIcon, RafiqLogo, type PenIconName } from '../pen';
 import './settings.css';
 import './driver-workspace.css';
+import './connections.css';
 
 type WorkspaceSection = 'sessions' | 'clips' | 'analysis' | 'overview' | 'reports' | 'report';
 type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | 'connections' | 'chat-connection' | 'chat' | 'mcp-authorize' | WorkspaceSection;
@@ -35,25 +36,26 @@ export function DriverNavigation({ current }: { current: 'dashboard' | Workspace
   </nav>;
 }
 
+const settingsLinks: [Exclude<Section, WorkspaceSection | 'chat-connection' | 'chat' | 'mcp-authorize'>, string, PenIconName][] = [
+  ['profile', 'Profile', 'user'],
+  ['monitoring', 'Monitoring', 'activity'],
+  ['emergency-contacts', 'Emergency contacts', 'contact'],
+  ['privacy', 'Privacy', 'shield'],
+  ['connections', 'Connections', 'link'],
+];
+
 function SettingsLinks({ current }: { current: Exclude<Section, WorkspaceSection> }) {
+  const active = current === 'chat-connection' || current === 'chat' ? 'connections' : current;
   return <nav aria-label="Settings">
-    <Link href={privatePath('profile')} prefetch={false}
-      aria-current={current === 'profile' ? 'page' : undefined}>Profile</Link>
-    <Link href={privatePath('monitoring')} prefetch={false}
-      aria-current={current === 'monitoring' ? 'page' : undefined}>Monitoring</Link>
-    <Link href={privatePath('emergency-contacts')} prefetch={false}
-      aria-current={current === 'emergency-contacts' ? 'page' : undefined}>Emergency contacts</Link>
-    <Link href={privatePath('privacy')} prefetch={false}
-      aria-current={current === 'privacy' ? 'page' : undefined}>Privacy</Link>
-    <Link href={privatePath('connections')} prefetch={false}
-      aria-current={current === 'connections' || current === 'chat-connection' || current === 'chat' ? 'page' : undefined}>Connections</Link>
+    {settingsLinks.map(([key, label, icon]) => <Link key={key} href={privatePath(key)} prefetch={false}
+      aria-current={active === key ? 'page' : undefined}><PenIcon name={icon} size={18} />{label}</Link>)}
   </nav>;
 }
 
-// D24 opens from an external client, so it carries only the compact identity header from sign-in.
+// D24 opens from an external client, so it carries only the compact identity header (E6xoN) from sign-in.
 function CompactIdentityHeader({ accountEmail }: { accountEmail?: string }) {
-  return <header className="driver-identity" aria-label="Signed-in account">
-    <span className="driver-identity-brand">RAFIQ</span>
+  return <header className="driver-identity rafiq-theme" aria-label="Signed-in account">
+    <span className="driver-identity-brand"><span aria-hidden="true"><RafiqLogo variant="static" /></span><span className="sr-only">RAFIQ</span></span>
     {accountEmail && <span className="driver-identity-email">{accountEmail}</span>}
   </header>;
 }
@@ -70,17 +72,27 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
     || current === 'reports' || current === 'report' || current === 'mcp-authorize';
   const selectorLabel = privateTitles[current === 'chat-connection' || current === 'chat' ? 'connections' : current];
   const compact = current === 'mcp-authorize';
+  const penShell = current === 'connections' || current === 'chat-connection' || current === 'chat';
   return <>
     {compact ? <CompactIdentityHeader accountEmail={accountEmail} /> : <>
       <a className="driver-skip" href="#driver-content">Skip to content</a>
       <DriverNavigation current={workspace ? current : 'settings'} />
     </>}
     <div className={current === 'overview' ? 'driver-layout driver-layout-overview'
-      : current === 'analysis' ? 'driver-layout driver-layout-analysis' : 'driver-layout'}>
+      : current === 'analysis' ? 'driver-layout driver-layout-analysis'
+        : penShell || compact
+          ? 'driver-layout driver-layout-connections rafiq-theme' : 'driver-layout'}>
       {!workspace && <>
-        <div className="settings-navigation"><SettingsLinks current={current} /></div>
+        <div className="settings-navigation">
+          {penShell && <p className="settings-navigation-title">Settings</p>}
+          <SettingsLinks current={current} />
+        </div>
         <details className="settings-selector">
-          <summary>Settings · {selectorLabel}</summary>
+          <summary>{penShell ? <>
+            <PenIcon name="settings" size={18} /><span>Settings</span>
+            <span className="sr-only"> · </span><span>{selectorLabel}</span>
+            <span className="settings-selector-chevron"><PenIcon name="chevron-right" /></span>
+          </> : <>Settings · {selectorLabel}</>}</summary>
           <SettingsLinks current={current} />
         </details>
       </>}
