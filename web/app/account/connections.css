@@ -17,51 +17,6 @@
   gap: 72px;
 }
 .entry .driver-layout-connections:has(.temporary-chat-shell) { --connections-rail: 246px; }
-.entry .driver-layout-connections .settings-navigation nav { gap: 4px; }
-.entry .driver-layout-connections .settings-navigation-title {
-  margin: 0;
-  padding: 0 12px var(--rafiq-spacing-md);
-  color: var(--rafiq-ink);
-  font: 600 24px/1.32 var(--rafiq-font);
-}
-.entry .driver-layout-connections :is(.settings-navigation, .settings-selector) nav a {
-  gap: 12px;
-  min-height: 44px;
-  padding: 0 12px;
-  border-radius: var(--rafiq-radius-md);
-  color: var(--rafiq-stone);
-  font: 500 15px/1.32 var(--rafiq-font);
-  text-decoration: none;
-}
-.entry .driver-layout-connections :is(.settings-navigation, .settings-selector) nav a:hover { background: var(--rafiq-surface); }
-.entry .driver-layout-connections :is(.settings-navigation, .settings-selector) nav a[aria-current] {
-  background: var(--rafiq-surface-active);
-  color: var(--rafiq-ink);
-  font-weight: 500;
-  text-decoration: none;
-}
-.entry .driver-layout-connections .settings-selector {
-  border: 1px solid var(--rafiq-border);
-  border-radius: var(--rafiq-radius-md);
-  background: var(--rafiq-surface);
-}
-.entry .driver-layout-connections .settings-selector summary {
-  display: flex;
-  align-items: center;
-  gap: var(--rafiq-spacing-sm);
-  min-height: 44px;
-  padding: 0 12px;
-  color: var(--rafiq-stone);
-  font: 500 15px/1.32 var(--rafiq-font);
-  list-style: none;
-  cursor: pointer;
-}
-.entry .driver-layout-connections .settings-selector summary::-webkit-details-marker { display: none; }
-.entry .driver-layout-connections .settings-selector summary > span:nth-of-type(1) { flex: 1; }
-.entry .driver-layout-connections .settings-selector summary > span:nth-of-type(3) { color: var(--rafiq-ink); }
-.settings-selector-chevron { display: inline-flex; color: var(--rafiq-ink); transform: rotate(90deg); }
-.settings-selector[open] .settings-selector-chevron { transform: rotate(-90deg); }
-.entry .driver-layout-connections .settings-selector nav { padding: 0 4px var(--rafiq-spacing-sm); }
 .entry .driver-layout-connections .settings-content > h1 {
   margin: 0;
   color: var(--rafiq-ink);
@@ -725,3 +680,10 @@
 .entry .driver-layout-connections .mcp-consent-retry { display: grid; gap: var(--rafiq-spacing-xxs); }
 .entry .driver-layout-connections .mcp-consent-retry p { margin: 0; color: var(--rafiq-stone); font: 400 15px/1.4 var(--rafiq-font); }
 .entry .driver-layout-connections .mcp-consent-retry p:first-child { color: var(--rafiq-ink); font-weight: 600; }
+
+/* Pen disclosures in D23–D26 use the 16 px ink chevron-right (RcI4y, WkVM6). */
+.entry .driver-layout-connections :is(.mcp-detail-trigger, .connections-disclosure > summary, .chat-sessions-used > summary, .chat-scope-disclosure > summary) > svg:first-child {
+  width: 16px;
+  height: 16px;
+  color: var(--rafiq-ink);
+}

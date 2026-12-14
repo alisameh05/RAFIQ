@@ -12,7 +12,7 @@ import type { AppleLinkResult } from '../account-entry/apple-link-return';
 import { DriverProfile, type ProfileAccount } from './driver-profile';
 import { AnalysisNavigation, DriverNavigation, SettingsLayout } from './settings-layout';
 import { DashboardReview } from './dashboard-review';
-import { BlurText, PenIcon, ShimmerButton } from '../pen';
+import { Banner, BlurText, PenIcon, ShimmerButton } from '../pen';
 import { PersonalOverview } from './personal-overview';
 import { forgetOverviewReturn, pendingOverviewReturn } from './overview-contract';
 import { Benchmark } from './benchmark';
@@ -1027,8 +1027,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   }
 
   if (destination && isAnalysisEntry(destination) && (view === destination || view === 'checking' || view === 'unavailable')) {
-    return <div ref={panel} className="driver-private">
-      <SettingsLayout current="analysis" heading={heading}
+    return <div ref={panel} className="driver-private analysis-shell rafiq-theme">
+      <SettingsLayout current="analysis" heading={heading} showStart={view === destination}
         title={destination === 'what-if' && whatIfRunId ? 'What-If comparison' : privateTitles[destination]}>
         <AnalysisNavigation current={destination} />
         {view === 'what-if' && <WhatIfSources key={sessionId} sourceId={whatIfSourceId} runId={whatIfRunId}
@@ -1037,7 +1037,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           download={requestStudyDownload} />}
         {view === 'benchmark' && <Benchmark key={sessionId} releaseId={benchmarkReleaseId}
           request={requestSessionView} active={sessionReadsActive} generation={privateReadGeneration} />}
-        {view === 'analysis' && <p><Link href={privatePath('readiness')} prefetch={false}>Start session</Link></p>}
+        {view === 'analysis' && <p>Choose What-If, Experiment Studio, or Benchmark above to inspect validated analysis evidence.</p>}
         {view === 'checking' && <p role="status">Checking account status…</p>}
         {view === 'unavailable' && <><p role="alert">Couldn’t check account access.</p>
           <button type="button" onClick={retry}>Retry</button></>}
@@ -1157,8 +1157,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     && (view === destination || view === 'checking' || view === 'unavailable')) {
     const layoutCurrent = destination === 'mcp-authorize' ? 'mcp-authorize' : destination === 'report' ? 'report' : 'reports';
     return <div ref={panel} className="driver-private">
-      <SettingsLayout current={layoutCurrent} heading={heading} title={privateTitles[destination]}
-        accountEmail={destination === 'mcp-authorize' ? privacyEmail : undefined}>
+      <SettingsLayout current={layoutCurrent} heading={heading} title={privateTitles[destination]}>
         {view === 'mcp-authorize' && settingsAccountId ? (
           <McpAuthorization key={settingsAccountId + ':' + (mcpTicket ?? '')}
             ticket={mcpTicket} accountEmail={privacyEmail} request={requestSessionView} />
@@ -1200,7 +1199,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           : settingsAccountId ? <SessionHistory accountId={settingsAccountId} authorityId={sessionId}
             request={requestSessionView} active={sessionReadsActive} />
             : <p>Session history is currently unavailable.</p>}
-        <Link href={privatePath('profile')} prefetch={false}>Return to Profile</Link>
+        <Link className="pen-return-link" href={privatePath('profile')} prefetch={false}>Return to Profile</Link>
       </SettingsLayout>
     </div>;
   }
@@ -1210,11 +1209,14 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       <SettingsLayout current="profile" heading={heading}>
         {view === 'checking' ? <>
           <p role="status">Loading profile…</p>
-          <div className="profile-placeholders" aria-hidden="true"><span /><span /></div>
-        </> : <>
-          <p role="alert">Couldn’t load profile</p>
-          <button className="entry-action" type="button" onClick={retry}>Retry</button>
-        </>}
+          <div className="pen-profile-skeletons" aria-hidden="true">
+            <span className="pen-profile-skeleton-field" />
+            <span className="pen-profile-skeleton-line" />
+          </div>
+        </> : <div className="pen-alert-row">
+          <Banner warning>Couldn’t load profile</Banner>
+          <button className="pen-secondary-action" type="button" onClick={retry}>Retry</button>
+        </div>}
       </SettingsLayout>
     </div>;
   }
@@ -1246,9 +1248,11 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         ? historyBackHref() : undefined} />
   </div>;
 
-  if (view === 'accountDeleted') return <div ref={panel}>
-    <h1 ref={heading} tabIndex={-1}>Account access removed</h1>
-    <p>Retained copies are due for purge within 30 days. <Link href="/">Return to RAFIQ</Link></p>
+  if (view === 'accountDeleted') return <div ref={panel} className="rafiq-theme pen-deleted-shell">
+    <div className="pen-deleted-card">
+      <h1 ref={heading} tabIndex={-1}>Account access removed</h1>
+      <p>Retained copies are due for purge within 30 days. <Link className="pen-arrow-link" href="/">Return to RAFIQ</Link></p>
+    </div>
   </div>;
 
   return (

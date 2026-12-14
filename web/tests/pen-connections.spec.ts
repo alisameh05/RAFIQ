@@ -122,7 +122,10 @@ test('D23 Connections matches the Pen shell, grant rows, gallery cards and provi
   await expect(page.getByRole('heading', { name: 'Connections', level: 1 })).toBeVisible();
 
   const settings = page.getByRole('navigation', { name: 'Settings' }).first();
-  await expect(settings.getByRole('link', { name: 'Connections' })).toHaveCSS('background-color', rgb.active);
+  // Unified Settings shell (#205): the AnimatedTabs pill marks Connections as the current destination.
+  const current = settings.getByRole('link', { name: 'Connections' });
+  await expect(current).toHaveAttribute('aria-current', 'page');
+  await expect(current.locator('span[class*="pill"]')).toHaveCSS('background-color', rgb.active);
   await expect(page.getByRole('heading', { name: 'Connections', level: 1 })).toHaveCSS('font-size', '48px');
   await expect(page.getByRole('button', { name: 'Back', exact: true })).toHaveCSS('min-height', '44px');
 
@@ -278,7 +281,7 @@ test('D24 unknown outcome, resolving, retry and failed return keep the decision 
   const read = page.getByRole('checkbox', { name: 'Read driving data' });
   await read.check();
   await page.getByRole('button', { name: 'Allow selected' }).click();
-  await expect(page.getByRole('alert')).toContainText('Couldn’t save your decision');
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('Couldn’t save your decision');
   await page.getByRole('button', { name: 'Check decision status' }).click();
 
   // O2nKF: resolving an unknown outcome disables both decisions.
@@ -299,7 +302,7 @@ test('D24 unknown outcome, resolving, retry and failed return keep the decision 
   // l3FNR: a failed handoff keeps the confirmed outcome and never asks for the grant again.
   await page.getByRole('button', { name: 'Return to ' + longClient }).click();
   await expect(page.getByRole('heading', { name: 'Couldn’t return to ' + longClient, level: 3 })).toBeVisible();
-  await expect(page.getByRole('alert')).toHaveText('Your decision was saved. Try returning to the client again.');
+  await expect(page.getByRole('main').getByRole('alert')).toHaveText('Your decision was saved. Try returning to the client again.');
   await expect(page.getByText('Approved for this request')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Return to ' + longClient })).toBeVisible();
 });

@@ -4,6 +4,8 @@ import { useClerk, useReverification, useUser } from '@clerk/nextjs';
 import { isReverificationCancelledError } from '@clerk/nextjs/errors';
 import { useEffect, useRef, useState } from 'react';
 import { appleLinkAttemptKey, appleLinkCallback, type AppleLinkResult } from '../account-entry/apple-link-return';
+import { CompactArcLoader } from '../pen';
+import { CircleCheckIcon } from './pen-settings-icons';
 
 const feedback = {
   connected: 'Apple is connected to your RAFIQ account.',
@@ -80,15 +82,20 @@ export function AppleLink({ origin, result, recheck, busy }: {
   if (!origin && !showNotice) return null;
   return <section className="profile-row" aria-labelledby="apple-connection">
     <h2 id="apple-connection">Sign in with Apple</h2>
-    {showNotice && <p className="entry-notice" ref={message} id="apple-link-feedback"
-      role={notice === 'connected' ? 'status' : 'alert'} tabIndex={-1}>{feedback[notice]}</p>}
-    {origin && connected && !showNotice && <p>{feedback.connected}</p>}
+    {showNotice && <div className="pen-alert-row">
+      <p className={notice === 'connected' ? 'pen-status-inline' : undefined} data-tone={notice === 'connected' ? 'ok' : undefined}
+        ref={message} id="apple-link-feedback" role={notice === 'connected' ? 'status' : 'alert'} tabIndex={-1}>
+        {notice === 'connected' && <CircleCheckIcon />}{feedback[notice]}
+      </p>
+    </div>}
+    {origin && connected && !showNotice && <p className="pen-status-inline" data-tone="ok"><CircleCheckIcon />{feedback.connected}</p>}
     {origin && !connected && <div className="profile-actions">
-      <button className="entry-action entry-secondary" type="button" aria-disabled={pending || busy || !user}
+      <button className="pen-secondary-action" type="button" aria-disabled={pending || busy || !user}
         aria-describedby={showNotice ? 'apple-link-feedback' : undefined} onClick={() => void start()}>
+        {pending && <span className="pen-inline-loader" aria-hidden="true"><CompactArcLoader /></span>}
         Connect Apple
       </button>
-      <p className="profile-status" role="status">{pending && 'Opening Apple connection…'}</p>
+      <p className="pen-status-inline profile-status" role="status">{pending && 'Opening Apple connection…'}</p>
     </div>}
   </section>;
 }
