@@ -8,7 +8,7 @@ import { EntryField, EntryHeading, HandoffScanner, PasswordField, PrimaryAction 
 import { SocialAction, SocialChoices } from '../account-entry/social-action';
 import type { SocialResult } from '../account-entry/social-return';
 import { clerkAction, useEntryRequest } from '../account-entry/request';
-import { RestrictedAccountMessage } from '../account-entry/restricted-account';
+import { RestrictedAccount } from '../account-entry/guards';
 import { accountPath, signInPath, type EntryContext } from '../account-entry/return';
 import { VerifyEmail } from '../account-entry/verify-email';
 import { RecoverAccess } from './recover-access';
@@ -124,16 +124,11 @@ function PasswordSignIn({ signIn, entry, comparison, registrationOpen, supportCo
     });
   }
 
-  if (restricted) return <>
-    <div className="pen-entry-intro"><EntryHeading ref={restrictionHeading}>Account restricted</EntryHeading></div>
-    <div className="pen-entry-guidance"><RestrictedAccountMessage supportContact={supportContact} /></div>
-    <div className="pen-entry-actions pen-entry-footer">
-      <button className="entry-action pen-entry-primary" onClick={() => {
-        focusAddress.current = true;
-        setRestricted(false);
-      }}>Sign in</button>
-    </div>
-  </>;
+  if (restricted) return <RestrictedAccount context="signIn" heading={restrictionHeading}
+    supportContact={supportContact} signIn={() => {
+      focusAddress.current = true;
+      setRestricted(false);
+    }} />;
 
   if (challenge) return <>
     <VerifyEmail address={challenge}

@@ -1,0 +1,163 @@
+/* The guard takes the whole entry surface only while its account gate is active. */
+:global(.entry):has(.guard) {
+  padding: 0;
+  position: relative;
+  --guard-inset: clamp(var(--rafiq-spacing-md), 4vw, 44px);
+}
+:global(.entry):has(.guard),
+:global(.entry):has(.guard) :global(.entry-main) {
+  color: var(--rafiq-ink);
+  background: var(--rafiq-canvas);
+  font-family: var(--rafiq-font);
+}
+:global(.entry):has(.guard) :global(.entry-main) {
+  max-width: none;
+  margin: 0;
+}
+:global(.entry):has(.guard) :global(.entry-header) {
+  display: flex;
+  align-items: center;
+  max-width: none;
+  padding: 12px var(--guard-inset);
+  border-bottom: 1px solid var(--rafiq-border);
+}
+:global(.entry):has(.guard) :global(.entry-wordmark) {
+  width: min(236px, calc(100% - 112px));
+  font-size: 0;
+}
+:global(.entry):has(.guard) :global(.entry-wordmark) svg {
+  display: block;
+  width: 100%;
+  height: 56px;
+}
+:global(.entry):has(.guard) :focus-visible {
+  outline: 3px solid var(--rafiq-cyan);
+  outline-offset: 3px;
+}
+
+.guard .exit {
+  position: absolute;
+  inset: 16px var(--guard-inset) auto auto;
+  background: var(--rafiq-surface-alt);
+  border-color: var(--rafiq-border-strong);
+  color: var(--rafiq-ink);
+}
+
+.document, .restriction, .unavailable {
+  display: flex;
+  flex-direction: column;
+  margin-inline: auto;
+  font-size: 1.125rem;
+  line-height: 1.5;
+  gap: 32px;
+  min-width: 0;
+}
+.document {
+  max-width: 744px;
+  padding: 52px var(--rafiq-spacing-xl) 64px;
+}
+.restriction {
+  max-width: 720px;
+  padding: 60px 28px 48px;
+}
+.unavailable {
+  padding: 44px;
+  min-height: calc(100svh - 81px);
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: var(--rafiq-spacing-xl);
+  font-size: 1rem;
+}
+.guard :is(h1, h2, p, label, section, form) {
+  margin: 0;
+}
+.guard h1 {
+  font-size: 3.25rem;
+  letter-spacing: -.04em;
+  text-wrap: balance;
+}
+.guard .document h1 { font-size: 2.5rem; }
+.guard h2 {
+  font-size: 1.5rem;
+  line-height: 1.25;
+  letter-spacing: -.02em;
+}
+.guard p {
+  color: var(--rafiq-stone);
+}
+.document .version {
+  font-size: 1rem;
+  margin-top: -24px;
+}
+.guard section, .decision {
+  display: grid;
+  gap: var(--rafiq-spacing-sm);
+}
+.guard .restriction section, .decision {
+  gap: 12px;
+}
+.guard .restriction h2 {
+  font-size: 1.375rem;
+}
+.guard .restriction a {
+  color: var(--rafiq-cyan-soft);
+  width: fit-content;
+  font-size: 1.25rem;
+}
+.guard .unavailable a + a { color: var(--rafiq-cyan-soft); }
+.guard .unavailable a {
+  color: var(--rafiq-canvas);
+}
+.document form, .decision {
+  padding-block-start: 32px;
+  border-top: 1px solid var(--rafiq-border);
+}
+.document form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 32px;
+}
+.decision {
+  justify-items: start;
+}
+.guard label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  cursor: pointer;
+  font-weight: 500;
+}
+.guard input {
+  margin: 0;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  accent-color: var(--rafiq-cyan);
+}
+.guard :is(button, .unavailable a) {
+  min-height: 48px;
+  width: fit-content;
+}
+.guard button[aria-disabled="true"] {
+  cursor: default;
+}
+.guard button[aria-disabled="true"]::after { animation: none; display: none; }
+.guard p:empty { display: none; }
+
+@media (max-width: 44rem) {
+  .document, .restriction, .unavailable {
+    font-size: 1rem;
+    padding: 32px var(--rafiq-spacing-md) 40px;
+    gap: var(--rafiq-spacing-xl);
+  }
+  .document form { gap: var(--rafiq-spacing-xl); }
+  .document .version { margin-top: -16px; font-size: .9375rem; }
+  .guard .document h1 { font-size: 2rem; }
+  .guard .restriction h1 { font-size: 1.75rem; }
+  .guard .unavailable h1 { font-size: 2.25rem; }
+  .guard h2, .guard .restriction h2 { font-size: 1.25rem; }
+  .guard .restriction a { font-size: 1.0625rem; }
+  .guard .decision button { width: 100%; }
+}

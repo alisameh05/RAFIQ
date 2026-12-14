@@ -47,14 +47,16 @@ export function ReportDetail({
   generation,
   request,
   download,
+  onUnavailable,
 }: {
+  onUnavailable: () => void;
   reportId?: string;
   active: boolean;
   generation: number;
   request: GateRequest;
   download: (path: string, signal: AbortSignal, format: ExportFormat) => Promise<Blob>;
 }) {
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'expired' | 'withdrawn' | 'unavailable' | 'error'>('loading');
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'expired' | 'withdrawn' | 'error'>('loading');
   const [snapshot, setSnapshot] = useState<ReportSnapshot | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [exportsState, setExportsState] = useState<Record<ExportFormat, FormatUiState>>(INITIAL_EXPORT_STATE);
@@ -89,7 +91,7 @@ export function ReportDetail({
 
   const loadSnapshot = useEffectEvent(async (signal: AbortSignal) => {
     if (!reportId) {
-      setPhase('unavailable');
+      onUnavailable();
       return;
     }
     setPhase('loading');
@@ -107,7 +109,7 @@ export function ReportDetail({
       if (error instanceof GateProblem) {
         if (error.code === 'report_expired') setPhase('expired');
         else if (error.code === 'report_withdrawn') setPhase('withdrawn');
-        else if (error.status === 404) setPhase('unavailable');
+        else if (error.status === 404 || error.code === 'resource_unavailable') onUnavailable();
         else setPhase('error');
       } else {
         setPhase('error');
@@ -127,7 +129,7 @@ export function ReportDetail({
   }, [active, generation, reportId, retryTick]);
 
   useEffect(() => {
-    if (phase === 'expired' || phase === 'withdrawn' || phase === 'unavailable') {
+    if (phase === 'expired' || phase === 'withdrawn') {
       stateHeadingRef.current?.focus();
     }
   }, [phase]);
@@ -337,21 +339,15 @@ export function ReportDetail({
     );
   }
 
-  if (phase === 'expired' || phase === 'withdrawn' || phase === 'unavailable') {
-    const headingText = phase === 'expired'
-      ? 'Report expired'
-      : phase === 'withdrawn'
-        ? 'Report withdrawn'
-        : 'This item is unavailable.';
+  if (phase === 'expired' || phase === 'withdrawn') {
+    const headingText = phase === 'expired' ? 'Report expired' : 'Report withdrawn';
     return (
       <section className="connections-card" aria-labelledby="report-terminal-heading">
         <h2 id="report-terminal-heading" ref={stateHeadingRef} tabIndex={-1}>{headingText}</h2>
         <p>
           {phase === 'withdrawn'
             ? 'A required source was deleted or expired. Ask your external agent to create a new report using available sources.'
-            : phase === 'expired'
-              ? 'Hosted access ended for this report. Ask your external agent to request a new report using eligible sources.'
-              : 'Return to Reports to see the reports available to you.'}
+            : 'Hosted access ended for this report. Ask your external agent to request a new report using eligible sources.'}
         </p>
         <div className="connections-actions">
           <Link href={privatePath('reports')} prefetch={false}>Back to reports</Link>

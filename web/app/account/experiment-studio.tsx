@@ -2,6 +2,10 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Fragment, useEffect, useEffectEvent, useRef, useState } from 'react';
+import {
+  AnimatedDisclosure, Badge, Banner, BorderBeamCard, CompactArcLoader, DataTable,
+  FaceScannerLoader, MagneticButton, ShimmerButton, Skeleton, SpotlightCard, StaggerList,
+} from '../pen';
 import { canRetryRead, GateProblem, retryAfterTime, type GateDownload, type GateRequest } from './session-contract';
 import { studyAggregateName } from './study-export-contract';
 import './experiment-studio.css';
@@ -18,6 +22,7 @@ const studyMethods = {
     outcome: 'Compare the mean of each participant’s incident rate in the second condition minus their rate in the first condition.',
     requirement: `Inference requires at least ${minimum} complete eligible pairs.`,
     interval: '95% paired bootstrap percentile interval · 10,000 draws · Seed 20261120.',
+    seed: 'Seed 20261120',
   },
   fishersExact: {
     label: 'Two-sided Fisher’s exact test',
@@ -26,6 +31,7 @@ const studyMethods = {
     outcome: 'Compare the share of participants with at least one incident. Each group has different participants.',
     requirement: `Inference requires at least ${minimum} eligible participants per arm.`,
     interval: '95% Wilson interval for each arm’s proportion.',
+    seed: null,
   },
 };
 const formatPercent = new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 6 }).format;
@@ -81,6 +87,35 @@ type Page<T> = { items: T[]; nextCursor: string | null };
 type Load<T> = { state: 'loading' } | { state: 'ready'; value: T } | { state: 'error'; retryable: boolean };
 const statusLabel = { queued: 'Queued', processing: 'Processing', ready: 'Ready', failed: 'Failed' };
 
+function jobTone(state: StudyRun['job']['state']): 'lime' | 'info' | 'warning' {
+  if (state === 'ready') return 'lime';
+  if (state === 'failed') return 'warning';
+  return 'info';
+}
+
+function JobIcon({ state }: { state: StudyRun['job']['state'] }) {
+  if (state === 'ready') {
+    return <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="10" /><path d="m9 12 2 2 4-4" />
+    </svg>;
+  }
+  if (state === 'failed') {
+    return <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="10" /><path d="M12 8v4M12 16h.01" />
+    </svg>;
+  }
+  return <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" />
+  </svg>;
+}
+
+function SelectChevron() {
+  return <svg className="studio-select-chevron" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="m6 9 6 6 6-6" />
+  </svg>;
+}
+
 function useStudyPages<T>(path: string, active: boolean, request: GateRequest) {
   const [load, setLoad] = useState<Load<Page<T>>>({ state: 'loading' });
   const [query, setQuery] = useState<{ cursor?: string }>({});
@@ -126,9 +161,11 @@ function useStudyPages<T>(path: string, active: boolean, request: GateRequest) {
 }
 
 function pageFailure(retryable: boolean, kind: 'datasets' | 'history', retry: () => void) {
-  return <div>
-    <p role="alert">{kind === 'datasets' ? 'Study datasets are unavailable.' : 'Saved studies are unavailable.'}</p>
-    {retryable && <button type="button" onClick={retry}>Retry {kind}</button>}
+  return <div className="studio-banner">
+    <Banner warning>{kind === 'datasets' ? 'Study datasets are unavailable.' : 'Saved studies are unavailable.'}</Banner>
+    {retryable && <div className="studio-actions">
+      <MagneticButton className="studio-secondary-action" onClick={retry}>Retry {kind}</MagneticButton>
+    </div>}
   </div>;
 }
 
@@ -271,111 +308,169 @@ export function ExperimentStudio({ active, request, download }: { active: boolea
     router.push(studio, { scroll: false });
   }} />;
 
-  return <div className="studio-workspace">
-    <section aria-labelledby="study-setup-heading">
-      <h2 id="study-setup-heading">Study setup</h2>
-      <p role="status">{message}</p>
-      {catalog.load.state === 'loading' && <p role="status">Loading study datasets…</p>}
-      {catalog.load.state === 'error' && pageFailure(catalog.load.retryable, 'datasets', catalog.reload)}
-      {catalog.load.state === 'ready' && (catalog.load.value.items.length ? (
-        <form className="studio-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-          <label htmlFor="study-dataset">Dataset</label>
-          <select id="study-dataset" value={datasetId} disabled={submitting} onChange={(event) => {
-            setDatasetId(event.target.value);
-            setFirst('');
-            setSecond('');
-            setMessage(event.target.value ? 'Choose both conditions for this dataset.' : '');
-          }}>
-            <option value="">Choose a dataset</option>
-            {catalog.load.value.items.map((item) => <option key={item.datasetId} value={item.datasetId}>
-              {item.name}
-            </option>)}
-          </select>
-          {dataset && method && <>
-            <dl className="studio-facts">
-              <div><dt>Dataset revision</dt><dd>{dataset.version}</dd></div>
-              <div><dt>Design</dt><dd>{method.design} · Synthetic fixture</dd></div>
-              <div><dt>Observation unit</dt><dd>{method.unit}</dd></div>
-            </dl>
-            <fieldset aria-describedby={duplicates ? 'study-condition-error' : undefined} disabled={submitting}>
-              <legend>{dataset.methods[0] === 'fishersExact' ? 'Study arms in comparison order' : 'Conditions in comparison order'}</legend>
-              <div className="studio-conditions">
-                <label>First condition
-                  <select value={first} onChange={(event) => { setFirst(event.target.value); setMessage(''); }}>
-                    <option value="">Choose first condition</option>
-                    {dataset.conditions.map((condition) => <option key={condition.conditionId} value={condition.conditionId}>
-                      {condition.label}
-                    </option>)}
-                  </select>
-                </label>
-                <label>Second condition
-                  <select value={second} onChange={(event) => { setSecond(event.target.value); setMessage(''); }}>
-                    <option value="">Choose second condition</option>
-                    {dataset.conditions.map((condition) => <option key={condition.conditionId} value={condition.conditionId}>
-                      {condition.label}
-                    </option>)}
-                  </select>
-                </label>
-              </div>
-              {duplicates && <p id="study-condition-error" role="alert">Choose two distinct conditions.</p>}
-            </fieldset>
-            <p>{method.outcome}</p>
-            <p>Exploratory · α = 0.05</p>
-            <MethodDetails method={dataset.methods[0]} />
-          </>}
-          <button className="entry-action" id="study-submit" disabled={!dataset || !first || !second || duplicates || submitting}>
-            {operation === 'submit' ? 'Submitting…' : 'Run study'}
-          </button>
-        </form>
-      ) : <p>No study datasets are available.</p>)}
-      {catalog.load.state === 'ready' && catalog.load.value.nextCursor && <button type="button" onClick={catalog.more}
-        disabled={catalog.loadingMore}>Load more datasets</button>}
-    </section>
-    <section aria-labelledby="study-history-heading">
-      <h2 id="study-history-heading">Saved studies</h2>
-      {history.load.state === 'loading' && <p role="status">Loading saved studies…</p>}
-      {history.load.state === 'error' && pageFailure(history.load.retryable, 'history', history.reload)}
-      {history.load.state === 'ready' && (history.load.value.items.length
-        ? <ul className="studio-history">{history.load.value.items.map((run) => {
-          const id = 'study-open-' + run.job.jobId;
-          return <li key={run.job.jobId}>
-            <h3>{run.acceptedInputs.datasetName}</h3>
-            <p>{run.acceptedInputs.version} · {run.acceptedInputs.conditions.map((condition) => condition.label).join(' → ')}</p>
-            <p>{studyMethods[run.acceptedInputs.method].label} · {formatDate(run.createdAt)}</p>
-            <p>{statusLabel[run.job.state]}</p>
-            <div className="studio-actions">
-              <button id={id} type="button" onClick={() => open(run.job.jobId, id)} disabled={submitting}>Open study</button>
-              <button type="button" onClick={() => requestSavedSetup(run)} disabled={submitting}>Use saved setup</button>
+  return <div className="studio-shell">
+    <p className="studio-subtitle">Compare two conditions in an approved study dataset.</p>
+    <hr className="studio-divider" />
+    <div className="studio-workspace">
+      <section aria-labelledby="study-setup-heading">
+        <h2 id="study-setup-heading" className="studio-section-heading">Study setup</h2>
+        <p role="status" className="studio-status-message">{message}</p>
+        {catalog.load.state === 'loading' && <div className="studio-skeletons">
+          <p role="status">Loading study datasets…</p>
+          <Skeleton className="studio-skeleton-line" />
+          <Skeleton className="studio-skeleton-short" />
+        </div>}
+        {catalog.load.state === 'error' && pageFailure(catalog.load.retryable, 'datasets', catalog.reload)}
+        {catalog.load.state === 'ready' && (catalog.load.value.items.length ? (
+          <form className="studio-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+            <label htmlFor="study-dataset">Dataset</label>
+            <div className="studio-select-wrap">
+              <select id="study-dataset" value={datasetId} disabled={submitting} onChange={(event) => {
+                setDatasetId(event.target.value);
+                setFirst('');
+                setSecond('');
+                setMessage(event.target.value ? 'Choose both conditions for this dataset.' : '');
+              }}>
+                <option value="">Choose a dataset</option>
+                {catalog.load.value.items.map((item) => <option key={item.datasetId} value={item.datasetId}>
+                  {item.name}
+                </option>)}
+              </select>
+              <SelectChevron />
             </div>
-          </li>;
-        })}</ul> : <p>No saved studies.</p>)}
-      {history.load.state === 'ready' && history.load.value.nextCursor && <button type="button" onClick={history.more}
-        disabled={history.loadingMore}>Load more studies</button>}
-    </section>
+            {dataset && method && <>
+              <div className="studio-meta-bar">
+                <div className="studio-badges">
+                  <Badge tone="info">{method.design}</Badge>
+                  <Badge tone="neutral">{dataset.version}</Badge>
+                  {method.seed && <Badge tone="neutral">{method.seed}</Badge>}
+                </div>
+                <dl className="studio-facts">
+                  <div><dt>Dataset revision</dt><dd>{dataset.version}</dd></div>
+                  <div><dt>Design</dt><dd>{method.design} · Synthetic fixture</dd></div>
+                  <div><dt>Observation unit</dt><dd>{method.unit}</dd></div>
+                </dl>
+              </div>
+              <fieldset aria-describedby={duplicates ? 'study-condition-error' : undefined} disabled={submitting}>
+                <legend>{dataset.methods[0] === 'fishersExact' ? 'Study arms in comparison order' : 'Conditions in comparison order'}</legend>
+                <div className="studio-conditions">
+                  <label>First condition
+                    <span className="studio-select-wrap">
+                      <select value={first} onChange={(event) => { setFirst(event.target.value); setMessage(''); }}>
+                        <option value="">Choose first condition</option>
+                        {dataset.conditions.map((condition) => <option key={condition.conditionId} value={condition.conditionId}>
+                          {condition.label}
+                        </option>)}
+                      </select>
+                      <SelectChevron />
+                    </span>
+                  </label>
+                  <label>Second condition
+                    <span className="studio-select-wrap">
+                      <select value={second} onChange={(event) => { setSecond(event.target.value); setMessage(''); }}>
+                        <option value="">Choose second condition</option>
+                        {dataset.conditions.map((condition) => <option key={condition.conditionId} value={condition.conditionId}>
+                          {condition.label}
+                        </option>)}
+                      </select>
+                      <SelectChevron />
+                    </span>
+                  </label>
+                </div>
+                {duplicates && <Banner warning id="study-condition-error">Choose two distinct conditions.</Banner>}
+              </fieldset>
+              <hr className="studio-divider" />
+              <div className="studio-outcome">
+                <p>{method.outcome}</p>
+                <div className="studio-badges">
+                  <Badge tone="neutral">Exploratory · α = 0.05</Badge>
+                </div>
+                <MethodDetails method={dataset.methods[0]} />
+              </div>
+            </>}
+            <div className="studio-actions">
+              <ShimmerButton type="submit" className="studio-primary-action" id="study-submit"
+                disabled={!dataset || !first || !second || duplicates || submitting}>
+                {operation === 'submit' ? 'Submitting…' : 'Run study'}
+              </ShimmerButton>
+              <CompactArcLoader active={submitting} label={operation === 'submit' ? 'Submitting study' : 'Loading saved setup'} />
+            </div>
+          </form>
+        ) : <p className="studio-status-message">No study datasets are available.</p>)}
+        {catalog.load.state === 'ready' && catalog.load.value.nextCursor && <div className="studio-actions">
+          <MagneticButton className="studio-secondary-action" onClick={catalog.more} disabled={catalog.loadingMore}>
+            Load more datasets
+          </MagneticButton>
+          <CompactArcLoader active={catalog.loadingMore} label="Loading more datasets" />
+        </div>}
+      </section>
+
+      <section aria-labelledby="study-history-heading">
+        <SpotlightCard className="studio-history-panel">
+          <h2 id="study-history-heading" className="studio-section-heading">Saved studies</h2>
+          {history.load.state === 'loading' && <div className="studio-skeletons">
+            <p role="status">Loading saved studies…</p>
+            <Skeleton className="studio-skeleton-line" />
+            <Skeleton className="studio-skeleton-short" />
+          </div>}
+          {history.load.state === 'error' && pageFailure(history.load.retryable, 'history', history.reload)}
+          {history.load.state === 'ready' && (history.load.value.items.length
+            ? <StaggerList className="studio-history">{history.load.value.items.map((run) => {
+              const id = 'study-open-' + run.job.jobId;
+              return <div key={run.job.jobId} className="studio-history-item">
+                <h3>{run.acceptedInputs.datasetName}</h3>
+                <p>{run.acceptedInputs.version} · {run.acceptedInputs.conditions.map((condition) => condition.label).join(' → ')}</p>
+                <p>{studyMethods[run.acceptedInputs.method].label} · {formatDate(run.createdAt)}</p>
+                <div className="studio-badges">
+                  <Badge tone={jobTone(run.job.state)}>
+                    <JobIcon state={run.job.state} />{statusLabel[run.job.state]}
+                  </Badge>
+                </div>
+                <div className="studio-actions">
+                  <MagneticButton id={id} className="studio-secondary-action" onClick={() => open(run.job.jobId, id)} disabled={submitting}>
+                    Open study
+                  </MagneticButton>
+                  <MagneticButton className="studio-secondary-action" onClick={() => requestSavedSetup(run)} disabled={submitting}>
+                    Use saved setup
+                  </MagneticButton>
+                </div>
+              </div>;
+            })}</StaggerList> : <p className="studio-status-message">No saved studies.</p>)}
+          {history.load.state === 'ready' && history.load.value.nextCursor && <div className="studio-actions">
+            <MagneticButton className="studio-secondary-action" onClick={history.more} disabled={history.loadingMore}>
+              Load more studies
+            </MagneticButton>
+            <CompactArcLoader active={history.loadingMore} label="Loading more studies" />
+          </div>}
+        </SpotlightCard>
+      </section>
+    </div>
+
     <dialog ref={confirmation} className="studio-dialog" aria-labelledby="study-replace">
       <h2 id="study-replace">Replace your current setup?</h2>
       <div className="studio-actions">
-        <button type="button" onClick={() => confirmation.current?.close()}>Keep editing</button>
-        <button type="button" onClick={() => {
+        <MagneticButton className="studio-secondary-action" onClick={() => confirmation.current?.close()}>Keep editing</MagneticButton>
+        <ShimmerButton className="studio-primary-action" onClick={() => {
           confirmation.current?.close();
           if (replacement) void loadSetup(replacement);
-        }}>Replace with saved setup</button>
+        }}>Replace with saved setup</ShimmerButton>
       </div>
     </dialog>
   </div>;
 }
 
+// Reusable Pen RcI4y (D15-C01 · Method details disclosure) shared by D14 & D15.
 function MethodDetails({ method, run }: { method: StudyMethod; run?: StudyRun }) {
   const details = studyMethods[method];
-  return <details key={method}>
-    <summary>Method details</summary>
+  return <AnimatedDisclosure key={method} label="Method details" chevron
+    triggerClassName="studio-disclosure-trigger" panelClassName="studio-disclosure-panel">
     <p>{details.label}. {details.requirement}</p>
     <p>{details.interval}</p>
     {run && <>
       <p>Method version {run.acceptedInputs.methodVersion} · Analysis version {run.acceptedInputs.analysisVersion}</p>
       {run.result && <p className="studio-revision">Input revision {run.result.provenance.inputRevision}</p>}
     </>}
-  </details>;
+  </AnimatedDisclosure>;
 }
 
 function StudyResult({ id, request, download, back }: {
@@ -425,28 +520,79 @@ function StudyResult({ id, request, download, back }: {
 
   const run = load.state === 'ready' ? load.value : null;
   const method = run ? studyMethods[run.acceptedInputs.method] : null;
+  const pendingJob = run?.job.state === 'queued' || run?.job.state === 'processing';
+
   return <section aria-labelledby="study-result-heading" className="studio-result">
-    <button type="button" onClick={back}>Back to Experiment Studio</button>
-    <h2 id="study-result-heading" ref={heading} tabIndex={-1}>Study result</h2>
-    {load.state === 'loading' && <p role="status">Loading result…</p>}
-    {load.state === 'error' && <>
-      <p role="alert">{load.retryable ? 'Couldn’t read the study result.' : 'This study is unavailable.'}</p>
-      {load.retryable && <button type="button" onClick={() => reload(false)}>Retry result read</button>}
-    </>}
+    <div className="studio-result-header">
+      <button type="button" className="studio-back-button" onClick={back}>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m12 19-7-7 7-7M19 12H5" />
+        </svg>Back to Experiment Studio
+      </button>
+      {run && <div className="studio-status-line">
+        <Badge tone={jobTone(run.job.state)}>
+          <JobIcon state={run.job.state} />
+          <span role="status">{statusLabel[run.job.state]}</span>
+        </Badge>
+      </div>}
+      <h2 id="study-result-heading" ref={heading} tabIndex={-1} className="studio-result-heading">Study result</h2>
+    </div>
+
+    {load.state === 'loading' && <SpotlightCard className="studio-provenance-card">
+      <div className="studio-skeletons">
+        <p role="status">Loading result…</p>
+        <Skeleton className="studio-skeleton-line" />
+        <Skeleton className="studio-skeleton-short" />
+      </div>
+    </SpotlightCard>}
+
+    {load.state === 'error' && <div className="studio-banner">
+      <Banner warning>{load.retryable ? 'Couldn’t read the study result.' : 'This study is unavailable.'}</Banner>
+      {load.retryable && <div className="studio-actions">
+        <MagneticButton className="studio-secondary-action" onClick={() => reload(false)}>Retry result read</MagneticButton>
+      </div>}
+    </div>}
+
     {run && method && <>
-      <p role="status">{statusLabel[run.job.state]}</p>
-      <dl className="studio-facts">
-        <div><dt>Dataset</dt><dd>{run.acceptedInputs.datasetName} · {run.acceptedInputs.version}</dd></div>
-        <div><dt>Design</dt><dd>{method.design} · Synthetic fixture</dd></div>
-        <div><dt>Observation unit</dt><dd>{method.unit}</dd></div>
-        <div><dt>Analysis version</dt><dd>{run.acceptedInputs.analysisVersion}</dd></div>
-        <div><dt>Comparison</dt><dd>{run.acceptedInputs.method === 'fishersExact'
-          ? run.acceptedInputs.conditions.map((condition) => condition.label).join(' → ')
-          : run.acceptedInputs.conditions[1].label + ' minus ' + run.acceptedInputs.conditions[0].label}</dd></div>
-      </dl>
-      <p>{method.label} · Exploratory · α = 0.05</p>
-      {run.job.state === 'failed' && <p>The calculation was unavailable.</p>}
-      {run.retryable && <button type="button" onClick={() => reload(true)}>Retry calculation</button>}
+      {pendingJob && <div className="studio-loader-box">
+        <FaceScannerLoader active label="Running study calculation" />
+        <div className="studio-loader-copy">
+          <strong>{run.job.state === 'queued' ? 'Study queued for R worker' : 'Computing study statistics'}</strong>
+          <p>Validating eligibility, disclosure rules, and exact intervals from the immutable dataset snapshot.</p>
+        </div>
+      </div>}
+
+      <SpotlightCard className="studio-provenance-card">
+        <h3 className="studio-dataset-title">{run.acceptedInputs.datasetName}</h3>
+        <div className="studio-badges">
+          <Badge tone="info">{method.design}</Badge>
+          <Badge tone="neutral">Synthetic fixture</Badge>
+          <Badge tone="neutral">{run.acceptedInputs.analysisVersion}</Badge>
+          {method.seed && <Badge tone="neutral">{method.seed}</Badge>}
+        </div>
+        <dl className="studio-facts">
+          <div><dt>Dataset</dt><dd>{run.acceptedInputs.datasetName} · {run.acceptedInputs.version}</dd></div>
+          <div><dt>Design</dt><dd>{method.design} · Synthetic fixture</dd></div>
+          <div><dt>Observation unit</dt><dd>{method.unit}</dd></div>
+          <div><dt>Analysis version</dt><dd>{run.acceptedInputs.analysisVersion}</dd></div>
+          <div><dt>Comparison</dt><dd>{run.acceptedInputs.method === 'fishersExact'
+            ? run.acceptedInputs.conditions.map((condition) => condition.label).join(' → ')
+            : run.acceptedInputs.conditions[1].label + ' minus ' + run.acceptedInputs.conditions[0].label}</dd></div>
+        </dl>
+        <hr className="studio-divider" />
+        <p className="studio-method-summary">{method.label} · Exploratory · α = 0.05</p>
+      </SpotlightCard>
+
+      {run.job.state === 'failed' && <Banner warning role="note" className="studio-banner">
+        <p>The calculation was unavailable.</p>
+        {run.retryable && <div className="studio-actions">
+          <ShimmerButton className="studio-primary-action" onClick={() => reload(true)}>Retry calculation</ShimmerButton>
+        </div>}
+      </Banner>}
+      {run.job.state !== 'failed' && run.retryable && <div className="studio-actions">
+        <ShimmerButton className="studio-primary-action" onClick={() => reload(true)}>Retry calculation</ShimmerButton>
+      </div>}
+
       {run.result && <StudyEvidence run={run} />}
       <MethodDetails method={run.acceptedInputs.method} run={run} />
       {run.job.state === 'ready' && run.result && <StudyExport key={run.job.jobId} run={run} download={download}
@@ -510,10 +656,16 @@ function StudyExport({ run, download, onStudyUnavailable }: {
   };
   const blocked = !available || state === 'withheld' || state === 'notReady';
   const message = !available ? 'Aggregate downloads aren’t available yet.' : messages[state];
-  return <div>
-    <button type="button" id="study-export" aria-disabled={state === 'working' || blocked}
-      aria-describedby="study-export-status" onClick={() => { if (!blocked) void save(); }}>Export aggregate</button>
-    <p id="study-export-status" role="status">{message}</p>
+  return <div className="studio-export-block">
+    <div className="studio-export-row">
+      <button type="button" id="study-export" className="studio-export-btn"
+        aria-disabled={state === 'working' || blocked}
+        aria-describedby="study-export-status" onClick={() => { if (!blocked) void save(); }}>
+        Export aggregate
+      </button>
+      <CompactArcLoader active={state === 'working'} label="Preparing aggregate export" />
+    </div>
+    <p id="study-export-status" className="studio-export-status" role="status">{message}</p>
   </div>;
 }
 
@@ -527,49 +679,53 @@ function StudyEvidence({ run }: { run: StudyRun }) {
     ...group,
     label: run.acceptedInputs.conditions.find((condition) => condition.conditionId === group.conditionId)!.label,
   }));
+  const hasSuppressed = groups.some((group) => group.measure.status === 'suppressed');
+
   return <>
-    {paired && <IntervalPlot inference={paired} />}
-    {independent && inference && <ProportionPlot groups={groups} />}
-    {!inference && <p>{studyMethods[method].requirement} Available descriptive evidence appears below.</p>}
-    <div className="studio-table" role="region" aria-label="Exact study values" tabIndex={0}>
-      <table>
-        <caption>Study evidence</caption>
-        <thead><tr><th scope="col">Measure</th><th scope="col">Exact value</th><th scope="col">Sample</th></tr></thead>
-        <tbody>
-          {groups.map(({ conditionId, label, measure, interval, incidentParticipants }) => (
-            <Fragment key={conditionId}>
-              <tr>
-                <th scope="row">{label}{independent ? ' with at least one incident' : ' mean participant incident rate'}</th>
-                <td>{measure.status === 'suppressed' ? 'Hidden to protect participant privacy.'
-                  : independent ? formatPercent(measure.value) : measure.value + ' incidents per monitored hour'}</td>
-                <td>{measure.status === 'suppressed' ? 'Hidden' : independent
-                  ? `${incidentParticipants} of ${measure.sampleSize} participants` : measure.sampleSize + ' participants'}</td>
-              </tr>
-              {independent && inference && interval && measure.status === 'available' &&
-                <tr>
-                  <th scope="row">{label} 95% Wilson interval</th>
-                  <td>{formatPercent(interval.lower)} to {formatPercent(interval.upper)}</td>
-                  <td>{measure.sampleSize} participants</td>
-                </tr>}
-            </Fragment>
-          ))}
-          {paired && <>
-            <tr><th scope="row">Mean paired difference</th>
-              <td>{formatSigned(paired.estimate.value)} incidents per monitored hour</td>
-              <td>{paired.estimate.sampleSize} complete pairs</td></tr>
-            <tr><th scope="row">95% paired bootstrap interval</th>
-              <td>{formatSigned(paired.interval.lower)} to {formatSigned(paired.interval.upper)}</td>
-              <td>{paired.estimate.sampleSize} complete pairs</td></tr>
-            <tr><th scope="row">Permutation test p-value</th><td>{paired.pValue}</td>
-              <td>{paired.estimate.sampleSize} complete pairs</td></tr>
-          </>}
-          {independent && inference && <tr>
-            <th scope="row">Fisher’s exact test p-value</th><td>{inference.pValue}</td><td>Both arms</td>
-          </tr>}
-        </tbody>
-      </table>
-    </div>
-    {result.limitations.map((limitation) => <p key={limitation}>{limitation}</p>)}
+    {paired && <BorderBeamCard className="studio-plot-card"><IntervalPlot inference={paired} /></BorderBeamCard>}
+    {independent && inference && <BorderBeamCard className="studio-plot-card"><ProportionPlot groups={groups} /></BorderBeamCard>}
+    {!inference && <Banner tone="warning" role="note" className="studio-banner">
+      <p>{studyMethods[method].requirement} Available descriptive evidence appears below.</p>
+    </Banner>}
+    {hasSuppressed && <Banner tone="warning" role="note" className="studio-banner">
+      <p>Disclosure protection active: groups below the 10-participant minimum are redacted to protect participant privacy.</p>
+    </Banner>}
+    <DataTable caption="Study evidence" regionLabel="Exact study values" className="studio-table"
+      columns={['Measure', 'Exact value', 'Sample']}>
+      {groups.map(({ conditionId, label, measure, interval, incidentParticipants }) => (
+        <Fragment key={conditionId}>
+          <tr>
+            <th scope="row">{label}{independent ? ' with at least one incident' : ' mean participant incident rate'}</th>
+            <td>{measure.status === 'suppressed' ? 'Hidden to protect participant privacy.'
+              : independent ? formatPercent(measure.value) : measure.value + ' incidents per monitored hour'}</td>
+            <td>{measure.status === 'suppressed' ? 'Hidden' : independent
+              ? `${incidentParticipants} of ${measure.sampleSize} participants` : measure.sampleSize + ' participants'}</td>
+          </tr>
+          {independent && inference && interval && measure.status === 'available' &&
+            <tr>
+              <th scope="row">{label} 95% Wilson interval</th>
+              <td>{formatPercent(interval.lower)} to {formatPercent(interval.upper)}</td>
+              <td>{measure.sampleSize} participants</td>
+            </tr>}
+        </Fragment>
+      ))}
+      {paired && <>
+        <tr><th scope="row">Mean paired difference</th>
+          <td>{formatSigned(paired.estimate.value)} incidents per monitored hour</td>
+          <td>{paired.estimate.sampleSize} complete pairs</td></tr>
+        <tr><th scope="row">95% paired bootstrap interval</th>
+          <td>{formatSigned(paired.interval.lower)} to {formatSigned(paired.interval.upper)}</td>
+          <td>{paired.estimate.sampleSize} complete pairs</td></tr>
+        <tr><th scope="row">Permutation test p-value</th><td>{paired.pValue}</td>
+          <td>{paired.estimate.sampleSize} complete pairs</td></tr>
+      </>}
+      {independent && inference && <tr>
+        <th scope="row">Fisher’s exact test p-value</th><td>{inference.pValue}</td><td>Both arms</td>
+      </tr>}
+    </DataTable>
+    {result.limitations.length > 0 && <ul className="studio-limitations">
+      {result.limitations.map((limitation) => <li key={limitation}>{limitation}</li>)}
+    </ul>}
   </>;
 }
 
@@ -582,7 +738,7 @@ function ProportionPlot({ groups }: { groups: (Group & { label: string })[] }) {
       const bounds = `${formatPercent(interval.lower)} to ${formatPercent(interval.upper)}`;
       return <div key={conditionId} role="img"
         aria-label={`${label}, ${estimate}, ${incidentParticipants} of ${measure.sampleSize} participants; 95% Wilson interval ${bounds}`}>
-        <p aria-hidden="true">{label} · {estimate} · {bounds}</p>
+        <p className="studio-plot-arm-label" aria-hidden="true">{label} · {estimate} · {bounds}</p>
         <div className="studio-plot-axis" aria-hidden="true">
           <div className="studio-plot-interval" style={{
             left: formatPercent(interval.lower), width: formatPercent(interval.upper - interval.lower),

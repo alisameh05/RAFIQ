@@ -22,6 +22,10 @@ import {
 } from './session-emergency-review';
 import { parseReplaySource, replaySourcePath, whatIfSourceHref } from './what-if-contract';
 import reviewStyles from './session-behavior-analysis.module.css';
+import {
+  behaviorLabels, clampRange, elapsedExact, eventKey, eventLabel, eventNames, eventTime, timelineEvents,
+  type TimelineEvent, type TimelineRange,
+} from './session-timeline';
 import { SessionMetricCards } from './session-metrics';
 import {
   createIndexedDbPrivateStore, PrivateEvidenceReadError, privateStoreCallbacks,
@@ -31,24 +35,9 @@ import type {
   Detection, Incident, LocalItem, Measurement, ObservationInterval, Warning, WarningAcknowledgment,
 } from './local-records';
 
-type TimelineRange = { start: number; end: number };
-type TimelineEvent =
-  | { kind: 'incident'; item: Incident }
-  | { kind: 'warning'; item: Warning }
-  | { kind: 'emergency'; item: RecordedEmergency };
 type AnalyticsFailure = 'retryable' | 'unavailable' | null;
 const eventKinds = ['incident', 'warning', 'emergency'] as const;
 const eventMarks = { incident: 'I', warning: 'W', emergency: 'E' };
-const eventNames = { incident: 'Incident', warning: 'Warning', emergency: 'Emergency Mode' };
-
-const behaviorLabels: Record<string, string> = {
-  drowsiness: 'Drowsiness',
-  distraction: 'Distraction',
-  phoneUse: 'Phone use',
-  eating: 'Eating',
-  drinking: 'Drinking',
-};
-
 const metricTitles = [
   'Monitored time', 'Incidents', 'Time with detected behavior', 'Observation coverage', 'Warnings',
 ];
@@ -56,15 +45,6 @@ const metricTitles = [
 const unavailableEvidence: SessionEvidenceRead = {
   items: [], state: 'unavailable', unavailableRecords: 0, reason: 'no-local-records',
 };
-
-function elapsedExact(value: number) {
-  const milliseconds = Math.max(0, Math.round(value));
-  const hours = Math.floor(milliseconds / 3_600_000);
-  const minutes = Math.floor((milliseconds % 3_600_000) / 60_000);
-  const seconds = Math.floor((milliseconds % 60_000) / 1000);
-  const remainder = milliseconds % 1000;
-  return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(remainder).padStart(3, '0')}`;
-}
 
 function durationExact(value: number) {
   return `${(Math.max(0, value) / 1000).toFixed(3)} s`;
@@ -98,18 +78,6 @@ function localDateTime(value: string) {
   }).format(date);
 }
 
-function timelineEvents(items: LocalItem[], emergencies: RecordedEmergency[] = []): TimelineEvent[] {
-  const events: TimelineEvent[] = [
-    ...items.filter((item): item is Incident => item.kind === 'incident')
-      .map((item) => ({ kind: 'incident' as const, item })),
-    ...items.filter((item): item is Warning => item.kind === 'warning')
-      .map((item) => ({ kind: 'warning' as const, item })),
-    ...emergencies.map((item) => ({ kind: 'emergency' as const, item })),
-  ];
-  return events.sort((left, right) => eventTime(left) - eventTime(right)
-    || eventKey(left).localeCompare(eventKey(right)));
-}
-
 function placeTimelineMarkers(events: TimelineEvent[], range: TimelineRange | null) {
   const rows = new Map<string, number>();
   let totalRows = 0;
@@ -130,14 +98,6 @@ function placeTimelineMarkers(events: TimelineEvent[], range: TimelineRange | nu
   return { rows, totalRows };
 }
 
-function eventTime(event: TimelineEvent) {
-  return event.kind === 'incident' ? event.item.startMs : event.item.atMs;
-}
-
-function eventKey(event: TimelineEvent) {
-  return event.kind + ':' + event.item.itemId;
-}
-
 function requestedEvent() {
   const params = new URL(window.location.href).searchParams;
   for (const kind of eventKinds) {
@@ -154,27 +114,9 @@ function updateEventLink(event: TimelineEvent | null) {
   window.history.replaceState(window.history.state, '', url);
 }
 
-function eventLabel(event: TimelineEvent, items: LocalItem[]) {
-  if (event.kind === 'incident') return `Incident · ${elapsedExact(event.item.startMs)}`;
-  if (event.kind === 'emergency') return `Emergency Mode · ${emergencyLabel(event.item)}`;
-  const names = event.item.detectionIds.map((id) =>
-    items.find((item): item is Detection => item.kind === 'detection' && item.itemId === id))
-    .filter((item): item is Detection => item !== undefined)
-    .map((item) => behaviorLabels[item.behavior] ?? item.behavior);
-  const behaviorText = names.length ? names.join(' and ') : 'recorded behaviors unavailable';
-  const combined = event.item.detectionIds.length > 1 ? 'Combined warning' : 'Warning';
-  return `${combined}: ${behaviorText}`;
-}
-
 function selectedCenter(selected: TimelineEvent | null) {
   if (!selected) return null;
   return eventTime(selected);
-}
-
-function clampRange(start: number, width: number, domain: number): TimelineRange {
-  const boundedWidth = Math.min(Math.max(1, width), domain);
-  const boundedStart = Math.min(Math.max(0, start), Math.max(0, domain - boundedWidth));
-  return { start: Math.round(boundedStart), end: Math.round(boundedStart + boundedWidth) };
 }
 
 function intervalStyle(item: { startMs: number; endMs: number }, range: TimelineRange) {

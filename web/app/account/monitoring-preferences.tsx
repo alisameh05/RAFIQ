@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { privatePath } from '../account-entry/return';
+import { Banner, CompactArcLoader, ShimmerButton } from '../pen';
+import { CheckIcon, CircleCheckIcon, VideoIcon } from './pen-settings-icons';
 import type { RequestRecordingConsent } from './recording-consent';
 import { RecordingControls, useRecordingSettings } from './recording-settings';
 
@@ -110,10 +112,16 @@ function PreferencesRead({ request, resume = 0, children }: {
   }, [attempt, resume]);
 
   return <div ref={content} tabIndex={-1}>
-    {load === 'loading' ? <p role="status">Loading monitoring preferences…</p>
-      : load === 'failed' ? <div className="profile-actions">
-        <p role="alert">Couldn’t load monitoring preferences.</p>
-        <button className="entry-action entry-secondary" type="button" onClick={() => {
+    {load === 'loading' ? <>
+      <p role="status">Loading monitoring preferences…</p>
+      <div className="pen-profile-skeletons" aria-hidden="true">
+        <span className="pen-profile-skeleton-field" />
+        <span className="pen-profile-skeleton-line" />
+      </div>
+    </>
+      : load === 'failed' ? <div className="pen-alert-row">
+        <Banner warning>Couldn’t load monitoring preferences.</Banner>
+        <button className="pen-secondary-action" type="button" onClick={() => {
           content.current?.focus();
           setLoad('loading');
           setAttempt((previous) => previous + 1);
@@ -266,81 +274,112 @@ function PreferencesForm({ initial, request, draft: pendingDraft, changeDraft, r
     }
   }
 
+  const cameraTone = rechecking || check.state === 'checking' || check.state === 'unchecked' ? undefined
+    : check.state === 'listed' && !savedMissing && !draftMissing ? 'ok' : 'warn';
+
   return <form className="monitoring-form" onSubmit={save}>
-    <p>Set up your monitoring preferences while stationary.</p>
+    <p className="monitoring-intro">Set up your monitoring preferences while stationary.</p>
     {draft && confirmed && <>
     <section className="monitoring-section" aria-labelledby="camera-settings">
       <h2 id="camera-settings">Camera</h2>
-      <label htmlFor="monitoring-camera">Built-in camera</label>
-      <select id="monitoring-camera" ref={cameraInput} value={draft.cameraDeviceId ?? ''} disabled={saving}
-        aria-describedby="camera-help camera-state" aria-invalid={fieldError && draftMissing || undefined}
-        onChange={(event) => change({ cameraDeviceId: event.target.value || null })}>
-        <option value="">Automatic selection</option>
-        {draft.cameraDeviceId !== null && !selected &&
-          <option value={draft.cameraDeviceId}>
-            {draft.cameraDeviceId === confirmed.cameraDeviceId ? 'Saved camera' : 'Selected camera'}
-          </option>}
-        {cameras.map((camera) => <option key={camera.deviceId} value={camera.deviceId}>{camera.label}</option>)}
-      </select>
-      <p id="camera-help">This choice applies to later sessions. Camera preview and readiness are in Start session.</p>
-      <p id="camera-state" role="status">{rechecking ? 'Checking camera access…' : cameraStatus(check, savedMissing, draftMissing)}</p>
-      <button className="entry-action entry-secondary" type="button"
-        aria-disabled={check.state === 'checking' || rechecking || saving}
-        onClick={() => { if (!saving) void recheck(selected); }}>Recheck</button>
+      <div className="pen-surface-card">
+        <div className="pen-camera-card-head">
+          <VideoIcon />
+          <label htmlFor="monitoring-camera">Built-in camera</label>
+        </div>
+        <select id="monitoring-camera" ref={cameraInput} value={draft.cameraDeviceId ?? ''} disabled={saving}
+          aria-describedby="camera-help camera-state" aria-invalid={fieldError && draftMissing || undefined}
+          onChange={(event) => change({ cameraDeviceId: event.target.value || null })}>
+          <option value="">Automatic selection</option>
+          {draft.cameraDeviceId !== null && !selected &&
+            <option value={draft.cameraDeviceId}>
+              {draft.cameraDeviceId === confirmed.cameraDeviceId ? 'Saved camera' : 'Selected camera'}
+            </option>}
+          {cameras.map((camera) => <option key={camera.deviceId} value={camera.deviceId}>{camera.label}</option>)}
+        </select>
+        <p id="camera-help">This choice applies to later sessions. Camera preview and readiness are in Start session.</p>
+        <p id="camera-state" className="pen-status-inline" data-tone={cameraTone} role="status">
+          {rechecking ? 'Checking camera access…' : cameraStatus(check, savedMissing, draftMissing)}
+        </p>
+        <div className="profile-actions">
+          <button className="pen-secondary-action" type="button"
+            aria-disabled={check.state === 'checking' || rechecking || saving}
+            onClick={() => { if (!saving) void recheck(selected); }}>
+            {rechecking && <span className="pen-inline-loader" aria-hidden="true"><CompactArcLoader /></span>}
+            Recheck
+          </button>
+        </div>
+      </div>
     </section>
     <section className="monitoring-section" aria-labelledby="warning-settings">
       <h2 id="warning-settings">Warnings</h2>
-      <label className="monitoring-choice">
-        <input type="checkbox" role="switch" checked={draft.warningAudio} disabled={saving}
-          onChange={(event) => change({ warningAudio: event.target.checked })} />
-        <span>Warning audio <span className="monitoring-choice-state" aria-hidden="true">{draft.warningAudio ? 'On' : 'Off'}</span></span>
+      <label className="pen-d20-switch-row">
+        <span>Warning audio</span>
+        <span className="pen-d20-switch-wrap">
+          <input className="pen-d20-switch-input" type="checkbox" role="switch" checked={draft.warningAudio} disabled={saving}
+            onChange={(event) => change({ warningAudio: event.target.checked })} />
+          <span className="pen-d20-switch-track" aria-hidden="true"><span className="pen-d20-switch-thumb" /></span>
+        </span>
+        <span className="pen-d20-switch-state" aria-hidden="true">{draft.warningAudio ? 'On' : 'Off'}</span>
       </label>
       <fieldset className="monitoring-visibility" disabled={saving} aria-describedby="visibility-help">
         <legend>Warning visibility</legend>
-        <label className="monitoring-choice">
-          <input type="radio" name="warning-visibility" checked={draft.warningVisibility === 'default'}
-            onChange={() => change({ warningVisibility: 'default' })} /> Default
-        </label>
-        <label className="monitoring-choice">
-          <input type="radio" name="warning-visibility" checked={draft.warningVisibility === 'enhanced'}
-            onChange={() => change({ warningVisibility: 'enhanced' })} /> Enhanced visibility
-        </label>
+        <div className="pen-segmented-radio">
+          <label className="pen-segmented-option">
+            <input type="radio" name="warning-visibility" checked={draft.warningVisibility === 'default'}
+              onChange={() => change({ warningVisibility: 'default' })} />
+            {draft.warningVisibility === 'default' && <CheckIcon />}
+            <span>Default</span>
+          </label>
+          <label className="pen-segmented-option">
+            <input type="radio" name="warning-visibility" checked={draft.warningVisibility === 'enhanced'}
+              onChange={() => change({ warningVisibility: 'enhanced' })} />
+            {draft.warningVisibility === 'enhanced' && <CheckIcon />}
+            <span>Enhanced visibility</span>
+          </label>
+        </div>
       </fieldset>
       <p id="visibility-help">Enhanced visibility makes warning text and its symbol larger.</p>
       <WarningExample visibility={draft.warningVisibility} />
     </section>
     </>}
     <RecordingControls editor={recording} saving={saving} focusSave={() => saveButton.current?.focus()} />
-    <dialog className="profile-dialog" ref={confirmation} aria-labelledby="confirm-recording-heading"
+    <dialog className="pen-dialog" ref={confirmation} aria-labelledby="confirm-recording-heading"
       onClose={() => saveButton.current?.focus()}>
       <h2 id="confirm-recording-heading">Allow video-only incident clips?</h2>
       <p>RAFIQ can save clips for your selected categories in later sessions. You can withdraw consent at any time.</p>
-      <div className="profile-actions">
-        <button className="entry-action entry-secondary" type="button" onClick={() => confirmation.current?.close()}>Cancel</button>
-        <button className="entry-action" type="button" onClick={() => {
+      <div className="pen-dialog-actions">
+        <button className="pen-secondary-action" type="button" onClick={() => confirmation.current?.close()}>Cancel</button>
+        <ShimmerButton className="pen-primary-action" type="button" onClick={() => {
           confirmation.current?.close();
           save(undefined, true);
-        }}>Confirm recording</button>
+        }}>Confirm recording</ShimmerButton>
       </div>
     </dialog>
     <div className="monitoring-section">
-      <p id="save-preferences-help">Saved changes apply to later sessions.</p>
       <div className="profile-actions">
-        <button className="entry-action profile-save" type="submit" ref={saveButton}
+        <ShimmerButton className="pen-primary-action profile-save" type="submit" ref={saveButton}
           aria-disabled={!canSave} aria-describedby="save-preferences-help">
+          {saving && <span className="pen-inline-loader" aria-hidden="true"><CompactArcLoader /></span>}
           Save
-        </button>
-        <span className="profile-status" role="status">
+        </ShimmerButton>
+        <span className="pen-status-inline profile-status" data-tone={saveState === 'saved' ? 'ok' : undefined} role="status">
           {saving ? 'Saving…' : saveState === 'saved'
-            ? recording.dirty ? 'Monitoring preferences saved.' : 'Saved. Changes apply to later sessions.'
+            ? <><span className="pen-saved-check" aria-hidden="true"><CircleCheckIcon /></span>
+              {recording.dirty ? 'Monitoring preferences saved.' : 'Saved. Changes apply to later sessions.'}</>
             : (dirty || recording.dirty) && 'Unsaved changes'}
         </span>
       </div>
-      <p role="status">{recording.saveState === 'saved' && 'Incident recording settings saved.'}</p>
-      {recording.saveState === 'failed' && <p role="alert">Couldn’t save incident recording settings. Your changes are still here.</p>}
-      {saveState === 'failed' && <div className="profile-actions">
-        <p role="alert">Couldn’t save monitoring preferences. Your changes are still here.</p>
-        <button className="entry-link" type="button" onClick={() => {
+      <p id="save-preferences-help">Saved changes apply to later sessions.</p>
+      <p className="pen-status-inline" data-tone={recording.saveState === 'saved' ? 'ok' : undefined} role="status">
+        {recording.saveState === 'saved' && <><span className="pen-saved-check" aria-hidden="true"><CircleCheckIcon /></span>Incident recording settings saved.</>}
+      </p>
+      {recording.saveState === 'failed' && <div className="pen-alert-row">
+        <Banner warning>Couldn’t save incident recording settings. Your changes are still here.</Banner>
+      </div>}
+      {saveState === 'failed' && <div className="pen-alert-row">
+        <Banner warning>Couldn’t save monitoring preferences. Your changes are still here.</Banner>
+        <button className="pen-secondary-action" type="button" onClick={() => {
           saveButton.current?.focus();
           void save();
         }}>Retry</button>

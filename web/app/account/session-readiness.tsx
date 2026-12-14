@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { privatePath } from '../account-entry/return';
+import { Banner, CompactArcLoader, FaceScannerLoader, ShimmerButton, SpotlightCard } from '../pen';
+import './session-readiness.css';
 import { CameraPreview, type CameraReadiness } from './camera-readiness';
 import type { Preferences } from './monitoring-preferences';
 import {
@@ -25,6 +27,31 @@ export type RequestAdmission = (sessionId: string, signal: AbortSignal, payload:
 
 const consentChanged = 'The clip choice changed. Review the current choice before starting.';
 const conditionsChanged = 'The controlled-use conditions changed. Check the current conditions before starting.';
+
+function ConditionsReview({ request }: { request: GateRequest }) {
+  const [open, setOpen] = useState(false);
+  const [publication, setPublication] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void request('/account/controlled-use', signal).then(result => {
+      const paragraphs = ['stationary', 'supervised', 'camera', 'recording'].map(key => result[key]);
+      if (!signal.aborted) setPublication(paragraphs.every(line => typeof line === 'string') ? paragraphs : []);
+    }).catch(() => { if (!signal.aborted) setPublication([]); });
+    return () => controller.abort();
+  }, [open, request]);
+
+  return <details onToggle={event => {
+    setOpen(event.currentTarget.open);
+    if (!event.currentTarget.open) setPublication(null);
+  }}>
+    <summary>Review controlled-use conditions</summary>
+    {!publication ? <CompactArcLoader label="Loading conditions" /> : publication.length
+      ? publication.map((line, index) => <p key={index}>{line}</p>)
+      : <p role="alert">Conditions unavailable. Close and reopen to retry.</p>}
+  </details>;
+}
 
 export function SessionReadiness({ accountId, fixture, liveRuntime = false, acceptedVersion, request,
   requestPreferences, requestRecordingConsent, requestAcceptedVersion, requestAdmission, onCancel, onAdmitted }: {
@@ -353,13 +380,17 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
   }
 
   const rows: Array<{ label: string; value: string; ready: boolean; announce?: boolean }> = [
+    { label: 'Camera access', value: ['ready', 'checking', 'unusable'].includes(camera.state) ? 'Granted'
+      : camera.state === 'denied' ? 'Blocked' : camera.state === 'requesting' ? 'Waiting for permission' : 'Not connected',
+      ready: ['ready', 'checking', 'unusable'].includes(camera.state) },
+    { label: 'Usable view', value: cameraReady ? 'Confirmed' : camera.state === 'unusable' ? 'Adjust framing' : 'Not confirmed',
+      ready: cameraReady },
     { label: 'Conditions', value: acceptedVersion
       ? `Controlled-use version ${acceptedVersion} accepted while stationary.`
       : 'Checking current controlled-use acceptance.', ready: Boolean(acceptedVersion) },
     { label: 'Saved monitoring', value: preferences
       ? `${preferences.cameraDeviceId ? 'Saved built-in camera' : 'Automatic camera'}, warning audio ${preferences.warningAudio ? 'on' : 'off'}, ${preferences.warningVisibility} visibility.`
       : 'Loading saved monitoring preferences.', ready: Boolean(preferences) },
-    { label: 'Camera view', value: camera.message, ready: cameraReady },
     { label: 'Monitoring files', value: assets?.label ?? 'Verifying monitoring files…',
       ready: assets?.state === 'fixture' || assets?.state === 'verified', announce: true },
     { label: 'Monitoring initialization', value: assets?.state === 'fixture' ? 'Vision initialization is skipped in the synthetic fixture.'
@@ -386,20 +417,38 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
 
   const clipCategories = snapshot?.settings.behaviors.map((behavior) => snapshot.catalog.behaviors[behavior]).join(', ');
 
+  const scanner = camera.state === 'requesting' || camera.state === 'checking'
+    ? camera.message : !assets ? 'Verifying monitoring files…'
+    : initialization.state === 'initializing' ? 'Initializing monitoring…' : null;
+  const blocker = !online ? 'Connect to the internet to start a new session.'
+    : !monitoringSupported ? 'Monitoring is unavailable in this environment.'
+    : load === 'failed' ? 'Retry loading your preferences.'
+    : load === 'loading' ? 'Checking account eligibility…'
+    : !cameraReady ? 'Check the camera preview before starting.'
+    : !visionReady ? 'Complete the monitoring checks.'
+    : !keyReady ? 'Complete private key setup.'
+    : !recordingReady ? 'Confirm a recording choice.'
+    : supervised && supervisor !== 'authorized' ? 'Authorize the supervisor or choose Stationary.'
+    : !acceptedVersion ? 'Review the current controlled-use conditions.' : '';
   return <div className="session-readiness">
-    <CameraPreview preferredDeviceId={preferences?.cameraDeviceId} fixture={effectiveFixture}
+    <div className="preview-panel"><SpotlightCard>
+    <CameraPreview setup preferredDeviceId={preferences?.cameraDeviceId} fixture={effectiveFixture}
       disabled={starting || !preferences} assessVision={effectiveFixture ? undefined : visionClient ? assessVision : null}
       onChange={(value) => { cameraUsable.current = value.state === 'ready'; setCamera(value); }}
       registerStop={(stop) => { stopCamera.current = stop; }}
       registerTakeStream={(take) => { takeCamera.current = take; }}
       registerValidation={(validate) => { validateCamera.current = validate; }} />
+    {scanner && <div className="preview-scanner"><FaceScannerLoader label={scanner} /></div>}
+    </SpotlightCard></div>
+    <div className="readiness-options">
     <section className="readiness-checks" aria-labelledby="readiness-checks-heading">
-      <h2 id="readiness-checks-heading">Checks before starting</h2>
+      <h2 id="readiness-checks-heading" aria-label="Checks before starting">Readiness checks</h2>
       <ul className="readiness-list">
         {rows.map((row) => <li key={row.label} data-ready={row.ready}>
           <strong>{row.label}</strong><span aria-live={row.announce ? 'polite' : undefined}>{row.value}</span>
         </li>)}
       </ul>
+      <ConditionsReview request={request} />
       {(assets?.state === 'unavailable' || initialization.state === 'failed') && <div className="profile-actions">
         <button className="entry-action entry-secondary" type="button" onClick={retryVision}>Retry setup</button>
       </div>}
@@ -409,8 +458,6 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
           onClick={() => { setLoad('loading'); setAttempt((value) => value + 1); }}>Retry</button>
       </div>}
     </section>
-    {monitoringSupported && load === 'ready' && deviceId && <PrivateKeyPanel accountId={accountId}
-      deviceId={deviceId} request={request} onReady={() => setReadyDevice(deviceId)} />}
     {monitoringSupported ? <fieldset className="recording-choice" disabled={load !== 'ready' || starting || admissionUncertain}>
       <legend>Session type</legend>
       <label className="monitoring-choice">
@@ -425,22 +472,24 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
       </label>
       {supervised && <>
         <p>While stationary, authorize the designated supervisor on this device for this session.</p>
-        <p>They may acknowledge warnings, cancel contact alerts, and pause monitoring.</p>
+        <p>They may acknowledge warnings, cancel contact alerts, and pause monitoring.
+          Only you can start, resume or end monitoring. Access expires when the session ends.</p>
         <p role="status">{{
           pending: 'Supervisor authorization required.', authorized: 'Supervisor authorized for this session.',
           revoked: 'Supervisor access revoked.',
         }[supervisor]}</p>
-        <button className="entry-action entry-secondary" type="button"
+        <button className="entry-action entry-secondary supervisor-toggle" type="button" aria-pressed={supervisor === 'authorized'}
           onClick={() => setSupervisor(supervisor === 'authorized' ? 'revoked' : 'authorized')}>
           {supervisor === 'authorized' ? 'Revoke supervisor access' : 'Authorize supervisor'}
         </button>
         <p>{effectiveFixture
           ? 'Emergency Mode simulates the countdown. Live contact delivery is unavailable.'
-          : 'Emergency Mode dispatches a real email alert after the cancellation window.'}</p>
+          : 'Emergency Mode requires a qualified contact. Eligible alerts use email after the cancellation window.'}</p>
       </>}
     </fieldset> : <p>Session type: Stationary. Approved supervised setup is unavailable.</p>}
-    <fieldset className="recording-choice" disabled={load !== 'ready' || starting || admissionUncertain}>
-      <legend>Recording for this session</legend>
+    <fieldset className="recording-choice clip-choice" disabled={load !== 'ready' || starting || admissionUncertain}>
+      <legend aria-label="Recording for this session">Incident clips</legend>
+      <p>Eligible incidents can be saved as video only. Monitoring works either way.</p>
       {monitoringSupported && snapshot
         ? <label className="monitoring-choice">
           <input type="radio" name="session-recording" checked={choice === 'saved'}
@@ -450,7 +499,7 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
         : !monitoringSupported && load === 'ready'
           ? <p>Incident clip storage is unavailable in this environment. <Link href={privatePath('privacy')}
             prefetch={false}>Manage recording consent</Link></p>
-          : null}
+          : monitoringSupported && load === 'ready' && <Link href={privatePath('monitoring')} prefetch={false}>Set up clip recording</Link>}
       <label className="monitoring-choice">
         <input type="radio" name="session-recording" checked={choice === 'decline'}
           onChange={() => setChoice('decline')} />
@@ -463,12 +512,19 @@ export function SessionReadiness({ accountId, fixture, liveRuntime = false, acce
         : choice === 'saved' && snapshot ? 'Saved clip categories apply to this session.'
         : 'Choose whether to save clips before starting.'}</p>
     </fieldset>
-    <p role="status" className="session-start-status">{starting ? 'Starting session…' : canStart ? 'Ready to start.' : ''}</p>
-    {error && <p role="alert">{error}</p>}
-    <div className="session-actions">
-      <button ref={startButton} className="entry-action" type="button" aria-disabled={!canStart}
-        onClick={() => void start()}>Start session</button>
-      <button className="entry-action entry-secondary" type="button" onClick={leave}>Cancel</button>
     </div>
+    <div className="admission">
+    {error && <Banner warning>{error}</Banner>}
+    <p role="status" className="session-start-status" data-blocked={Boolean(blocker)}>
+      {starting ? 'Starting session…' : canStart ? 'Ready to start.' : blocker}
+    </p>
+    <div className="session-actions">
+      <button className="entry-action entry-secondary" type="button" onClick={leave}>Cancel</button>
+      <ShimmerButton ref={startButton} className="start-session" type="button" aria-disabled={!canStart}
+        onClick={() => void start()}><CompactArcLoader active={starting} label="Starting monitoring" />Start session</ShimmerButton>
+    </div>
+    </div>
+    {monitoringSupported && load === 'ready' && deviceId && <PrivateKeyPanel accountId={accountId}
+      deviceId={deviceId} request={request} onReady={() => setReadyDevice(deviceId)} />}
   </div>;
 }

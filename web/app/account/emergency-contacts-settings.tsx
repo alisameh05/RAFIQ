@@ -1,10 +1,14 @@
 'use client';
 
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { Banner, CompactArcLoader, ShimmerButton, SpotlightCard } from '../pen';
+import {
+  ArrowDownIcon, ArrowUpIcon, MailIcon, MessageSquareTextIcon, PlusIcon,
+} from './pen-settings-icons';
 import { GateProblem, type GateRequest } from './session-contract';
 
 const base = '/emergency';
-const action = 'entry-action entry-secondary';
+const action = 'pen-secondary-action';
 const labels = {
   eligible: 'Eligible',
   notQualified: 'Channel not qualified',
@@ -94,6 +98,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
   const [removal, setRemoval] = useState<Contact>();
   const [removeError, setRemoveError] = useState('');
   const [busy, setBusy] = useState<Operation>();
+  const [movingId, setMovingId] = useState<string>();
   const [announcement, setAnnouncement] = useState('');
   const [locationStatus, setLocationStatus] = useState('');
   const operation = useRef<AbortController>(null);
@@ -158,11 +163,17 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
 
   if (!active) return <p role="status">Checking account status…</p>;
   if (!snapshot || loadFailed) return loadFailed
-    ? <div><p role="alert">Emergency settings couldn’t be loaded.</p><button className={action} onClick={() => {
+    ? <div className="pen-alert-row"><Banner warning>Emergency settings couldn’t be loaded.</Banner><button className={action} type="button" onClick={() => {
       setLoadFailed(false);
       setLoadAttempt((attempt) => attempt + 1);
     }}>Retry</button></div>
-    : <p role="status">Loading emergency settings…</p>;
+    : <>
+      <p role="status">Loading emergency settings…</p>
+      <div className="pen-profile-skeletons" aria-hidden="true">
+        <span className="pen-profile-skeleton-field" />
+        <span className="pen-profile-skeleton-line" />
+      </div>
+    </>;
 
   const saved = snapshot;
   const contacts = saved.contacts;
@@ -203,6 +214,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
       if (!signal.aborted) {
         operation.current = null;
         setBusy(undefined);
+        setMovingId(undefined);
       }
     }
   }
@@ -266,6 +278,7 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
     const desired = [contacts[1].contactId, contacts[0].contactId];
     const moved = contacts.find((entry) => entry.contactId === id);
     if (!moved) return;
+    setMovingId(id);
     const row = region.current?.querySelector(`[data-contact-focus="move-${CSS.escape(id)}"]`)?.closest('li');
     const fromTop = row?.getBoundingClientRect().top;
     void mutate('order', async (signal) => settings(await request(base + '/contact-order', signal, 'PUT', { contactIds: desired })),
@@ -328,117 +341,182 @@ export function EmergencyContactsSettings({ active, request }: { active: boolean
       <input id="emergency-name" name="name" data-contact-focus="name" value={edit.name} required readOnly={busy === 'contact'}
         aria-invalid={Boolean(fields.name)} aria-describedby={fields.name ? 'emergency-name-error' : undefined}
         onChange={(event) => update('name', event.target.value)} />
-      {fields.name && <p id="emergency-name-error">{fields.name}</p>}
+      {fields.name && <p id="emergency-name-error" className="pen-field-error">{fields.name}</p>}
       <label htmlFor="emergency-email">Email address</label>
       <input id="emergency-email" name="email" type="email" value={edit.email} required readOnly={busy === 'contact'}
         aria-invalid={Boolean(fields.email)} aria-describedby={fields.email ? 'emergency-email-error' : undefined}
         onChange={(event) => update('email', event.target.value)} />
-      {fields.email && <p id="emergency-email-error">{fields.email}</p>}
+      {fields.email && <p id="emergency-email-error" className="pen-field-error">{fields.email}</p>}
       <div className="profile-actions">
         <button className={action} type="button" aria-disabled={Boolean(busy)} onClick={() => !busy && closeEditor(edit)}>Cancel</button>
-        <button className="entry-action" type="submit" aria-disabled={Boolean(busy)}>{edit.existing ? 'Save changes' : 'Save contact'}</button>
+        <ShimmerButton className="pen-primary-action" type="submit" aria-disabled={Boolean(busy)}>
+          {busy === 'contact' && <span className="pen-inline-loader" aria-hidden="true"><CompactArcLoader /></span>}
+          {edit.existing ? 'Save changes' : 'Save contact'}
+        </ShimmerButton>
       </div>
-      {busy === 'contact' && <p role="status">Saving contact…</p>}
-      {draftError && <p role="alert">{draftError}</p>}
+      {busy === 'contact' && <p className="pen-status-inline" role="status">Saving contact…</p>}
+      {draftError && <div className="pen-alert-row"><Banner warning>{draftError}</Banner></div>}
     </form>;
   }
 
   const preview = saved.messageTemplate.replaceAll('[driver name]', 'Jordan Lee').replaceAll('[time]', '10:30 AM');
-  return <div className="emergency-settings" ref={region}>
-    <section aria-labelledby="emergency-list">
-      <div className="emergency-list-heading">
-        <h2 id="emergency-list" tabIndex={-1} data-contact-focus="contacts">Contacts</h2>
-        {contacts.length < 2 ? <button className={action} type="button" data-contact-focus="add"
-          aria-disabled={Boolean(busy || draft || removal)} onClick={() => !draft && openEditor()}>Add contact</button>
-          : <p>2 of 2 saved</p>}
-      </div>
-      <p role="status" className={announcement ? 'profile-status' : 'sr-only'}>{announcement}</p>
-      {contacts.length === 0 ? <p>No emergency contacts saved.</p>
-        : <ol className="emergency-list" aria-label="Contact order">
-          {contacts.map((entry, index) => {
-            const move = index === 0 ? 'Move down' : 'Move up';
-            const blocked = Boolean(busy || draft || removal);
-            const removeBlocked = Boolean(busy || removal || draft?.id === entry.contactId);
-            return <li key={entry.contactId}>
-              <h3><span aria-hidden="true">{index + 1}. </span><span className="sr-only">{positions[index]} · </span>{entry.name}</h3>
-              <ul className="emergency-destinations">
-                {entry.channels.map(({ channel, status }) => <li key={channel}>
-                  <div>{channelLabels[channel]} · {entry.email}</div>
-                  <div className="profile-status">Saved <span aria-hidden="true">·</span> {labels[status]}</div>
-                </li>)}
-              </ul>
-              <div className="profile-actions emergency-row-actions">
-                <button className={action} type="button" aria-label={'Edit ' + entry.name}
-                  data-contact-focus={'edit-' + entry.contactId} aria-disabled={blocked}
-                  onClick={() => !blocked && openEditor(entry)}>Edit</button>
-                {contacts.length === 2 && <button className={action} type="button" aria-label={move + ' ' + entry.name}
-                  data-contact-focus={'move-' + entry.contactId} aria-disabled={blocked}
-                  onClick={() => !blocked && moveContact(entry.contactId)}>{move}</button>}
-                <button className={action} type="button" aria-label={'Remove ' + entry.name}
-                  data-contact-focus={'remove-' + entry.contactId} aria-disabled={removeBlocked} onClick={() => {
-                    if (removeBlocked) return;
-                    setRemoveError('');
-                    setRemoval(entry);
-                  }}>Remove</button>
-              </div>
-              {draft?.id === entry.contactId && editor(draft)}
-            </li>;
-          })}
-        </ol>}
-      {draft && !contacts.some((entry) => entry.contactId === draft.id) && editor(draft)}
-      {busy === 'order' && <p role="status">Saving contact order…</p>}
-      {orderError && <p role="alert">{orderError}</p>}
-      {!contacts.some((entry) => entry.channels.some(({ status }) => status === 'eligible')) && <>
-        <p>No saved destination is eligible for emergency alerts.</p>
-        {contacts.length === 0 && <ul className="emergency-destinations">
-          {saved.availableChannels.map(({ channel, status }) => <li key={channel}>{channelLabels[channel]} · {labels[status]}</li>)}
-        </ul>}
-      </>}
-    </section>
-    <div className="emergency-privacy">
-      <section aria-labelledby="emergency-location">
-        <h2 id="emergency-location">Share precise location</h2>
-        <label className="emergency-location-choice">
-          <input type="checkbox" checked={saved.sharePreciseLocation} aria-disabled={Boolean(busy)}
-            aria-describedby="emergency-location-policy" onChange={(event) => {
-              if (!busy) saveLocation(event.target.checked);
-            }} /> Share precise location with emergency contacts
-        </label>
-        <p id="emergency-location-policy">
-          RAFIQ keeps precise coordinates for 24 hours after capture. Recipients control copies already delivered to them.
-        </p>
-        <p role="status" className="profile-status">{busy === 'location' ? 'Saving location sharing…'
-          : locationStatus || (saved.sharePreciseLocation ? 'Sharing on' : 'Sharing off')}</p>
-        {locationRetry !== undefined && <div><p role="alert">The location change couldn’t be confirmed.</p>
-          <button className={action} type="button" aria-disabled={Boolean(busy)}
-            onClick={() => !busy && saveLocation(locationRetry)}>Retry location sharing</button></div>}
-      </section>
-      <section className="emergency-preview" aria-labelledby="emergency-preview">
-        <h2 id="emergency-preview">Alert message preview</h2>
-        <h3>Example without location</h3>
-        <blockquote><p>{preview}</p><p>Location unavailable.</p></blockquote>
-        <h3>Example with location</h3>
-        <blockquote><p>{preview}</p><p>Example map location · 51.50°, −0.12°</p></blockquote>
-      </section>
-    </div>
-    <dialog ref={dialog} className="profile-dialog" role="alertdialog" aria-labelledby="emergency-remove-title"
-      aria-describedby="emergency-remove-description"
-      onCancel={(event) => {
-        event.preventDefault();
-        dismissRemoval();
-      }}>
-      {removal && <>
-        <h2 id="emergency-remove-title">Remove {removal.name}?</h2>
-        <p id="emergency-remove-description">RAFIQ will stop trying this contact and block pending sends to their destinations.</p>
-        {removeError && <p role="alert">{removeError}</p>}
-        {busy === 'remove' && <p role="status">Removing contact…</p>}
-        <div className="profile-actions">
-          <button ref={cancelRemoval} className={action} type="button" aria-disabled={busy === 'remove'}
-            onClick={dismissRemoval}>Cancel</button>
-          <button className="entry-action deletion-action" type="button" aria-disabled={busy === 'remove'}
-            onClick={() => busy !== 'remove' && remove()}>Remove contact</button>
+  return <>
+    <p className="pen-emergency-intro">Choose who RAFIQ should try first during Emergency Mode.</p>
+    <div className="emergency-settings" ref={region}>
+      <section aria-labelledby="emergency-list">
+        <div className="emergency-list-heading">
+          <h2 id="emergency-list" tabIndex={-1} data-contact-focus="contacts">Contacts</h2>
+          {contacts.length < 2 ? contacts.length === 0
+            ? <ShimmerButton className="pen-primary-action" type="button" data-contact-focus="add"
+              aria-disabled={Boolean(busy || draft || removal)} onClick={() => !draft && openEditor()}>
+              <PlusIcon />Add contact
+            </ShimmerButton>
+            : <button className={action} type="button" data-contact-focus="add"
+              aria-disabled={Boolean(busy || draft || removal)} onClick={() => !draft && openEditor()}>
+              <PlusIcon />Add contact
+            </button>
+            : <p className="pen-emergency-capacity">2 of 2 saved</p>}
         </div>
-      </>}
-    </dialog>
-  </div>;
+        <p>RAFIQ checks contacts in the order shown.</p>
+        <p role="status" className={announcement ? 'pen-status-inline profile-status' : 'sr-only'}
+          data-tone={announcement ? 'ok' : undefined}>{announcement}</p>
+        {contacts.length === 0 ? <p>No emergency contacts saved.</p>
+          : <ol className="emergency-list" aria-label="Contact order">
+            {contacts.map((entry, index) => {
+              const move = index === 0 ? 'Move down' : 'Move up';
+              const blocked = Boolean(busy || draft || removal);
+              const removeBlocked = Boolean(busy || removal || draft?.id === entry.contactId);
+              return <li key={entry.contactId}>
+                <h3>
+                  <span className="pen-contact-rank" aria-hidden="true">{index + 1}</span>
+                  <span className="sr-only">{positions[index]} · </span>
+                  {entry.name}
+                </h3>
+                <ul className="emergency-destinations">
+                  {entry.channels.map(({ channel, status }) => <li key={channel} className="pen-destination-row">
+                    <MailIcon className="pen-destination-icon" />
+                    <div className="pen-destination-body">
+                      <div className="pen-destination-value">{channelLabels[channel]} · {entry.email}</div>
+                      <div className="pen-eligibility-badge" data-eligibility={status}>
+                        Saved <span aria-hidden="true">·</span> {labels[status]}
+                      </div>
+                    </div>
+                  </li>)}
+                </ul>
+                <div className="profile-actions emergency-row-actions">
+                  <button className={action} type="button" aria-label={'Edit ' + entry.name}
+                    data-contact-focus={'edit-' + entry.contactId} aria-disabled={blocked}
+                    onClick={() => !blocked && openEditor(entry)}>Edit</button>
+                  {contacts.length === 2 && <button className={action} type="button" aria-label={move + ' ' + entry.name}
+                    data-contact-focus={'move-' + entry.contactId} aria-disabled={blocked}
+                    onClick={() => !blocked && moveContact(entry.contactId)}>
+                    {busy === 'order' && movingId === entry.contactId
+                      ? <span className="pen-inline-loader" aria-hidden="true"><CompactArcLoader /></span>
+                      : index === 0 ? <ArrowDownIcon /> : <ArrowUpIcon />}
+                    {move}
+                  </button>}
+                  <button className={action} type="button" aria-label={'Remove ' + entry.name}
+                    data-contact-focus={'remove-' + entry.contactId} aria-disabled={removeBlocked} onClick={() => {
+                      if (removeBlocked) return;
+                      setRemoveError('');
+                      setRemoval(entry);
+                    }}>Remove</button>
+                </div>
+                {draft?.id === entry.contactId && editor(draft)}
+              </li>;
+            })}
+          </ol>}
+        {draft && !contacts.some((entry) => entry.contactId === draft.id) && editor(draft)}
+        {busy === 'order' && <p className="pen-status-inline" role="status">Saving contact order…</p>}
+        {orderError && <div className="pen-alert-row"><Banner warning>{orderError}</Banner></div>}
+        {!contacts.some((entry) => entry.channels.some(({ status }) => status === 'eligible')) && <>
+          <p>No saved destination is eligible for emergency alerts.</p>
+          {contacts.length === 0 && <ul className="emergency-destinations">
+            {saved.availableChannels.map(({ channel, status }) => <li key={channel} className="pen-eligibility-badge" data-eligibility={status}>
+              {channelLabels[channel]} · {labels[status]}
+            </li>)}
+          </ul>}
+        </>}
+      </section>
+      <div className="emergency-privacy">
+        <section className="pen-location-card" aria-labelledby="emergency-location">
+          <h2 id="emergency-location">Share precise location</h2>
+          <label className="emergency-location-choice">
+            <span className="pen-location-switch-wrap">
+              <input className="pen-location-switch-input" type="checkbox" checked={saved.sharePreciseLocation}
+                aria-disabled={Boolean(busy)} aria-describedby="emergency-location-policy" onChange={(event) => {
+                  if (!busy) saveLocation(event.target.checked);
+                }} />
+              <span className="pen-location-switch-track" aria-hidden="true"><span className="pen-location-switch-thumb" /></span>
+            </span>
+            <span>Share precise location with emergency contacts</span>
+          </label>
+          <p id="emergency-location-policy">
+            RAFIQ keeps precise coordinates for 24 hours after capture. Recipients control copies already delivered to them.
+          </p>
+          <p role="status" className="pen-status-inline profile-status"
+            data-tone={busy === 'location' ? undefined : saved.sharePreciseLocation ? 'ok' : undefined}>
+            {busy === 'location' ? <><span className="pen-inline-loader" aria-hidden="true"><CompactArcLoader /></span>Saving location sharing…</>
+              : locationStatus || (saved.sharePreciseLocation ? 'Sharing on' : 'Sharing off')}
+          </p>
+          {locationRetry !== undefined && <div className="pen-alert-row">
+            <Banner warning>The location change couldn’t be confirmed.</Banner>
+            <button className={action} type="button" aria-disabled={Boolean(busy)}
+              onClick={() => !busy && saveLocation(locationRetry)}>Retry location sharing</button>
+          </div>}
+        </section>
+        <section className="emergency-preview" aria-labelledby="emergency-preview">
+          <h2 id="emergency-preview">Alert message preview</h2>
+          <SpotlightCard className={`pen-emergency-preview-card${!saved.sharePreciseLocation ? ' pen-emergency-preview-active' : ''}`}>
+            <MessageSquareTextIcon className="pen-destination-icon" />
+            <h3>Example without location</h3>
+            <blockquote><p>{preview}</p><p>Location unavailable.</p></blockquote>
+          </SpotlightCard>
+          <SpotlightCard className={`pen-emergency-preview-card${saved.sharePreciseLocation ? ' pen-emergency-preview-active' : ''}`}>
+            <MessageSquareTextIcon className="pen-destination-icon" />
+            <h3>Example with location</h3>
+            <blockquote><p>{preview}</p><p>Example map location · 51.50°, −0.12°</p></blockquote>
+          </SpotlightCard>
+        </section>
+      </div>
+      <dialog ref={dialog} className="pen-dialog" role="alertdialog" aria-labelledby="emergency-remove-title"
+        aria-describedby="emergency-remove-description"
+        onCancel={(event) => {
+          event.preventDefault();
+          dismissRemoval();
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Tab' || !dialog.current) return;
+          const buttons = [...dialog.current.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+          if (buttons.length < 2) return;
+          const first = buttons[0];
+          const last = buttons[buttons.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        }}>
+        {removal && <>
+          <h2 id="emergency-remove-title">Remove {removal.name}?</h2>
+          <p id="emergency-remove-description">RAFIQ will stop trying this contact and block pending sends to their destinations.</p>
+          {removeError && <div className="pen-dialog-alert" role="alert">{removeError}</div>}
+          {busy === 'remove' && <p className="pen-dialog-status" role="status">
+            <span className="pen-inline-loader" aria-hidden="true"><CompactArcLoader /></span>
+            Removing contact…
+          </p>}
+          <div className="pen-dialog-actions">
+            <button ref={cancelRemoval} className={action} type="button" aria-disabled={busy === 'remove'}
+              onClick={dismissRemoval}>Cancel</button>
+            <button className="pen-danger-action deletion-action" type="button" aria-disabled={busy === 'remove'}
+              onClick={() => busy !== 'remove' && remove()}>
+              Remove contact
+            </button>
+          </div>
+        </>}
+      </dialog>
+    </div>
+  </>;
 }
