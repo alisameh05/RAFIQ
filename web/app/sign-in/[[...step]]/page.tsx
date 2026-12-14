@@ -34,7 +34,7 @@ export default async function SignInPage({ params, searchParams }: Props) {
 
   return (
     <EntryIdentity>
-      <EntryShell artwork>
+      <EntryShell artwork flow={recover ? 'recover' : 'sign-in'}>
         <DriverAccess key={recover ? 'recover' : 'sign-in'} entry={entry} recover={recover} comparison={comparison} registrationOpen={signupOpen()}
           supportContact={publishedSupportContact()} googleOrigin={googleOrigin} googleReturn={socialResult(query.google)}
           appleOrigin={appleOrigin} appleReturn={socialResult(query.apple)} />

@@ -26,6 +26,12 @@
   --rafiq-violet-highlight: #9D95FF;
   --rafiq-pink: #FEC5FB;
   --rafiq-black: #000000;
+  /* P02–P05 correction copy and provider marks measured in RAFIQ.pen. */
+  --rafiq-peach: #FFD5BA;
+  --rafiq-provider-blue: #4285F4;
+  --rafiq-provider-green: #34A853;
+  --rafiq-provider-yellow: #FBBC05;
+  --rafiq-provider-red: #EA4335;
 
   --rafiq-radius-xs: 4px;
   --rafiq-radius-control: 6px;

@@ -1,7 +1,8 @@
 'use client';
 
 import { useClerk } from '@clerk/nextjs';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArcLoader, ProviderMark } from './pen-controls';
 import { socialAttemptKey, socialCallbackPath, socialFeedback, socialNames, type SocialProvider, type SocialResult } from './social-return';
 import { accountPath, type EntryContext } from './return';
 
@@ -76,14 +77,24 @@ export function SocialAction({ provider, origin, entry, result, busy, onPending 
     }
   }
 
+  // Provider theme: qualified, opening, or canceled after an announced return. Neither provider renders no button.
+  const state = pending ? 'pending' : !error && showReturn && result === 'cancelled' ? 'cancelled' : 'qualified';
   return <>
     {feedback && <p ref={returned} id={feedbackId} className="entry-notice" role="alert" tabIndex={-1}>{feedback}</p>}
-    {origin && <div className="entry-actions">
-      <button className="entry-action entry-secondary" type="button" aria-disabled={busy || pending}
-        aria-describedby={feedback ? feedbackId : undefined} onClick={() => void start()}>
-        Continue with {name}
-      </button>
-    </div>}
+    {origin && <button className="pen-entry-provider" type="button" aria-disabled={busy || pending}
+      data-provider={provider} data-provider-state={state}
+      aria-describedby={feedback ? feedbackId : undefined} onClick={() => void start()}>
+      {pending ? <ArcLoader active /> : <ProviderMark provider={provider} />}
+      Continue with {name}
+    </button>}
     {origin && <p className="entry-status" role="status">{pending && `Opening ${name} sign-in…`}</p>}
   </>;
+}
+
+/** Qualified-provider group: the Pen "or" rule appears only when at least one provider is offered. */
+export function SocialChoices({ offered, children }: { offered: boolean; children: ReactNode }) {
+  return <div className="pen-entry-providers">
+    {offered && <div className="pen-entry-or" aria-hidden="true">or</div>}
+    {children}
+  </div>;
 }

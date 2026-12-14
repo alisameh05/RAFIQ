@@ -14,5 +14,5 @@ export default async function SignupPage() {
   if ((await auth()).userId) redirect('/account');
 
   const [googleOrigin, appleOrigin] = await Promise.all([socialEntryOrigin('google'), socialEntryOrigin('apple')]);
-  return <EntryIdentity><EntryShell artwork><Signup googleOrigin={googleOrigin} appleOrigin={appleOrigin} /></EntryShell></EntryIdentity>;
+  return <EntryIdentity><EntryShell artwork flow="sign-up"><Signup googleOrigin={googleOrigin} appleOrigin={appleOrigin} /></EntryShell></EntryIdentity>;
 }
