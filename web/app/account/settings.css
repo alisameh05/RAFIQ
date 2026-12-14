@@ -1411,7 +1411,7 @@
   font-family: var(--rafiq-font);
 }
 
-.mcp-reports-shell [data-job-state="ready"] {
+.mcp-reports-shell [data-state="ready"] {
   color: var(--rafiq-lime);
 }
 

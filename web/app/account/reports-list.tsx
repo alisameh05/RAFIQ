@@ -32,6 +32,13 @@ function formatUtc(value: string): string {
   }) + ' UTC';
 }
 
+function statusFor(item: ReportSummary) {
+  if (item.job.state === 'ready' && !item.reportId) {
+    return { label: 'Report unavailable', cue: '— ', state: 'unavailable' };
+  }
+  return STATUS_LABELS[item.job.state] ?? { label: 'Status unavailable', cue: '— ', state: 'unavailable' };
+}
+
 function guidanceFor(item: ReportSummary) {
   const state = item.job.state;
   if (state === 'revisionRequired') return 'Ask your external agent to correct and resubmit the draft.';
@@ -61,6 +68,8 @@ export function ReportsList({
   const [loadingMore, setLoadingMore] = useState(false);
   const [pageError, setPageError] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
+  const [announcement, setAnnouncement] = useState('');
+  const previousPage = useRef<{ generation: number; items: ReportSummary[] } | null>(null);
   const listAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => {
@@ -71,10 +80,25 @@ export function ReportsList({
     listAbortRef.current?.abort();
     setStatus('loading');
     setPageError('');
+    setAnnouncement('');
     try {
       const page = (await request('/reports?limit=25', signal)) as ReportPage;
       if (!signal.aborted) {
-        setItems(Array.isArray(page.items) ? page.items : []);
+        const nextItems = Array.isArray(page.items) ? page.items : [];
+        const previous = previousPage.current;
+        if (previous?.generation === generation) {
+          const prior = new Map(previous.items.map(item => [item.job.jobId, statusFor(item).label]));
+          const changed = nextItems.filter(item => prior.get(item.job.jobId) !== statusFor(item).label);
+          if (changed.length === 1) {
+            const item = changed[0];
+            const kind = item.kind === 'personalTrend' ? 'Personal trend report' : 'Session report';
+            setAnnouncement(`${kind}. ${statusFor(item).label}.`);
+          } else if (changed.length || previous.items.length !== nextItems.length) {
+            setAnnouncement('Report history updated.');
+          }
+        }
+        previousPage.current = { generation, items: nextItems };
+        setItems(nextItems);
         setNextCursor(page.nextCursor ?? null);
         setStatus('ready');
       }
@@ -123,9 +147,7 @@ export function ReportsList({
     }
   }
 
-  if (!active || status === 'loading') {
-    return <p role="status"><span aria-hidden><CompactArcLoader /></span> Loading reports…</p>;
-  }
+  if (!active) return <p role="status">Loading reports…</p>;
 
   const helpBody = (
     <div className="mcp-report-help">
@@ -141,119 +163,106 @@ export function ReportsList({
     </div>
   );
 
-  if (status === 'failed') {
-    return (
-      <div className="connections-error">
-        <p role="alert">Couldn’t load reports. Status unavailable. Retry to check again.</p>
-        <button
-          type="button"
-          className="entry-action entry-secondary"
-          onClick={() => setRefreshTick((v) => v + 1)}
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
-
   return (
     <div className="mcp-reports-shell">
-      {items.length > 0 && (
-        <details className="connections-disclosure">
-          <summary>How reports work</summary>
-          {helpBody}
-        </details>
-      )}
-
-      {items.length === 0 ? (
-        <section className="connections-card" aria-labelledby="report-empty-heading">
-          <h2 id="report-empty-heading">No reports available</h2>
-          {helpBody}
-          <div className="profile-actions">
-            <button
-              type="button"
-              className="entry-action entry-secondary"
-              onClick={() => setRefreshTick((v) => v + 1)}
-            >
-              Refresh reports
-            </button>
-          </div>
-        </section>
+      <p role="status" className="sr-only">{announcement}</p>
+      {status === 'loading' ? (
+        <p role="status"><span aria-hidden><CompactArcLoader /></span> Loading reports…</p>
+      ) : status === 'failed' ? (
+        <p role="alert">Couldn’t load reports. Status unavailable. Retry to check again.</p>
       ) : (
         <>
-          <h2 id="report-list-heading">Report history</h2>
-          <ol className="connections-list">
-            {items.map((item) => {
-              const kindLabel = item.kind === 'personalTrend' ? 'Personal trend report' : 'Session report';
-              const statusInfo = item.job.state === 'ready' && !item.reportId
-                ? { label: 'Report unavailable', cue: '— ', state: 'unavailable' }
-                : STATUS_LABELS[item.job.state] ?? { label: 'Status unavailable', cue: '— ', state: 'unavailable' };
-              const guidance = guidanceFor(item);
-              const createdText = formatUtc(item.createdAt);
-              return (
-                <li key={item.job.jobId} className="connections-card" data-job={item.job.jobId}>
-                  <h3>{kindLabel}</h3>
-                  <dl className="connections-rows">
-                    <div>
-                      <dt>Created</dt>
-                      <dd><time dateTime={item.createdAt}>{createdText}</time></dd>
-                    </div>
-                    <div>
-                      <dt>Status</dt>
-                      <dd data-state={statusInfo.state} data-job-state={item.job.state}>
-                        <span aria-hidden="true">{statusInfo.cue}</span>
-                        {statusInfo.label}
-                      </dd>
-                    </div>
-                  </dl>
-                  {guidance && (
-                    <p className="connections-note">
-                      {guidance}{' '}
-                      {item.job.state === 'blocked' && item.job.reasonCode === 'revoked' && (
-                        <Link href={privatePath('connections')} prefetch={false}>Open Connections</Link>
+          {items.length > 0 && (
+            <details className="connections-disclosure">
+              <summary>How reports work</summary>
+              {helpBody}
+            </details>
+          )}
+
+          {items.length === 0 ? (
+            <section className="connections-card" aria-labelledby="report-empty-heading">
+              <h2 id="report-empty-heading">No reports available</h2>
+              {helpBody}
+            </section>
+          ) : (
+            <>
+              <h2 id="report-list-heading">Report history</h2>
+              <ol className="connections-list">
+                {items.map((item) => {
+                  const kindLabel = item.kind === 'personalTrend' ? 'Personal trend report' : 'Session report';
+                  const statusInfo = statusFor(item);
+                  const guidance = guidanceFor(item);
+                  const createdText = formatUtc(item.createdAt);
+                  return (
+                    <li key={item.job.jobId} className="connections-card" data-job={item.job.jobId}>
+                      <h3>{kindLabel}</h3>
+                      <dl className="connections-rows">
+                        <div>
+                          <dt>Created</dt>
+                          <dd><time dateTime={item.createdAt}>{createdText}</time></dd>
+                        </div>
+                        <div>
+                          <dt>Status</dt>
+                          <dd data-state={statusInfo.state} data-job-state={item.job.state}>
+                            <span aria-hidden="true">{statusInfo.cue}</span>
+                            {statusInfo.label}
+                          </dd>
+                        </div>
+                      </dl>
+                      {guidance && (
+                        <p className="connections-note">
+                          {guidance}{' '}
+                          {item.job.state === 'blocked' && item.job.reasonCode === 'revoked' && (
+                            <Link href={privatePath('connections')} prefetch={false}>Open Connections</Link>
+                          )}
+                        </p>
                       )}
-                    </p>
-                  )}
-                  <div className="connections-actions">
-                    {item.job.state === 'ready' && item.reportId && (
-                      <Link
-                        className="entry-action entry-secondary"
-                        href={`${privatePath('report')}?id=${encodeURIComponent(item.reportId)}`}
-                        prefetch={false}
-                        aria-label={`Review report · ${kindLabel} · ${createdText}`}
-                      >
-                        Review report
-                      </Link>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
+                      <div className="connections-actions">
+                        {item.job.state === 'ready' && item.reportId && (
+                          <Link
+                            className="entry-action entry-secondary"
+                            href={`${privatePath('report')}?id=${encodeURIComponent(item.reportId)}`}
+                            prefetch={false}
+                            aria-label={`Review report · ${kindLabel} · ${createdText}`}
+                          >
+                            Review report
+                          </Link>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
 
-          {pageError && <p role="alert" className="entry-error">{pageError}</p>}
-
-          <div className="profile-actions">
-            {nextCursor && (
-              <button
-                type="button"
-                className="entry-action entry-secondary"
-                aria-disabled={loadingMore}
-                onClick={() => void loadMore()}
-              >
-                {loadingMore ? <><span aria-hidden><CompactArcLoader /></span> Loading…</> : 'Load more reports'}
-              </button>
-            )}
-            <button
-              type="button"
-              className="entry-action entry-secondary"
-              onClick={() => setRefreshTick((v) => v + 1)}
-            >
-              Refresh reports
-            </button>
-          </div>
+              {pageError && <p role="alert" className="entry-error">{pageError}</p>}
+            </>
+          )}
         </>
       )}
+
+      <div className="profile-actions">
+        {status === 'ready' && items.length > 0 && nextCursor && (
+          <button
+            type="button"
+            className="entry-action entry-secondary"
+            aria-disabled={loadingMore}
+            onClick={() => void loadMore()}
+          >
+            {loadingMore ? <><span aria-hidden><CompactArcLoader /></span> Loading…</> : 'Load more reports'}
+          </button>
+        )}
+        <button
+          key="refresh-reports"
+          type="button"
+          className="entry-action entry-secondary"
+          aria-disabled={status === 'loading'}
+          onClick={() => {
+            if (status !== 'loading') setRefreshTick((value) => value + 1);
+          }}
+        >
+          {status === 'failed' ? 'Retry' : 'Refresh reports'}
+        </button>
+      </div>
     </div>
   );
 }

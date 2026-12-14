@@ -76,6 +76,8 @@ export function ReportDetail({
     return controller;
   };
 
+  const refreshExportFocus = useRef(false);
+
   const clearTimers = () => {
     for (const fmt of ['pdf', 'docx'] as const) {
       if (pollTimers.current[fmt] !== undefined) {
@@ -91,10 +93,22 @@ export function ReportDetail({
 
   // Export URLs can expire independently. Only the owner read can say
   // whether the underlying report was withdrawn, expired or is unavailable.
-  function recheckReport() {
+  function recheckReport(unavailableFormat?: ExportFormat) {
     clearTimers();
     setSnapshot(null);
-    setExportsState(INITIAL_EXPORT_STATE);
+    refreshExportFocus.current = Boolean(unavailableFormat);
+    if (unavailableFormat) {
+      const label = unavailableFormat === 'pdf' ? 'PDF' : 'Word';
+      setExportsState({
+        ...INITIAL_EXPORT_STATE,
+        [unavailableFormat]: {
+          phase: 'expired',
+          notice: `${label} download link is unavailable.`,
+        },
+      });
+    } else {
+      setExportsState(INITIAL_EXPORT_STATE);
+    }
     setPhase('loading');
     setRetryTick((previous) => previous + 1);
   }
@@ -140,7 +154,11 @@ export function ReportDetail({
 
   useEffect(() => {
     if (phase === 'expired' || phase === 'withdrawn') {
+      refreshExportFocus.current = false;
       stateHeadingRef.current?.focus();
+    } else if (phase === 'ready' && refreshExportFocus.current) {
+      refreshExportFocus.current = false;
+      exportButtonRef.current?.focus();
     }
   }, [phase]);
 
@@ -314,15 +332,7 @@ export function ReportDetail({
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof GateProblem && error.status === 404) {
-        setExportsState((prev) => ({
-          ...prev,
-          [format]: {
-            ...prev[format],
-            phase: 'expired',
-            downloadPath: undefined,
-            notice: format === 'pdf' ? 'PDF download link expired' : 'Word download link expired',
-          },
-        }));
+        recheckReport(format);
       } else {
         setExportsState((prev) => ({
           ...prev,

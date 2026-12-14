@@ -45,7 +45,7 @@ def alert_bodies(message: str, map_url: str | None) -> tuple[str, str]:
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'{EMAIL_STYLE}</head><body style="margin:0;background:#F9F9F6;color:#202522">'
         '<main style="box-sizing:border-box;max-width:512px;margin:0 auto;padding:16px;'
-        'font:400 16px/1.5 Arimo,Arial,sans-serif;text-align:left;'
+        'background:#F9F9F6;color:#202522;font:400 16px/1.5 Arimo,Arial,sans-serif;text-align:left;'
         'overflow-wrap:anywhere;word-wrap:break-word">'
         f'<p style="margin:0 0 9px">{escape(message)}</p>'
         f'<p style="margin:0">{location_html}</p></main></body></html>'
