@@ -1,5 +1,6 @@
 'use client';
 
+import { CompactArcLoader } from '../pen';
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { ClipStatus } from './clip-library';
@@ -17,7 +18,8 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
   request: GateRequest;
   range: { start: number; end: number } | null;
 }) {
-  const [status, setStatus] = useState<'loading' | 'settled' | 'retry'>('loading');
+  const [status, setStatus] = useState<'loading' | 'expired' | 'settled' | 'retry'>('loading');
+  const [expiredAt, setExpiredAt] = useState<string>();
   const [clip, setClip] = useState<ClipEvidence | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [deleted, setDeleted] = useState(false);
@@ -27,6 +29,7 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
     request('/sessions/' + sessionId + '/incidents/' + incidentId + '/clip', signal));
   const reset = useEffectEvent(() => {
     setStatus('loading');
+    setExpiredAt(undefined);
     setClip(null);
   });
 
@@ -47,13 +50,18 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
       const next = parseClip(data);
       if (next.sessionId !== sessionId || next.incidentId !== incidentId) throw new Error('Unexpected incident');
       const remaining = Date.parse(next.expiresAt) - Date.now();
-      if (remaining > 0) {
-        setClip(next);
-        expiry = window.setTimeout(() => setClip(null), remaining);
+      function expire() {
+        setClip(null);
+        setExpiredAt(next.expiresAt);
+        setStatus('expired');
       }
+      if (remaining <= 0 || next.unavailableReason === 'expired') return expire();
+      setClip(next);
+      expiry = window.setTimeout(expire, remaining);
       setStatus('settled');
     }).catch((error: unknown) => {
-      if (!signal.aborted) setStatus(canRetryRead(error) ? 'retry' : 'settled');
+      if (signal.aborted) return;
+      setStatus(canRetryRead(error) ? 'retry' : 'settled');
     });
     return () => {
       controller.abort();
@@ -75,7 +83,8 @@ export function IncidentClip({ accountId, authorityId, sessionId, incidentId, ac
   return <section className="incident-clip">
     <h3 ref={heading} tabIndex={-1}>Incident clip</h3>
     {deleted && <p role="status">Clip deleted</p>}
-    {status === 'loading' || !active ? <p role="status">Checking clip availability…</p>
+    {status === 'loading' || !active ? <p role="status"><CompactArcLoader label="Checking clip" /> Checking clip availability…</p>
+      : status === 'expired' ? <p>Clip expired {expiredAt && <time dateTime={expiredAt}>{new Date(expiredAt).toLocaleString()}</time>}. The incident and its recorded evidence are still available.</p>
       : status === 'retry' ? <p>Clip status could not load. <button type="button" onClick={() => setAttempt(attempt + 1)}>Retry clip status</button></p>
         : clip ? <div><ClipStatus clip={clip} />
           {clip.state === 'available' && <Link href={clipHref(clip.clipId)} ref={open} prefetch={false}

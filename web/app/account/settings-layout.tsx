@@ -6,6 +6,7 @@ import {
   ActivityIcon, ChevronDownIcon, ContactRoundIcon, Link2Icon, Settings2Icon, ShieldIcon, UserRoundIcon,
 } from './pen-settings-icons';
 import './settings.css';
+import './session-review.css';
 import './driver-workspace.css';
 import './pen-settings.css';
 import './connections.css';
@@ -69,20 +70,24 @@ export function DriverNavigation({ current, showStart = true, startAction = curr
   startAction?: boolean;
 }) {
   const active = current === 'overview' ? 'dashboard' : current === 'report' ? 'reports' : current;
-  return <nav className="driver-navigation rafiq-theme" aria-label="Driver workspace">
-    <Link href="/" prefetch={false} aria-label="RAFIQ home"><RafiqLogo /></Link>
-    {current === 'readiness' ? <>
-      <span>Driver workspace &nbsp; / &nbsp; Session setup</span>
-      <span>Private workspace</span>
-    </> : <>
-      <AnimatedTabs label="Driver workspace" links={
+  const destinations = <AnimatedTabs label="Driver workspace" links={
         (['dashboard', 'sessions', 'clips', 'analysis', 'reports', 'settings'] as const).map(key => ({
           label: key === 'settings' ? 'Settings' : privateTitles[key],
           href: privatePath(key === 'settings' ? 'profile' : key),
           current: key !== active ? undefined
             : current === 'overview' || current === 'analysis' || current === 'settings' ? 'true' : 'page',
         }))
-      } />
+      } />;
+  return <nav className="driver-navigation rafiq-theme" aria-label="Driver workspace">
+    <Link href="/" prefetch={false} aria-label="RAFIQ home"><RafiqLogo /></Link>
+    {current === 'readiness' ? <>
+      <span>Driver workspace &nbsp; / &nbsp; Session setup</span>
+      <span>Private workspace</span>
+    </> : <>
+      {destinations}
+      {current === 'sessions' && <details className="review-menu">
+        <summary>Menu</summary>{destinations}
+      </details>}
       {startAction && <ShimmerButton className="nav-start-session" href={privatePath('readiness')} prefetch={false}>
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round">
           <path d="M8 3v10M3 8h10" />
@@ -144,7 +149,8 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
   const compact = current === 'mcp-authorize';
   const connectionsSection = current === 'connections' || current === 'chat-connection' || current === 'chat';
   const penSettings = penSettingsSections.has(current);
-  const layoutClass = current === 'overview' ? 'driver-layout driver-layout-overview'
+  const layoutClass = current === 'sessions' ? 'driver-layout session-review rafiq-theme'
+    : current === 'overview' ? 'driver-layout driver-layout-overview'
     : current === 'analysis' ? 'driver-layout driver-layout-analysis'
       : !workspace ? `driver-layout pen-settings-layout${penSettings ? ' pen-settings-page rafiq-theme' : ''}`
         : 'driver-layout';
@@ -165,6 +171,9 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
         <h1 id="driver-content" ref={heading} tabIndex={-1}>
           {penSettings || current === 'analysis' ? <BlurText>{title}</BlurText> : title}
         </h1>
+        {current === 'sessions' && showStart && <ShimmerButton className="review-start" href={privatePath('readiness')} prefetch={false}>
+          <span aria-hidden="true">＋</span> Start session
+        </ShimmerButton>}
         {children}
       </div>
     </div>

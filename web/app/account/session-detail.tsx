@@ -1,5 +1,6 @@
 'use client';
 
+import { AnimatedDisclosure, CompactArcLoader } from '../pen';
 import { IncidentContactAttempts, RecordedContactAttempts } from './incident-contact-attempts';
 
 import { IncidentClip } from './incident-clip';
@@ -11,7 +12,7 @@ import { privatePath } from '../account-entry/return';
 import {
   useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject,
 } from 'react';
-import { historyBackHref, sessionStateLabel } from './session-history';
+import { sessionStateLabel } from './session-history';
 import {
   canRetryRead, GateProblem, parseSession, retryAfterTime, sessionHref, type GateDownload, type GateRequest, type SessionRecord,
 } from './session-contract';
@@ -86,8 +87,8 @@ function placeTimelineMarkers(events: TimelineEvent[], range: TimelineRange | nu
     for (const event of events) {
       if (event.kind !== kind) continue;
       const time = eventTime(event);
-      // The narrowest marker lane is about 29 rem, so 8% separates 2 rem targets.
-      const gap = range ? (range.end - range.start) * 0.08 : 0;
+      // Reserve two rem per target even on a 320px viewport.
+      const gap = range ? (range.end - range.start) * 0.16 : 0;
       let row = ends.findIndex(end => time - end > gap);
       if (row < 0) row = ends.length;
       ends[row] = time;
@@ -119,21 +120,15 @@ function selectedCenter(selected: TimelineEvent | null) {
   return eventTime(selected);
 }
 
-function intervalStyle(item: { startMs: number; endMs: number }, range: TimelineRange) {
+function intervalPosition(item: { startMs: number; endMs: number }, range: TimelineRange) {
   const width = range.end - range.start;
   const start = Math.max(range.start, item.startMs);
   const end = Math.min(range.end, item.endMs);
   if (end <= start || width <= 0) return undefined;
   return {
-    left: `${((start - range.start) / width) * 100}%`,
-    width: `${((end - start) / width) * 100}%`,
+    'data-start': 100 * (start - range.start) / width,
+    'data-span': 100 * (end - start) / width,
   };
-}
-
-function pointStyle(atMs: number, range: TimelineRange) {
-  const width = range.end - range.start;
-  if (atMs < range.start || atMs > range.end || width <= 0) return undefined;
-  return { left: `${((atMs - range.start) / width) * 100}%` };
 }
 
 function spanOrder(left: { startMs: number; itemId: string }, right: { startMs: number; itemId: string }) {
@@ -568,11 +563,10 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
   }
 
   if (deleted) return <p role="status">Session deleted</p>;
-  if (loading) return <p role="status">Loading session detail…</p>;
+  if (loading) return <p role="status"><CompactArcLoader label="Loading review" /> Loading session detail…</p>;
   if (failure || !record) return <>
     <p role="alert">This session detail is unavailable.</p>
     {failure && <button className="entry-action entry-secondary" type="button" onClick={retry}>Retry</button>}
-    <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
   </>;
   const deleteAction = <DeleteSessionAction accountId={accountId} record={record} request={request}
     onDeleted={() => setDeleted(true)} />;
@@ -583,7 +577,6 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
         : 'Detailed review is unavailable for this session.'}
     </p>
     <p><Link href={sessionHref('summary', sessionId)} prefetch={false}>View session status</Link></p>
-    <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
     {deleteAction}
   </>;
 
@@ -610,6 +603,14 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
   const markerLayout = placeTimelineMarkers(visibleEvents, range);
 
   return <div className="session-detail">
+    <div className="review-destinations">
+      {fixtureAnalytics && <Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link>}
+      {replayEligible && <Link href={whatIfSourceHref(sessionId)} prefetch={false}>What-If</Link>}
+    </div>
+    <div className="review-date">
+      <time dateTime={record.startedAt}>{new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(new Date(record.startedAt))}</time>
+      {displayedAnalytics && <span>Ready for review</span>}
+    </div>
     <p>{startedAt} — {endedAt}</p>
     <p>
       {record.finalizationKind === 'interrupted' ? 'Interrupted · ' : ''}
@@ -617,7 +618,6 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
     </p>
     {fullDuration !== null && Number.isFinite(fullDuration) && fullDuration >= 0
       && <p>Session duration: {durationExact(fullDuration)}</p>}
-    {replayEligible && <p><Link href={whatIfSourceHref(sessionId)} prefetch={false}>What-If</Link></p>}
     {download && <div className="profile-actions">
       <button className="entry-action entry-secondary" type="button"
         onClick={() => void downloadCsv()} disabled={csvState === 'downloading'}>
@@ -648,6 +648,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
       {missingConfidence ? 'Calculate confidence distributions' : 'Calculate behavior evidence'}
     </button>}
 
+    <h2 className="review-scope">Full session</h2>
     <section ref={metricsRegion} tabIndex={-1} aria-label="Full-session metrics" className="session-kpis">
       {displayedAnalytics ? <SessionMetricCards analytics={displayedAnalytics} heading="h2" />
         : metricTitles.map((title) => <article key={title}>
@@ -657,7 +658,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
         </article>)}
     </section>
 
-    <section aria-labelledby="timeline-heading">
+    <section className="review-timeline" aria-labelledby="timeline-heading">
       <h2 id="timeline-heading" ref={timelineHeading} tabIndex={-1}>Elapsed timeline</h2>
       <p><strong>Elapsed time since session start</strong></p>
       <div className="timeline-controls" aria-label="Timeline range controls">
@@ -686,17 +687,20 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
           <li><span className="timeline-swatch timeline-marker-warning">W</span>Warning</li>
           {emergencies.length > 0 && <li><span className={`timeline-swatch ${reviewStyles.emergency}`}>E</span>Emergency Mode</li>}
         </ul>
+        <div className="timeline-axis" aria-hidden="true">
+          <span>{elapsedExact(range.start)}</span><span>{elapsedExact(range.end)}</span>
+        </div>
         <div className="timeline-grid" ref={plot} onKeyDown={moveMarker}>
           <div className="timeline-row">
             <strong>Observation</strong>
             <div className="timeline-lane" aria-label="Observation intervals">
               {intervals.map((interval) => {
-                const style = intervalStyle(interval, range);
-                if (!style) return null;
+                const position = intervalPosition(interval, range);
+                if (!position) return null;
                 const label = interval.status === 'usable' ? 'Usable observation'
                   : interval.status === 'deliberatePause' ? 'Deliberate pause' : 'Observation lost';
                 return <span key={interval.itemId} className={`timeline-segment timeline-${interval.status}`}
-                  style={style} title={`${label} · ${elapsedExact(interval.startMs)}—${elapsedExact(interval.endMs)}`}
+                  {...position} title={`${label} · ${elapsedExact(interval.startMs)}—${elapsedExact(interval.endMs)}`}
                   aria-label={`${label} ${elapsedExact(interval.startMs)} to ${elapsedExact(interval.endMs)}`} />;
               })}
             </div>
@@ -707,16 +711,16 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
               {intervals.filter((interval) => interval.status === 'usable'
                 && !interval.observableBehaviors.includes(behavior))
                 .map((interval) => {
-                  const style = intervalStyle(interval, range);
-                  return style ? <span key={`unavailable-${interval.itemId}`}
-                    className="timeline-segment timeline-cues-unavailable" style={style}
+                  const position = intervalPosition(interval, range);
+                  return position ? <span key={`unavailable-${interval.itemId}`}
+                    className="timeline-segment timeline-cues-unavailable" {...position}
                     aria-label={`${behaviorLabels[behavior] ?? behavior} cues unavailable from ${elapsedExact(interval.startMs)} to ${elapsedExact(interval.endMs)}`} />
                     : null;
                 })}
               {detections.filter((detection) => detection.behavior === behavior).map((detection) => {
-                const style = intervalStyle(detection, range);
-                return style ? <span key={detection.itemId} className="timeline-segment timeline-detection"
-                  style={style} title={`${behaviorLabels[behavior] ?? behavior} detection · ${elapsedExact(detection.startMs)}—${elapsedExact(detection.endMs)}`}
+                const position = intervalPosition(detection, range);
+                return position ? <span key={detection.itemId} className="timeline-segment timeline-detection"
+                  {...position} title={`${behaviorLabels[behavior] ?? behavior} detection · ${elapsedExact(detection.startMs)}—${elapsedExact(detection.endMs)}`}
                   aria-label={`${behaviorLabels[behavior] ?? behavior} detection from ${elapsedExact(detection.startMs)} to ${elapsedExact(detection.endMs)}, confidence ${detection.confidence}`} />
                   : null;
               })}
@@ -725,7 +729,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
           <div className="timeline-row">
             <strong>Recorded events</strong>
             <div className="timeline-lane timeline-event-lane" aria-label="Recorded event markers"
-              style={{ minHeight: `${Math.max(1, markerLayout.totalRows) * 2.75}rem` }}>
+              data-rows={Math.max(1, markerLayout.totalRows)}>
               {visibleEvents.map((event) => <button key={eventKey(event)} type="button"
                 data-timeline-marker={eventKey(event)}
                 tabIndex={rovingMarkerId === eventKey(event) ? 0 : -1}
@@ -733,8 +737,8 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
                 aria-label={eventLabel(event, items)}
                 title={`${elapsedExact(eventTime(event))} · ${eventLabel(event, items)}`}
                 className={`timeline-marker timeline-marker-${event.kind}${event.kind === 'emergency' ? ' ' + reviewStyles.emergency : ''}`}
-                style={{ ...pointStyle(eventTime(event), range),
-                  insetBlockStart: `${0.25 + (markerLayout.rows.get(eventKey(event)) ?? 0) * 2.75}rem` }}
+                data-start={100 * (eventTime(event) - range.start) / Math.max(1, range.end - range.start)}
+                data-row={markerLayout.rows.get(eventKey(event)) ?? 0}
                 onFocus={() => setFocusedMarker(eventKey(event))}
                 onClick={(click) => selectEvent(event, click.currentTarget)}>{eventMarks[event.kind]}</button>)}
             </div>
@@ -755,7 +759,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
                 <td>{elapsedExact(item.startMs)}</td><td>{elapsedExact(item.endMs)}</td>
                 <td>{durationExact(item.endMs - item.startMs)}</td>
                 <td>{item.status === 'usable' ? item.observableBehaviors
-                  .map((behavior) => behaviorLabels[behavior] ?? behavior).join(', ') || 'Unavailable' : 'Paused'}</td>
+                  .map((behavior) => behaviorLabels[behavior] ?? behavior).join(', ') || 'Unavailable' : item.status === 'deliberatePause' ? 'Paused' : 'Observation lost'}</td>
               </tr>)}
               {detections.map((item) => <tr key={item.itemId}>
                 <th scope="row">{behaviorLabels[item.behavior] ?? item.behavior} detection</th>
@@ -772,43 +776,49 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
 
     {selectedIncident && <section aria-labelledby="evidence-heading" className="incident-evidence">
       <h2 id="evidence-heading" ref={panelHeading} tabIndex={-1}>Incident details · {elapsedExact(selectedIncident.startMs)}</h2>
-      <p><strong>Start:</strong> {elapsedExact(selectedIncident.startMs)} · <strong>End:</strong> {elapsedExact(selectedIncident.endMs)} · <strong>Duration:</strong> {durationExact(selectedIncident.endMs - selectedIncident.startMs)}</p>
-      {selectedIncident.detectionIds.map((id) => {
-        const detection = detections.find((item) => item.itemId === id);
-        if (!detection) return <p key={id}>Detection evidence unavailable for {id}.</p>;
-        const measurements = items.filter((item): item is Measurement =>
-          item.kind === 'measurement' && detection.measurementRefs.includes(item.itemId));
-        return <div key={id}>
-          <p>{behaviorLabels[detection.behavior] ?? detection.behavior}: {elapsedExact(detection.startMs)}—{elapsedExact(detection.endMs)}, duration {durationExact(detection.endMs - detection.startMs)}, confidence {detection.confidence}</p>
-          <details>
-            <summary>Supporting measurements · {behaviorLabels[detection.behavior] ?? detection.behavior}</summary>
-            {measurements.map((measurement) => <p key={measurement.itemId}>
-                {measurement.seriesVersion}: {measurement.samples.map((sample) =>
-                  `${elapsedExact(sample.atMs)} ${sample.code}=${sample.value} ${sample.unit}`).join('; ')}
-              </p>)}
-            {detection.measurementRefs.length === 0 && <p>No supporting measurement was recorded for this detection.</p>}
-            {measurements.length < detection.measurementRefs.length && <p>Some recorded supporting measurements are unavailable.</p>}
-          </details>
-        </div>;
-      })}
-      <h3>Recorded overlap</h3>
-      {(() => {
-        const associated = selectedIncident.detectionIds
-          .map((id) => detections.find((item) => item.itemId === id)).filter((item): item is Detection => item !== undefined);
-        const overlaps = associated.flatMap((left, index) => associated.slice(index + 1).map((right) => ({
-          left, right, duration: Math.min(left.endMs, right.endMs) - Math.max(left.startMs, right.startMs),
-        }))).filter(({ duration }) => duration > 0);
-        return overlaps.length ? overlaps.map(({ left, right, duration }) => <p key={`${left.itemId}:${right.itemId}`}>
-          Overlap: {durationExact(duration)} · {behaviorLabels[left.behavior] ?? left.behavior} and {behaviorLabels[right.behavior] ?? right.behavior}
-        </p>) : <p>{associated.length === selectedIncident.detectionIds.length
-          ? 'No positive overlap was recorded.' : 'Overlap evidence is incomplete.'}</p>;
-      })()}
-      {warnings.filter((warning) => warning.incidentId === selectedIncident.itemId).map((warning) =>
-        <p key={warning.itemId}>{eventLabel({ kind: 'warning', item: warning }, items)} · severity {warning.level}</p>)}
-      {syntheticDispatch && active && <IncidentContactAttempts key={'contact-attempts-' + selectedIncident.itemId}
-        sessionId={sessionId} incidentId={selectedIncident.itemId} request={request} />}
-      <IncidentClip key={'clip-' + selectedIncident.itemId} accountId={accountId} authorityId={authorityId}
-        sessionId={sessionId} incidentId={selectedIncident.itemId} request={request} active={active} range={range} />
+      <div className="incident-facts">
+        <div>
+        <p><strong>Start:</strong> {elapsedExact(selectedIncident.startMs)} · <strong>End:</strong> {elapsedExact(selectedIncident.endMs)} · <strong>Duration:</strong> {durationExact(selectedIncident.endMs - selectedIncident.startMs)}</p>
+        {selectedIncident.detectionIds.map((id) => {
+          const detection = detections.find((item) => item.itemId === id);
+          if (!detection) return <p key={id}>Detection evidence unavailable for {id}.</p>;
+          const measurements = items.filter((item): item is Measurement =>
+            item.kind === 'measurement' && detection.measurementRefs.includes(item.itemId));
+          return <div key={id}>
+            <p>{behaviorLabels[detection.behavior] ?? detection.behavior}: {elapsedExact(detection.startMs)}—{elapsedExact(detection.endMs)}, duration {durationExact(detection.endMs - detection.startMs)}, confidence {detection.confidence}</p>
+            <details open>
+              <summary hidden>Detection evidence</summary>
+              <AnimatedDisclosure chevron label={`Supporting measurements · ${behaviorLabels[detection.behavior] ?? detection.behavior}`}>
+              {measurements.map((measurement) => <p key={measurement.itemId}>
+                  {measurement.seriesVersion}: {measurement.samples.map((sample) =>
+                    `${elapsedExact(sample.atMs)} ${sample.code}=${sample.value} ${sample.unit}`).join('; ')}
+                </p>)}
+              {detection.measurementRefs.length === 0 && <p>No supporting measurement was recorded for this detection.</p>}
+              {measurements.length < detection.measurementRefs.length && <p>Some recorded supporting measurements are unavailable.</p>}
+              </AnimatedDisclosure>
+            </details>
+          </div>;
+        })}
+        <h3>Recorded overlap</h3>
+        {(() => {
+          const associated = selectedIncident.detectionIds
+            .map((id) => detections.find((item) => item.itemId === id)).filter((item): item is Detection => item !== undefined);
+          const overlaps = associated.flatMap((left, index) => associated.slice(index + 1).map((right) => ({
+            left, right, duration: Math.min(left.endMs, right.endMs) - Math.max(left.startMs, right.startMs),
+          }))).filter(({ duration }) => duration > 0);
+          return overlaps.length ? overlaps.map(({ left, right, duration }) => <p key={`${left.itemId}:${right.itemId}`}>
+            Overlap: {durationExact(duration)} · {behaviorLabels[left.behavior] ?? left.behavior} and {behaviorLabels[right.behavior] ?? right.behavior}
+          </p>) : <p>{associated.length === selectedIncident.detectionIds.length
+            ? 'No positive overlap was recorded.' : 'Overlap evidence is incomplete.'}</p>;
+        })()}
+        {warnings.filter((warning) => warning.incidentId === selectedIncident.itemId).map((warning) =>
+          <p key={warning.itemId}>{eventLabel({ kind: 'warning', item: warning }, items)} · severity {warning.level}</p>)}
+        {syntheticDispatch && active && <IncidentContactAttempts key={'contact-attempts-' + selectedIncident.itemId}
+          sessionId={sessionId} incidentId={selectedIncident.itemId} request={request} />}
+        </div>
+        <IncidentClip key={'clip-' + selectedIncident.itemId} accountId={accountId} authorityId={authorityId}
+          sessionId={sessionId} incidentId={selectedIncident.itemId} request={request} active={active} range={range} />
+      </div>
       {!syntheticDispatch && <p>Emergency delivery outcomes are not included in this session’s local review data.</p>}
       <div className="profile-actions">
         {selectedOutOfRange && <button type="button" onClick={returnToSelected}>Back to selected time</button>}
@@ -878,7 +888,7 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
       </div>
     </section>}
 
-    <section aria-labelledby="event-list-heading">
+    <section className="review-events" aria-labelledby="event-list-heading">
       <h2 id="event-list-heading">Visible range events</h2>
       {visibleEvents.length ? <ol>{visibleEvents.map((event) => <li key={eventKey(event)}>
         {event.kind !== 'incident' && <span>{elapsedExact(eventTime(event))} · </span>}
@@ -891,7 +901,6 @@ export function SessionDetail({ sessionId, accountId, authorityId, request, down
     <SessionBehaviorAnalysis analysis={behaviorAnalysis} />
 
     <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
-    <div className="session-actions"><Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>
-      {fixtureAnalytics && <Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link>}{deleteAction}</div>
+    <div className="session-actions">{deleteAction}</div>
   </div>;
 }

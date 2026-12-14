@@ -1,5 +1,6 @@
 'use client';
 
+import { AnimatedTabs } from '../pen';
 import { useState } from 'react';
 import { clipBehaviors } from './clip-playback-contract';
 import { ConfidenceDistributionsSection } from './confidence-distributions';
@@ -44,21 +45,20 @@ export function SessionBehaviorAnalysis({ analysis }: { analysis: BehaviorAnalys
           <label><input type="radio" name="session-behavior-measure"
             checked={measure === 'durationMs'} onChange={() => setMeasure('durationMs')} /> Duration</label>
         </fieldset>
-        <ul className={styles.breakdown} aria-label={measure === 'count' ? 'Detection counts' : 'Usable detection duration'}>
+        <AnimatedTabs label="Behavior breakdown view" tabs={[
+          { label: 'Chart', content: <ul className={styles.breakdown} aria-label={measure === 'count' ? 'Detection counts' : 'Usable detection duration'}>
           {analysis.breakdown.map((row) => {
             const value = row[measure];
             return <li key={row.behavior}>
               <span>{name(row.behavior)}</span>
               {value !== null && <span className={styles.track} aria-hidden="true">
-                <span className={styles.bar} style={{ width: `${100 * value / maximum}%` }} />
+                <span className={styles.bar} data-width={100 * value / maximum} />
               </span>}
               <strong>{value === null ? 'Unavailable' : measure === 'count' ? value : seconds(value)}</strong>
             </li>;
           })}
-        </ul>
-        <details>
-          <summary>Exact behavior breakdown</summary>
-          <div className={styles.table} role="region" aria-label="Exact behavior counts and durations">
+          </ul> },
+          { label: 'Exact behavior breakdown', content: <div className={styles.table} role="region" aria-label="Exact behavior counts and durations">
             <table>
               <thead><tr><th scope="col">Behavior</th><th scope="col">Count</th><th scope="col">Usable duration</th></tr></thead>
               <tbody>{analysis.breakdown.map((row) => <tr key={row.behavior}>
@@ -67,8 +67,8 @@ export function SessionBehaviorAnalysis({ analysis }: { analysis: BehaviorAnalys
                 <td>{row.durationMs === null ? 'Unavailable' : seconds(row.durationMs)}</td>
               </tr>)}</tbody>
             </table>
-          </div>
-        </details>
+          </div> },
+        ]} />
       </>}
     </section>
     <section aria-labelledby="session-distribution-heading">
@@ -105,7 +105,7 @@ function IndividualDurations({ samples }: {
           <span>{name(behavior)}</span>
           <span className={styles.dotTrack} aria-hidden="true">
             {[...counts].map(([duration, count]) => <span className={styles.dot} key={duration}
-              title={`${seconds(duration)} · ${count} recorded`} style={{ left: `${100 * duration / limit}%` }}>
+              title={`${seconds(duration)} · ${count} recorded`} data-position={100 * duration / limit}>
               {count > 1 ? count : '·'}
             </span>)}
           </span>
@@ -141,7 +141,7 @@ function BinnedDurations({ bins }: {
           <th scope="row">{name(row.behavior)}</th>
           {row.counts.map((count, index) => <td key={binLabels[index]}>
             <span className={styles.binTrack} aria-hidden="true">
-              <span className={styles.bar} style={{ height: `${100 * count / maximum}%` }} />
+              <span className={styles.bar} data-height={100 * count / maximum} />
             </span>
             <span>{count}</span>
           </td>)}

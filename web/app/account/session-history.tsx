@@ -1,5 +1,6 @@
 'use client';
 
+import { CompactArcLoader, DataTable, Skeleton, StaggerList } from '../pen';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -83,7 +84,7 @@ export function sessionActionLabel(record: SessionRecord) {
 
 function noSubscription() { return () => {}; }
 
-function localDateTime(value: string) {
+function localDateTime(value: string, history: boolean) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
   return {
@@ -91,9 +92,18 @@ function localDateTime(value: string) {
       year: 'numeric', month: 'short', day: 'numeric',
     }).format(date),
     time: new Intl.DateTimeFormat(undefined, {
-      hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+      hour: 'numeric', minute: '2-digit', timeZoneName: history
+        ? date.getTimezoneOffset() === new Date().getTimezoneOffset() ? undefined : 'longOffset'
+        : 'short',
     }).format(date),
   };
+}
+
+function localZoneLabel() {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone.split('/').at(-1)?.replaceAll('_', ' ');
+  const offset = new Intl.DateTimeFormat('en', { timeZoneName: 'longOffset' }).formatToParts()
+    .find(part => part.type === 'timeZoneName')?.value.replace('GMT', 'UTC');
+  return offset ? `${zone} (${offset})` : zone;
 }
 
 function sessionDuration(startedAt: string, endedAt: string | null) {
@@ -127,15 +137,16 @@ function interruptedSnapshot(sessionId: string) {
 
 type OpenRow = (link: HTMLAnchorElement, href: string, sessionId: string, summary: boolean) => void;
 
-export function SessionRow({ record, onOpen, restored }: {
+export function SessionRow({ record, onOpen, restored, tableRowIndex }: {
   record: SessionRecord;
   onOpen?: OpenRow;
   restored?: boolean;
+  tableRowIndex?: number;
 }) {
   const recovery = useSyncExternalStore(noSubscription,
     () => interruptedSnapshot(record.sessionId), () => false);
-  const startedLocal = localDateTime(record.startedAt);
-  const endedLocal = record.endedAt ? localDateTime(record.endedAt) : null;
+  const startedLocal = localDateTime(record.startedAt, !!onOpen);
+  const endedLocal = record.endedAt ? localDateTime(record.endedAt, !!onOpen) : null;
   const startLabel = startedLocal ? `${startedLocal.date} ${startedLocal.time}` : 'this session';
   const endLabel = !record.endedAt || !endedLocal ? 'End time unavailable'
     : `${endedLocal.date !== startedLocal?.date ? `${endedLocal.date} ` : ''}${endedLocal.time}`;
@@ -145,30 +156,42 @@ export function SessionRow({ record, onOpen, restored }: {
     : sessionHref(summary ? 'summary' : 'session', record.sessionId);
   const action = recovery ? 'Recover interrupted session'
     : detail ? 'View details' : onOpen && summary ? 'View status' : sessionActionLabel(record);
-  return <li className="session-history-row" data-state={record.state} data-analytics={record.analyticsState} data-recovery={recovery}
-    data-restored={restored ? 'true' : undefined}
-    style={restored ? { borderInlineStart: '3px solid var(--settings-stone)' } : undefined}>
-    <dl className="session-row-data">
-      <div><dt>Started</dt><dd>{startedLocal
-        ? <><time dateTime={record.startedAt}>{startedLocal.date}</time> <time dateTime={record.startedAt}>{startedLocal.time}</time></>
-        : 'Start time unavailable'}</dd></div>
-      <div><dt>Ended</dt><dd>{endedLocal && record.endedAt
-        ? <><time dateTime={record.endedAt}>{endedLocal.date !== startedLocal?.date ? endedLocal.date : ''}</time>{' '}
-          <time dateTime={record.endedAt}>{endedLocal.time}</time></>
-        : endLabel}</dd></div>
-      <div><dt>Duration</dt><dd>{sessionDuration(record.startedAt, record.endedAt)}</dd></div>
-      <div><dt>Review status</dt><dd>{sessionStateLabel(record)}{record.finalizationKind === 'interrupted'
-        ? ' · Interrupted; finalized at the last durable observation' : ''}</dd></div>
-      <div><dt>Open</dt><dd><Link href={href} data-history-row={onOpen ? record.sessionId : undefined}
+  const pending = record.state === 'syncing' || (record.state === 'ended' && record.analyticsState === 'pending');
+  const open = <Link href={href} data-history-row={onOpen ? record.sessionId : undefined}
         aria-label={onOpen ? `${action} for ${startLabel}` : undefined} prefetch={false}
         onClick={onOpen ? (event) => {
           if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey
             || event.shiftKey || event.altKey) return;
           event.preventDefault();
           onOpen(event.currentTarget, href, record.sessionId, summary);
-        } : undefined}>{action}</Link></dd></div>
+        } : undefined}>{action}</Link>;
+  const fields = [
+    startedLocal ? <><time dateTime={record.startedAt}>{startedLocal.date}</time>{' '}
+      <time dateTime={record.startedAt}>{startedLocal.time}</time></> : 'Start time unavailable',
+    endedLocal && record.endedAt ? <time dateTime={record.endedAt}>{endLabel}</time> : endLabel,
+    sessionDuration(record.startedAt, record.endedAt),
+    <>{onOpen && pending && <CompactArcLoader label={sessionStateLabel(record)} />}
+      <span>{sessionStateLabel(record)}</span>{record.finalizationKind === 'interrupted'
+        ? ' · Interrupted; finalized at the last durable observation' : ''}</>,
+    open,
+  ];
+  const attributes = {
+    className: 'session-history-row', 'data-state': record.state, 'data-analytics': record.analyticsState,
+    'data-recovery': recovery, 'data-restored': restored || undefined,
+  };
+  if (tableRowIndex !== undefined) return <tr {...attributes} data-index={Math.min(tableRowIndex, 8)}>
+    {fields.map((field, index) => <td key={historyColumns[index]}>
+      {field === open ? <ul className="row-actions"><li>{field}</li></ul> : field}
+    </td>)}
+  </tr>;
+  const Row = onOpen ? 'div' : 'li';
+  return <Row {...attributes}>
+    <dl className="session-row-data">
+      {fields.map((field, index) => <div key={historyColumns[index]}>
+        <dt>{historyColumns[index]}</dt><dd>{field}</dd>
+      </div>)}
     </dl>
-  </li>;
+  </Row>;
 }
 
 /** D01 recent status; true first use shows the empty state instead of a dead list. */
@@ -254,6 +277,8 @@ export function rememberSessionDeleted(accountId: string) {
   try { sessionStorage.setItem('rafiq-session-deleted', accountId); } catch { /* optional storage */ }
 }
 
+const historyColumns = ['Started', 'Ended', 'Duration', 'Review status', 'Open'];
+
 export function SessionHistory({ accountId, authorityId, request, active }: {
   accountId: string;
   authorityId: string;
@@ -270,6 +295,30 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
   const activeRead = useRef<AbortController | null>(null);
   const displayedCursors = useRef<string[]>([]);
   const lastReturn = useRef<string | null>(null);
+  const [wide, setWide] = useState<boolean | null>(null);
+  const focusedPage = useRef<HistoryPage | null>(null);
+  const resizingFocus = useRef<string | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    const container = results.current;
+    if (!container) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = entry.contentRect.width >= 760;
+      if (next === wide) return;
+      resizingFocus.current = document.activeElement instanceof HTMLElement
+        ? document.activeElement.dataset.historyRow : undefined;
+      setWide(next);
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [wide]);
+
+  useLayoutEffect(() => {
+    if (resizingFocus.current) {
+      results.current?.querySelector<HTMLElement>(`[data-history-row="${resizingFocus.current}"]`)?.focus();
+      resizingFocus.current = undefined;
+    }
+  }, [wide]);
 
   async function load(selectedCursors: string[], saved: HistoryReturn | null, focusResults: boolean) {
     if (!active || document.hidden || activeRead.current) return;
@@ -360,22 +409,20 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
   }, [accountId, authorityId, active]);
 
   useLayoutEffect(() => {
-    if (!history?.focusResults) return;
+    if (wide === null || !history?.focusResults || focusedPage.current === history) return;
+    focusedPage.current = history;
     const link = Array.from(results.current?.querySelectorAll<HTMLAnchorElement>('[data-history-row]') ?? [])
       .find((element) => element.dataset.historyRow === history.focusRow);
     const target = link ?? resultsHeading.current;
     if (!target) return;
     if (link && history.restoreOffset !== undefined) {
-      const row = link.closest('li');
+      const row = link.closest('tr, li');
       if (row) window.scrollBy({ top: row.getBoundingClientRect().top - history.restoreOffset, behavior: 'instant' });
-      if (row && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        row.animate([{ backgroundColor: '#282b24' }, { backgroundColor: 'transparent' }], { duration: 150 });
-      }
     } else {
       target.scrollIntoView({ block: 'nearest', behavior: 'instant' });
     }
     target.focus({ preventScroll: true });
-  }, [history]);
+  }, [history, wide]);
 
   const openRow: OpenRow = (link, href, sessionId, summary) => {
     let target = href;
@@ -385,7 +432,7 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
         const saved: HistoryReturn = {
           entryId, accountId, authorityId, sessionId, cursors: history.cursors,
           rowIds: history.page.items.map((row) => row.sessionId),
-          offset: link.closest('li')?.getBoundingClientRect().top ?? 0,
+          offset: link.closest('tr, li')?.getBoundingClientRect().top ?? 0,
         };
         sessionStorage.setItem(historyReturnKey, JSON.stringify(saved));
         window.history.replaceState({ ...window.history.state, [historyReturnKey]: entryId }, '');
@@ -402,13 +449,37 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
     void load(cursors, saved, true);
   }
 
+  const rows = history?.page.items.map((record, index) => <SessionRow key={record.sessionId}
+    record={record} onOpen={openRow} tableRowIndex={wide ? index : undefined}
+    restored={history.focusRow === record.sessionId && history.restoreOffset !== undefined} />);
   return <div className="session-history">
     {deleted && <p role="status">Session deleted</p>}
-    <p>Newest first · {Intl.DateTimeFormat().resolvedOptions().timeZone}</p>
+    <p>Newest first · {localZoneLabel()}</p>
     <div ref={results} aria-busy={busy}>
-      <h2 ref={resultsHeading} tabIndex={-1}>Session history</h2>
-      {busy && <p role="status">{history ? 'Loading another page…' : 'Loading sessions…'}</p>}
-      {failure && <div className="profile-actions">
+      <h2 className="sr-only" ref={resultsHeading} tabIndex={-1}>Session history</h2>
+      {busy && !history && <p role="status">Loading sessions…</p>}
+      {busy && !history ? <div className="history-columns" aria-hidden="true">
+        {historyColumns.map(label => <span key={label}>{label}</span>)}
+      </div> : null}
+      {busy && !history && Array.from({ length: 4 }, (_, index) => <div className="history-placeholder" key={index} aria-hidden="true">
+        {historyColumns.map(label => <Skeleton key={label} />)}
+      </div>)}
+      {history && wide !== null && (history.page.items.length === 0
+        ? <div className="history-empty">
+          <h3>No sessions to show.</h3>
+          <p>After you finish a session, its review status will appear here.</p>
+        </div>
+        : wide ? <DataTable caption="Session history" columns={historyColumns}
+          className={history.focusResults ? 'history-table' : 'history-table history-entrance'}>
+          {rows}
+        </DataTable> : history.focusResults
+          ? <ul className="history-list">{rows?.map(row => <li key={row.key}>{row}</li>)}</ul>
+          : <StaggerList className="history-list">{rows}</StaggerList>)}
+      {busy && history && <p role="status" className="history-feedback">
+        <CompactArcLoader label="Refreshing sessions" /> Loading another page…
+      </p>}
+      {failure && <div className="profile-actions history-feedback">
+        {!navigator.onLine && <p>Reconnect to load sessions.</p>}
         <p role="alert">{failure.expired ? 'This page is no longer available.'
           : history ? 'Couldn’t load sessions.' : 'Session history is currently unavailable.'}</p>
         <button className="entry-action entry-secondary" type="button"
@@ -416,12 +487,6 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
           {failure.expired ? 'Reload sessions' : 'Retry'}
         </button>
       </div>}
-      {history && (history.page.items.length === 0
-        ? <p>No sessions to show.</p>
-        : <ul className="readiness-list">
-          {history.page.items.map((record) => <SessionRow key={record.sessionId} record={record}
-            onOpen={openRow} restored={history.focusRow === record.sessionId && history.restoreOffset !== undefined} />)}
-        </ul>)}
     </div>
     {history && (history.cursors.length > 0 || history.page.nextCursor) && <div className="session-actions">
       {history.cursors.length > 0 && <button className="entry-action entry-secondary" type="button"
@@ -432,7 +497,6 @@ export function SessionHistory({ accountId, authorityId, request, active }: {
       </button>}
     </div>}
     <div className="session-actions">
-      <Link href={privatePath('readiness')} prefetch={false}>Start session</Link>
       <Link href={privatePath('dashboard')} prefetch={false}>Return to Dashboard</Link>
     </div>
   </div>;

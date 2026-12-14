@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import type { ValidatedAnalytics } from './evaluation';
-import { NumberTicker } from '../pen';
+import { NumberTicker, SafetyMotionGuard, SpotlightCard } from '../pen';
 
 function ratioLabel(value: number) {
   return `${(100 * value).toLocaleString(undefined, { maximumFractionDigits: 3 })}% (${value} ratio)`;
@@ -16,6 +17,7 @@ export function SessionMetricCards({ analytics, heading: Heading = 'h3', dashboa
   heading?: 'h2' | 'h3';
   dashboard?: boolean;
 }) {
+  const [initialAnalytics] = useState(analytics);
   function value(unit: string, ...codes: string[]) {
     return analytics.metrics.find((metric) => metric.unit === unit && codes.includes(metric.code))?.value;
   }
@@ -39,7 +41,7 @@ export function SessionMetricCards({ analytics, heading: Heading = 'h3', dashboa
       detail: rate === undefined ? `Rate unavailable · ${unavailableObservation}` : exact(rate, 'incidents/hour') },
     { title: 'Time with detected behavior', metric: duration(behaviorTime), value: exact(behaviorTime, 'ms', unavailableObservation),
       detail: behaviorShare === undefined ? `Share unavailable · ${unavailableObservation}` : ratioLabel(behaviorShare) },
-    { title: 'Observation coverage', metric: { value: coverage === undefined ? undefined : coverage * 100, unit: '%' },
+    { title: 'Observation coverage', low: coverage !== undefined && coverage < 0.9, metric: { value: coverage === undefined ? undefined : coverage * 100, unit: '%' },
       value: coverage === undefined ? unavailableObservation : ratioLabel(coverage),
       detail: [`${exact(usable, 'usable ms')} / ${exact(monitored, 'monitored ms')}`,
         coverage === 0 ? 'No usable observations' : '', coverage !== undefined && coverage < 0.9 ? 'Low coverage' : '']
@@ -47,15 +49,18 @@ export function SessionMetricCards({ analytics, heading: Heading = 'h3', dashboa
     { title: 'Warnings', metric: { value: warnings, unit: '' }, value: exact(warnings, 'count') },
   ];
 
-  return <>
-    {cards.map((card) => <article key={card.title}>
+  return cards.map((card) => {
+    const ticker = card.metric?.value !== undefined && <strong><NumberTicker value={card.metric.value}
+      decimals={Number.isInteger(card.metric.value) ? 0 : card.metric.unit === '%' ? 1 : 3} />{card.metric.unit}</strong>;
+    const metric = <article key={card.title} data-low-coverage={card.low || undefined}>
       <Heading>{card.title}</Heading>
-      {dashboard && card.metric?.value !== undefined ? <>
-        <strong><NumberTicker value={card.metric.value}
-          decimals={Number.isInteger(card.metric.value) ? 0 : card.metric.unit === '%' ? 1 : 3} />{card.metric.unit}</strong>
+      {ticker ? <>
+        {/* Review values must remain exact even during immediate timeline interaction. */}
+        {dashboard || analytics !== initialAnalytics ? ticker : <SafetyMotionGuard>{ticker}</SafetyMotionGuard>}
         <small>{card.value}</small>
       </> : <strong>{card.value}</strong>}
       {card.detail && <small>{card.detail}</small>}
-    </article>)}
-  </>;
+    </article>;
+    return dashboard ? metric : <SpotlightCard className="session-metric" key={card.title}>{metric}</SpotlightCard>;
+  });
 }

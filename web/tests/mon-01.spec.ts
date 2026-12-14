@@ -1,3 +1,4 @@
+import { reviewViewports, verifyReviewLayout } from './review-viewports';
 import { createHash, randomUUID } from 'node:crypto';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { webmFrame, webmHeader } from '../app/account/clip-webm';
@@ -1750,7 +1751,7 @@ test('ANA-02 keeps the validated Dashboard session and focus until the driver op
   }
 });
 
-test('D07 decrypts local timeline evidence and keeps full-session metrics invariant under zoom', async ({ page }) => {
+async function openReviewFixture(page: Page) {
   await signInFixture(page, 'd07-detail');
   const record = { ...endedRecord(), analyticsState: 'ready' };
   await summaryFixture(page, record);
@@ -1815,6 +1816,57 @@ test('D07 decrypts local timeline evidence and keeps full-session metrics invari
     })() }));
 
   await page.goto(origin + '/account/detail?session=' + record.sessionId);
+  return incidentId;
+}
+
+test('D07 and D08 reflow, keep timing geometry and return focus to each selection', async ({ page }, info) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install();
+  const incidentId = await openReviewFixture(page);
+  await page.route(sessionsApi + '/*/incidents/' + incidentId + '/clip', async route => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    const now = await page.evaluate(() => Date.now());
+    await route.fulfill({ headers: corsHeaders, json: {
+      sessionId: new URL(route.request().url()).pathname.split('/').at(-4), incidentId, clipId: randomUUID(),
+      sessionStartedAt: new Date(now - 15000).toISOString(), capturedAt: new Date(now - 10000).toISOString(),
+      expiresAt: new Date(now + 6000).toISOString(), incidentStartedAt: null, incidentEndedAt: null,
+      durationMs: 5000, byteLength: 1024, truncated: false, behaviors: ['drowsiness'],
+      state: 'available', unavailableReason: null,
+    } });
+  });
+  const plot = page.getByRole('region', { name: 'Timeline plot' });
+  const marker = plot.getByRole('button', { name: /^Incident ·/ });
+  await expect(marker).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'Count' })).toBeChecked();
+  for (const [width, zoom] of reviewViewports) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.locator('html').evaluate((root, scale) => { root.style.zoom = String(scale); }, zoom);
+    for (const view of ['detail', 'incident']) {
+      if (view === 'incident') {
+        await marker.press('Enter');
+        await page.getByRole('button', { name: /Supporting measurements · Drowsiness/ }).click();
+        await expect(page.getByText(/eyeClosure=0.6/)).toBeVisible();
+        await expect(page.getByRole('link', { name: 'Open clip' })).toBeVisible();
+        await page.clock.fastForward(7000);
+        await expect(page.getByText(/Clip expired/)).toBeVisible();
+        await expect(page.getByText(/eyeClosure=0.6/)).toBeVisible();
+        await expect(page.getByRole('link', { name: 'Open clip' })).toHaveCount(0);
+      }
+      await verifyReviewLayout(page, width);
+      expect(await plot.getByLabel(/Drowsiness detection from/).first().evaluate(el => el.getBoundingClientRect().width)).toBeGreaterThan(2);
+      await page.screenshot({ path: info.outputPath(`${view}-${width}-${zoom}.png`), fullPage: true });
+    }
+    await page.getByRole('button', { name: 'Close details' }).click();
+    await expect(marker).toBeFocused();
+  }
+  const row = page.getByRole('region', { name: 'Visible range events' }).getByRole('button').first();
+  await row.press('Enter');
+  await page.getByRole('button', { name: 'Close details' }).click();
+  await expect(row).toBeFocused();
+});
+
+test('D07 decrypts local timeline evidence and keeps full-session metrics invariant under zoom', async ({ page }) => {
+  const incidentId = await openReviewFixture(page);
   const main = page.getByRole('main');
   await expect(main.getByRole('heading', { name: 'Session Detail', exact: true })).toBeFocused();
   await expect(main.getByRole('heading', { name: 'Elapsed timeline' })).toBeVisible();
