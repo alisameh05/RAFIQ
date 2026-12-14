@@ -2,11 +2,14 @@
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { privatePath } from '../account-entry/return';
+import { AnimatedTabs, CompactArcLoader, PenIcon, Skeleton } from '../pen';
 import { listenForPrivateAccess } from './private-access';
 import { behaviorCodes, behaviorNames, dateError, defaultFilters, overviewDates, overviewPath, parseSnapshot,
   forgetOverviewReturn, pendingOverviewReturn, rangeKinds, rangeNames, rememberOverview, requestScope,
   sessionDate, sessionScopeLabel, type Filters, type ReadySnapshot, type Snapshot } from './overview-contract';
 import { AppliedScope, OverviewResults } from './overview-results';
+import { periodLabel } from './overview-format';
+import { OverviewJump } from './overview-patterns';
 import { GateProblem, canRetryRead, retryAfterTime, sessionHref, type GateRequest } from './session-contract';
 import './personal-overview.css';
 
@@ -145,97 +148,120 @@ export function PersonalOverview({ accountId, authorityId, active, generation, r
     if (!problem) submit(draft);
   }
 
+  const clearFilters = () => {
+    changeDraft(defaultFilters);
+    submit(defaultFilters);
+  };
+  const requestedScope = [
+    rangeNames[submission.filters.kind],
+    requestedFrom && periodLabel(requestedFrom, requested.through, true),
+    timeZone, sessionScopeLabel(submission.filters.sessionIds, options, timeZone),
+    submission.filters.behaviors.length ? submission.filters.behaviors.map(code => behaviorNames[code]).join(', ') : 'All behaviors',
+  ].filter(Boolean).join(' · ');
+  const working = active && refreshing && !failed;
+
   return <div className="personal-overview">
+    {shown && <OverviewJump target="overview-results" label="Skip to overview results" className="overview-button overview-skip" />}
+    {applied && <AppliedScope snapshot={applied} previous={Boolean(prior)} />}
     <form onSubmit={apply} className="overview-filter" aria-label="Overview filters">
-      <fieldset className="overview-controls">
-        <legend>Date range</legend>
-        {rangeKinds.map(kind => <label key={kind}>
-          <input type="radio" name="overview-date-range" checked={kind === draft.kind}
-            onChange={() => changeDraft({ ...draft, kind })} />{rangeNames[kind]}
-        </label>)}
+      <fieldset>
+        <legend className="sr-only">Date range</legend>
+        <AnimatedTabs label="Date range" choices={rangeKinds.map(kind => ({
+          value: kind, label: rangeNames[kind], selected: kind === draft.kind, onSelect: () => changeDraft({ ...draft, kind }),
+        }))} />
       </fieldset>
-      {draft.kind === 'custom' && <div className="overview-controls overview-dates">
+      {draft.kind === 'custom' && <div className="overview-dates">
         <label>From <input type="date" value={draft.from} aria-invalid={Boolean(error && dateProblem)}
           aria-describedby="overview-date-help"
           onChange={event => changeDraft({ ...draft, from: event.target.value })} /></label>
         <label>Through <input type="date" value={draft.through} aria-invalid={Boolean(error && dateProblem)}
           aria-describedby="overview-date-help"
           onChange={event => changeDraft({ ...draft, through: event.target.value })} /></label>
-        <small id="overview-date-help">{error && dateProblem ? dateProblem : 'Both dates are inclusive.'}</small>
+        <small id="overview-date-help" data-error={Boolean(error && dateProblem) || undefined}>{error && dateProblem ? dateProblem
+          : 'Enter inclusive dates in ' + timeZone + '. A single calendar date can be used for both fields.'}</small>
       </div>}
-      <fieldset id="overview-behavior-filter" tabIndex={-1} className="overview-controls">
-        <legend>Behaviors</legend>
-        {behaviorCodes.map(code => <label key={code}>
-          <input type="checkbox" checked={draft.behaviors.includes(code)} onChange={event =>
-            changeDraft({ ...draft, behaviors: event.target.checked ? [...draft.behaviors, code]
-              : draft.behaviors.filter(value => value !== code) })} />{behaviorNames[code]}
-        </label>)}
-        <small>No selection includes all behaviors. Multiple selections match any selected behavior.</small>
-      </fieldset>
-      <fieldset className="overview-controls overview-sessions">
-        <legend>Sessions</legend>
-        <details>
-          <summary>{draft.sessionIds.length ? draft.sessionIds.length + ' selected' : 'All eligible sessions'}</summary>
-          <div className="overview-session-options">
-            {ready.map(option => <label key={option.sessionId}>
-              <input type="checkbox" checked={draft.sessionIds.includes(option.sessionId)}
-                onChange={event => {
-                  if (event.target.checked && draft.sessionIds.length >= 4) {
-                    setSelectionMessage('Up to 4 sessions can be compared. Remove a session to make room.');
-                    return;
-                  }
-                  changeDraft({ ...draft, sessionIds: event.target.checked ? [...draft.sessionIds, option.sessionId]
-                    : draft.sessionIds.filter(id => id !== option.sessionId) });
-                }} />
-              {sessionDate(option, timeZone)} · Ready
-            </label>)}
-            {!ready.length && <p>No ready sessions in this date range.</p>}
-          </div>
-        </details>
-        {singlePick && <div>
-          <p role="status">Choose at least 2 sessions to compare.</p>
-          <Link href={sessionHref('detail', singlePick.sessionId)} prefetch={false}>Open session detail</Link>
-        </div>}
-        {selectionMessage && <small role="status">{selectionMessage}</small>}
-        {invalid.length > 0 && <div>
-          <p role="status">{invalid.length === 1 ? 'One selected session is' : invalid.length + ' selected sessions are'}
-            {' no longer available for comparison in this range.'}</p>
-          <ul>{invalid.map((id, index) => {
-            const option = options.find(item => item.sessionId === id);
-            return <li key={id}>{option ? sessionDate(option, timeZone) : 'Unavailable selection ' + (index + 1)}
-              {option && (inRange.includes(option) ? ' · ' + option.status : ' · Outside date range')}</li>;
-          })}</ul>
-          <button type="button" className="entry-action entry-secondary" onClick={() =>
-            changeDraft({ ...draft, sessionIds: draft.sessionIds.filter(id => !invalid.includes(id)) })}>
-            Remove unavailable selections
-          </button>
-        </div>}
-      </fieldset>
-      {error && error !== dateProblem && <p role="alert">{error}</p>}
       <div className="overview-controls">
-        <button type="submit" className="entry-action">Apply</button>
-        <button type="button" className="entry-action entry-secondary" onClick={() => {
-          changeDraft(defaultFilters);
-          submit(defaultFilters);
-        }}>Clear filters</button>
+        <fieldset id="overview-behavior-filter" tabIndex={-1} aria-describedby="overview-behavior-help">
+          <legend className="sr-only">Behaviors</legend>
+          {behaviorCodes.map(code => <label key={code} className="overview-check">
+            <input type="checkbox" checked={draft.behaviors.includes(code)} onChange={event =>
+              changeDraft({ ...draft, behaviors: event.target.checked ? [...draft.behaviors, code]
+                : draft.behaviors.filter(value => value !== code) })} />{behaviorNames[code]}
+          </label>)}
+        </fieldset>
+        <fieldset className="overview-sessions">
+          <legend className="sr-only">Sessions</legend>
+          <details>
+            <summary className="overview-button">{draft.sessionIds.length ? 'Sessions (' + draft.sessionIds.length + ')' : 'All eligible sessions'}</summary>
+            <div className="overview-session-options">
+              {ready.map(option => <label key={option.sessionId}>
+                <input type="checkbox" checked={draft.sessionIds.includes(option.sessionId)}
+                  onChange={event => {
+                    if (event.target.checked && draft.sessionIds.length >= 4) {
+                      setSelectionMessage('Up to 4 sessions can be compared. Remove a session to make room.');
+                      return;
+                    }
+                    changeDraft({ ...draft, sessionIds: event.target.checked ? [...draft.sessionIds, option.sessionId]
+                      : draft.sessionIds.filter(id => id !== option.sessionId) });
+                  }} />
+                {sessionDate(option, timeZone)} · Ready
+              </label>)}
+              {!ready.length && <p>No ready sessions in this date range.</p>}
+            </div>
+          </details>
+          {singlePick && <div className="overview-state">
+            <strong>1 selected · {sessionDate(singlePick, timeZone)}</strong>
+            <p role="status">Choose at least 2 sessions to compare.</p>
+            <Link className="overview-button" href={sessionHref('detail', singlePick.sessionId)} prefetch={false}>Open session detail</Link>
+          </div>}
+          {selectionMessage && <p className="overview-note" role="status">{selectionMessage}</p>}
+          {invalid.length > 0 && <div className="overview-state">
+            <p role="status">{invalid.length === 1 ? 'One selected session is' : invalid.length + ' selected sessions are'}
+              {' no longer available for comparison in this range.'}</p>
+            <ul>{invalid.map((id, index) => {
+              const option = options.find(item => item.sessionId === id);
+              return <li key={id}>{option ? sessionDate(option, timeZone) : 'Unavailable selection ' + (index + 1)}
+                {option && (inRange.includes(option) ? ' · ' + option.status : ' · Outside date range')}</li>;
+            })}</ul>
+            <button type="button" className="overview-button" onClick={() =>
+              changeDraft({ ...draft, sessionIds: draft.sessionIds.filter(id => !invalid.includes(id)) })}>
+              Remove unavailable selections
+            </button>
+          </div>}
+        </fieldset>
+        <button type="submit" className="overview-button" data-selected>Apply</button>
+        <button type="button" className="overview-button" onClick={clearFilters}>Clear filters</button>
       </div>
+      <small id="overview-behavior-help">No selection includes all behaviors. Multiple selections match any selected behavior.</small>
+      {error && error !== dateProblem && <p role="alert">{error}</p>}
     </form>
-    {active && refreshing && !failed && <p role="status">
-      {shown ? 'Updating' : 'Loading'} {rangeNames[submission.filters.kind]} · {timeZone}
-      {requestedFrom && ' · ' + requestedFrom + ' through ' + requested.through + ' (inclusive)'}
-      {' · ' + sessionScopeLabel(submission.filters.sessionIds, options, timeZone)}
-      {' · ' + (submission.filters.behaviors.length ? submission.filters.behaviors.map(code => behaviorNames[code]).join(', ') : 'All behaviors')}
-    </p>}
-    {active && (failed || snapshot?.state === 'failed') && <p role="status">
-      Overview calculation could not be loaded.{' '}
-      <button type="button" className="entry-action entry-secondary" onClick={() => submit(submission.filters, snapshot?.state === 'failed')}>Retry overview</button>
-    </p>}
-    {applied && <AppliedScope snapshot={applied} previous={Boolean(prior)} />}
-    {snapshot?.state === 'empty' && <div>
-      <p role="status">{snapshot.counts.syncing ? 'Session records are syncing or analytics are processing.'
-        : 'No ready analytics in this date range.'}</p>
-      {snapshot.options.length ? <Link href={privatePath('sessions')} prefetch={false}>View Sessions</Link>
-        : <Link href={privatePath('readiness')} prefetch={false}>Start session</Link>}
+    {applied && !working && <p className="overview-counts">
+      {applied.counts.ready} ready sessions · {applied.counts.syncing} syncing · {applied.counts.unavailable} unavailable</p>}
+    {working && (shown ? <p className="overview-counts" role="status"><CompactArcLoader decorative />
+      <span>Updating overview · Requested: {requestedScope}</span></p>
+      : <div className="overview-state">
+        <h2>Loading overview</h2>
+        <p role="status"><CompactArcLoader decorative /><span>Resolving the applied scope · {requestedScope}</span></p>
+        <div className="overview-placeholder"><Skeleton /><Skeleton /><Skeleton /></div>
+      </div>)}
+    {active && (failed || snapshot?.state === 'failed') && <div className="overview-state">
+      <h2><PenIcon name="circle-alert" size={20} />Overview could not update</h2>
+      <p role="status">Overview calculation could not be loaded. Requested: {requestedScope}</p>
+      <button type="button" className="overview-button" onClick={() => submit(submission.filters, snapshot?.state === 'failed')}>Retry overview</button>
+    </div>}
+    {snapshot?.state === 'unavailable' && !failed && !working && <div className="overview-state">
+      <h2>Selected session unavailable</h2>
+      <p>A previously selected session is no longer eligible. Replace it to compare the remaining sessions.</p>
+    </div>}
+    {snapshot?.state === 'empty' && !failed && !working && <div className="overview-state">
+      <h2>{snapshot.counts.syncing ? 'Waiting for analytics' : snapshot.options.length ? 'No matching sessions' : 'No completed sessions yet'}</h2>
+      <p role="status">{snapshot.counts.syncing ? 'Session records are syncing or analytics are processing. Review processing status in Sessions.'
+        : snapshot.options.length ? 'No ready analytics in this date range. No ready sessions match the applied scope.'
+          : 'No ready analytics in this date range. Your personal overview becomes available after a session completes.'}</p>
+      {snapshot.options.length ? <Link className="overview-button" href={privatePath('sessions')} prefetch={false}>View Sessions</Link>
+        : <Link className="overview-button" href={privatePath('readiness')} prefetch={false}>Start session</Link>}
+      {snapshot.options.length > 0 && !snapshot.counts.syncing
+        && <button type="button" className="overview-button" onClick={clearFilters}>Clear filters</button>}
     </div>}
     {shown && <OverviewResults snapshot={shown} onOpenSession={rememberComparison} />}
   </div>;
