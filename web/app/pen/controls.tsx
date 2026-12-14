@@ -1,6 +1,6 @@
 'use client';
 
-import { motion } from 'motion/react';
+import { motion, type HTMLMotionProps } from 'motion/react';
 import Link from 'next/link';
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { useCalmMotion } from './safety';
@@ -67,6 +67,8 @@ type Panel = { children: ReactNode; label: string };
 type DisclosureProps = {
   children: ReactNode;
   label: ReactNode;
+  /** Optional button content while expanded, such as "Hide evidence". */
+  expandedLabel?: ReactNode;
   /** true: the built-in Pen chevron before the label (RcI4y, D24 permission details); a node: a custom marker after it. */
   chevron?: ReactNode;
   /** Native details/summary keeps find-in-page and the browser's open state for consumers that rely on it. */
@@ -79,19 +81,20 @@ type DisclosureProps = {
 };
 
 export function AnimatedDisclosure({
-  label, children, chevron = false, native = false, className, triggerClassName = '', panelClassName = '', duration = .2,
+  label, expandedLabel, children, chevron = false, native = false, className, triggerClassName = '', panelClassName = '', duration = .2,
 }: DisclosureProps) {
   const [expanded, setExpanded] = useState(false);
   const calm = useCalmMotion();
   const id = useId();
   const builtInChevron = chevron === true;
   const customChevron = typeof chevron === 'boolean' || chevron == null ? null : chevron;
+  const shown = expanded && expandedLabel !== undefined ? expandedLabel : label;
   const content = <>
     {builtInChevron && <svg className={styles.disclosureChevron} aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"
       fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="m9 18 6-6-6-6" />
     </svg>}
-    {customChevron ? <><span>{label}</span>{customChevron}</> : label}
+    {customChevron ? <><span>{shown}</span>{customChevron}</> : shown}
   </>;
   const transition = { duration: calm ? 0 : duration, ease: 'easeOut' } as const;
   if (native) return <details className={className} onToggle={event => setExpanded(event.currentTarget.open)}>
@@ -135,7 +138,24 @@ type DialogProps = Panel & {
   footerClassName?: string;
 };
 
-export function AnimatedDialog({
+// Multi-phase confirmations already own their trigger, title, focus trap
+// and cancel policy. Keep a single dialog mounted through verification.
+type ManagedDialogProps = Pick<HTMLMotionProps<'div'>, 'children' | 'className' | 'onKeyDown' | 'aria-describedby'> & {
+  'aria-labelledby': string;
+  ref: React.Ref<HTMLDivElement>;
+};
+
+export function AnimatedDialog(props: DialogProps | ManagedDialogProps) {
+  const calm = useCalmMotion();
+  if ('aria-labelledby' in props) {
+    return <motion.div {...props} role="dialog" aria-modal="true"
+      initial={calm ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: calm ? 0 : .16 }} />;
+  }
+  return <TriggeredDialog {...props} />;
+}
+
+function TriggeredDialog({
   label, trigger, triggerSuffix, triggerClassName = '', dialogClassName = '',
   closeLabel = 'Close', closeClassName = '', closeFirst = false, eyebrow,
   role, describedBy, preventClose = false, canClose, onOpenChange, actions, footerClassName = '', children,

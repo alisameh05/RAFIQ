@@ -90,12 +90,6 @@
   text-underline-offset: 0.35em;
 }
 
-.admin-preauth-main {
-  max-width: 41.25rem;
-  margin: clamp(1.5rem, 6vw, 3.75rem) auto 2rem;
-  overflow-wrap: anywhere;
-}
-
 .admin-main {
   max-width: 82rem;
   margin: 1.5rem auto 3rem;
@@ -270,64 +264,6 @@
   height: 1.5rem;
 }
 
-.admin-arc {
-  width: 1.125rem;
-  height: 1.125rem;
-  border: 2px solid var(--stroke-strong);
-  border-top-color: var(--cyan);
-  border-radius: 999px;
-  animation: admin-arc-spin 0.9s linear infinite;
-}
-
-@keyframes admin-arc-spin {
-  to { transform: rotate(360deg); }
-}
-
-/* A02-C01 six-slot OTP field & shared VerifyEmail controls */
-.entry-code {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: clamp(0.25rem, 1vw, 0.65rem);
-  position: relative;
-  max-width: 24rem;
-}
-
-.entry-code span {
-  display: grid;
-  place-items: center;
-  min-height: 3.25rem;
-  border: 1px solid var(--stroke-strong);
-  border-radius: 0.45rem;
-  background: var(--surface);
-  color: var(--ink);
-  font: 700 1.25rem/1 ui-monospace, monospace;
-  pointer-events: none;
-}
-
-.admin-root .entry-code input:not([type="hidden"]) {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  color: transparent;
-  caret-color: transparent;
-  border-color: transparent;
-  background: transparent;
-}
-
-.entry-code:focus-within span[data-caret] {
-  border: 2px solid var(--cyan);
-}
-
-.entry-code:focus-within span[data-selected] {
-  background: var(--cyan);
-  color: #0e100f;
-}
-
-.entry-code:has(input[aria-invalid="true"]) span {
-  border-color: var(--error);
-}
-
 .entry-actions {
   display: flex;
   flex-wrap: wrap;
@@ -392,22 +328,6 @@
   font-weight: 700;
 }
 
-.admin-qr-wrap {
-  display: inline-block;
-  max-width: 100%;
-  padding: 0.75rem;
-  background: #ffffff;
-  border-radius: 0.5rem;
-  margin: 0.75rem 0;
-}
-
-.admin-qr-wrap svg {
-  display: block;
-  max-width: 100%;
-  width: 12rem;
-  height: auto;
-}
-
 .admin-recovery-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
@@ -445,17 +365,6 @@
   border: 1px solid var(--stroke-strong);
   border-radius: 0.5rem;
   padding: 1.5rem;
-}
-
-.admin-password-wrap {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  align-items: center;
-}
-
-.admin-password-wrap input {
-  flex: 1 1 12rem;
 }
 
 @media (max-width: 40rem) {
@@ -555,12 +464,6 @@
     content: attr(data-label) ': ';
     font-weight: 600;
     color: var(--ink-muted);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .admin-arc {
-    animation: none;
   }
 }
 

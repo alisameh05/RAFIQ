@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import QRCode from 'qrcode';
 import { type FormEvent, type Ref, useEffect, useMemo, useRef, useState } from 'react';
-import { VerificationCode } from '../account-entry/verification-code';
+import { CodeInput, CompactArcLoader, ShimmerButton, SpotlightCard } from '../pen';
 import { AdminProblem, type AdminEntry, type AdminRequest, type Enrollment } from './admin-contract';
 
 function extractSecretFromUri(uri: string): string {
@@ -60,19 +60,20 @@ export function AdminOtpSlots({
 }) {
   return (
     <div>
-      <label htmlFor={id}>{label}</label>
-      <p className="admin-muted" id={id + '-hint'}>
-        Enter the 6-digit code from your authenticator app.
-      </p>
-      <VerificationCode
+      <CodeInput
+        label={label}
         id={id}
         ref={inputRef}
         value={value}
-        onCodeChange={onChange}
+        fieldClassName="entry-code"
+        onValueChange={onChange}
         readOnly={disabled}
         aria-invalid={Boolean(error)}
         aria-describedby={error ? `${id}-hint ${errorId}` : `${id}-hint`}
       />
+      <p className="admin-muted" id={id + '-hint'}>
+        Enter the 6-digit code from your authenticator app.
+      </p>
       {error && (
         <p id={errorId} className="admin-error" role="alert">
           {error}
@@ -143,6 +144,7 @@ export function AdminEnrollmentFlow({
 }) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
+  const [manual, setManual] = useState(false);
   const [loadingSetup, setLoadingSetup] = useState(true);
   const [setupError, setSetupError] = useState('');
   const [expired, setExpired] = useState(false);
@@ -230,6 +232,7 @@ export function AdminEnrollmentFlow({
 
   function restartSetup() {
     verifyControllerRef.current?.abort();
+    setManual(false);
     setLoadingSetup(true);
     setSetupError('');
     setExpired(false);
@@ -371,59 +374,69 @@ export function AdminEnrollmentFlow({
           </h2>
           {loadingSetup && (
             <p className="admin-status" role="status">
-              Preparing authenticator setup…
+              <span aria-hidden><CompactArcLoader /></span>Preparing authenticator setup…
             </p>
           )}
           {expired && (
             <div className="admin-panel" role="alert">
               <p>Setup expired.</p>
-              <button type="button" className="admin-btn" onClick={restartSetup}>
+              <ShimmerButton type="button" className="admin-btn" onClick={restartSetup}>
                 Start setup again
-              </button>
+              </ShimmerButton>
             </div>
           )}
           {setupError && (
             <div className="admin-panel" role="alert">
               <p>{setupError}</p>
-              <button type="button" className="admin-btn" onClick={restartSetup}>
+              <ShimmerButton type="button" className="admin-btn" onClick={restartSetup}>
                 Try again
-              </button>
+              </ShimmerButton>
             </div>
           )}
           {enrollment && !loadingSetup && !expired && (
             <>
-              <p>Add RAFIQ in your authenticator app by scanning this QR code.</p>
-              {qrGrid && (
-                <div className="admin-qr-wrap">
-                  <svg
-                    role="img"
-                    aria-label="Authenticator setup QR code"
-                    width={192}
-                    height={192}
-                    viewBox={`0 0 ${qrGrid.size + 8} ${qrGrid.size + 8}`}
+              <SpotlightCard>
+                {manualSecret && (
+                  <details
+                    className="admin-setup-method"
+                    open={manual || !qrGrid}
+                    onToggle={event => setManual(event.currentTarget.open)}
                   >
-                    <rect width={qrGrid.size + 8} height={qrGrid.size + 8} fill="#ffffff" />
-                    {qrGrid.cells.map((row, r) =>
-                      row.map((on, c) =>
-                        on ? <rect key={`${r}-${c}`} x={c + 4} y={r + 4} width={1} height={1} fill="#0e100f" /> : null,
-                      ),
-                    )}
-                  </svg>
-                </div>
-              )}
-              <details>
-                <summary>Enter a setup key instead</summary>
-                <div className="admin-panel">
-                  <p>Enter this key in your authenticator app on this device if you cannot scan the QR code:</p>
-                  <p>
-                    <code>{manualSecret}</code>
-                  </p>
-                </div>
-              </details>
+                    <summary className="admin-btn-link">
+                      {!qrGrid ? 'Setup key' : manual ? 'Show QR code instead' : 'Enter a setup key instead'}
+                    </summary>
+                    <p>Enter this key in your authenticator app on this device if you cannot scan the QR code.</p>
+                    <code tabIndex={0} onFocus={event => window.getSelection()?.selectAllChildren(event.currentTarget)}>
+                      {manualSecret}
+                    </code>
+                  </details>
+                )}
+                {!manual && qrGrid && (
+                  <>
+                    <p>Add RAFIQ in your authenticator app by scanning this QR code.</p>
+                    <div className="admin-qr-wrap">
+                      <svg
+                        role="img"
+                        aria-label="Authenticator setup QR code"
+                        width={192}
+                        height={192}
+                        viewBox={`0 0 ${qrGrid.size + 8} ${qrGrid.size + 8}`}
+                      >
+                        <rect width={qrGrid.size + 8} height={qrGrid.size + 8} fill="var(--rafiq-ink)" />
+                        {qrGrid.cells.map((row, r) =>
+                          row.map((on, c) =>
+                            on ? <rect key={`${r}-${c}`} x={c + 4} y={r + 4} width={1} height={1} fill="var(--rafiq-canvas)" /> : null,
+                          ),
+                        )}
+                      </svg>
+                    </div>
+                  </>
+                )}
+              </SpotlightCard>
               <div className="admin-actions">
-                <button type="button" className="admin-btn" onClick={() => setStep(2)}>
+                <ShimmerButton type="button" className="admin-btn" onClick={() => setStep(2)}>
                   Continue
-                </button>
+                </ShimmerButton>
                 <button type="button" className="admin-btn admin-btn-secondary" onClick={onSignOut}>
                   Sign out
                 </button>
@@ -448,16 +461,16 @@ export function AdminEnrollmentFlow({
             }}
             error={codeError}
             errorId="admin-enroll-otp-error"
-            disabled={verifying}
+            disabled={verifying || cooldown.remainingSeconds > 0}
             inputRef={codeInputRef}
           />
           <p className="admin-status" role="status">
-            {status}
+            {verifying && <span aria-hidden><CompactArcLoader /></span>}{status}
           </p>
           <div className="admin-actions">
-            <button type="submit" className="admin-btn" disabled={verifying}>
+            <ShimmerButton type="submit" className="admin-btn" disabled={verifying || cooldown.remainingSeconds > 0}>
               Verify
-            </button>
+            </ShimmerButton>
             <button
               type="button"
               className="admin-btn admin-btn-secondary"
@@ -481,9 +494,9 @@ export function AdminEnrollmentFlow({
           {codesUnavailable ? (
             <div className="admin-panel" role="alert">
               <p>Recovery codes unavailable. Ask another RAFIQ Owner to reset your authenticator if needed.</p>
-              <button type="button" className="admin-btn" onClick={onCompleted}>
+              <ShimmerButton type="button" className="admin-btn" onClick={onCompleted}>
                 Continue
-              </button>
+              </ShimmerButton>
             </div>
           ) : (
             <form onSubmit={finishEnrollment}>
@@ -527,9 +540,9 @@ export function AdminEnrollmentFlow({
                 </p>
               )}
               <div className="admin-actions">
-                <button type="submit" className="admin-btn">
+                <ShimmerButton type="submit" className="admin-btn">
                   Continue
-                </button>
+                </ShimmerButton>
               </div>
             </form>
           )}
@@ -652,12 +665,12 @@ function AdminTotpVerifyForm({
         inputRef={inputRef}
       />
       <p className="admin-status" role="status">
-        {status}
+        {verifying && <span aria-hidden><CompactArcLoader /></span>}{status}
       </p>
       <div className="admin-actions">
-        <button type="submit" className="admin-btn" disabled={verifying || cooldown.remainingSeconds > 0}>
+        <ShimmerButton type="submit" className="admin-btn" disabled={verifying || cooldown.remainingSeconds > 0}>
           {verifying && verifyingLabel ? verifyingLabel : submitLabel}
-        </button>
+        </ShimmerButton>
         <button
           type="button"
           className="admin-btn admin-btn-secondary"
@@ -897,9 +910,9 @@ export function AdminRecoveryFlow({
             : 'Complete authenticator setup to regain admin access.'}
         </p>
         <div className="admin-actions">
-          <button type="button" className="admin-btn" onClick={onStartEnrollment}>
+          <ShimmerButton type="button" className="admin-btn" onClick={onStartEnrollment}>
             Set up authenticator
-          </button>
+          </ShimmerButton>
         </div>
       </section>
     );
@@ -915,9 +928,9 @@ export function AdminRecoveryFlow({
             {status}
           </p>
           <div className="admin-actions">
-            <button type="button" className="admin-btn" onClick={() => void checkRecoveryStatus()}>
+            <ShimmerButton type="button" className="admin-btn" onClick={() => void checkRecoveryStatus()}>
               Check recovery status
-            </button>
+            </ShimmerButton>
           </div>
         </div>
       ) : (
@@ -947,27 +960,32 @@ export function AdminRecoveryFlow({
             </p>
           )}
           <p className="admin-status" role="status">
-            {status}
+            {submitting && <span aria-hidden><CompactArcLoader /></span>}{status}
           </p>
           <div className="admin-actions">
-            <button type="submit" className="admin-btn" disabled={submitting || cooldown.remainingSeconds > 0}>
+            <ShimmerButton type="submit" className="admin-btn" disabled={submitting || cooldown.remainingSeconds > 0}>
               Verify recovery code
-            </button>
-            {allowBackToAuthenticator && (
-              <Link className="admin-btn admin-btn-secondary" href="/admin" prefetch={false}>
-                Back to authenticator
-              </Link>
-            )}
+            </ShimmerButton>
           </div>
         </form>
       )}
-      <div className="admin-panel">
-        <h2>No recovery code?</h2>
-        <p className="admin-muted">
-          Ask another RAFIQ Owner to reset your authenticator enrollment. After the reset, sign in again to set up
-          your authenticator. Keep your recovery codes private.
-        </p>
+      <div className="admin-owner-help">
+        <SpotlightCard>
+          <h2>No recovery code?</h2>
+          <p>
+            Ask another RAFIQ Owner to reset your authenticator enrollment. After the reset, sign in again to set up
+            your authenticator. Keep your recovery codes private.
+          </p>
+          <p>
+            If you’re the last Owner and have lost both factors, follow the audited deployment recovery procedure.
+          </p>
+        </SpotlightCard>
       </div>
+      {allowBackToAuthenticator && (
+        <Link className="admin-btn-link" href="/admin" prefetch={false}>
+          Back to authenticator
+        </Link>
+      )}
     </section>
   );
 }

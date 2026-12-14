@@ -197,3 +197,36 @@ export async function boundedReportExport(
 
   return new Blob([data], { type: expectedType });
 }
+
+/** Pen scope text such as "3–16 Nov 2026" from frozen calendar dates (YYYY-MM-DD). */
+export function formatReportScope(from: string, through: string): string {
+  const parse = (value: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    return match ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))) : null;
+  };
+  const start = parse(from);
+  const end = parse(through);
+  if (!start || !end) return from === through ? from : `${from} – ${through}`;
+  const part = (date: Date, options: Intl.DateTimeFormatOptions) =>
+    date.toLocaleDateString('en-GB', { ...options, timeZone: 'UTC' });
+  const full = (date: Date) => part(date, { day: 'numeric', month: 'short', year: 'numeric' });
+  if (from === through) return full(start);
+  if (start.getUTCFullYear() !== end.getUTCFullYear()) return `${full(start)} – ${full(end)}`;
+  if (start.getUTCMonth() !== end.getUTCMonth()) {
+    return `${part(start, { day: 'numeric', month: 'short' })} – ${full(end)}`;
+  }
+  return `${start.getUTCDate()}–${full(end)}`;
+}
+
+export function reportKindLabel(kind: ReportSummary['kind']): string {
+  return kind === 'personalTrend' ? 'Personal trend report' : 'Session report';
+}
+
+/** Report timestamps are shown in UTC so list, review and exports name the same instant. */
+export function formatReportUtc(value: string): { date: string; time: string; full: string } {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return { date: value, time: '', full: value };
+  const day = date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }) + ' UTC';
+  return { date: day, time, full: day + ', ' + time };
+}
