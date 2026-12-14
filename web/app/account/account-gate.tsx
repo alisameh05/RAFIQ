@@ -1027,8 +1027,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   }
 
   if (destination && isAnalysisEntry(destination) && (view === destination || view === 'checking' || view === 'unavailable')) {
-    return <div ref={panel} className="driver-private">
-      <SettingsLayout current="analysis" heading={heading}
+    return <div ref={panel} className="driver-private analysis-shell rafiq-theme">
+      <SettingsLayout current="analysis" heading={heading} showStart={view === destination}
         title={destination === 'what-if' && whatIfRunId ? 'What-If comparison' : privateTitles[destination]}>
         <AnalysisNavigation current={destination} />
         {view === 'what-if' && <WhatIfSources key={sessionId} sourceId={whatIfSourceId} runId={whatIfRunId}
@@ -1037,7 +1037,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           download={requestStudyDownload} />}
         {view === 'benchmark' && <Benchmark key={sessionId} releaseId={benchmarkReleaseId}
           request={requestSessionView} active={sessionReadsActive} generation={privateReadGeneration} />}
-        {view === 'analysis' && <p><Link href={privatePath('readiness')} prefetch={false}>Start session</Link></p>}
+        {view === 'analysis' && <p>Choose What-If, Experiment Studio, or Benchmark above to inspect validated analysis evidence.</p>}
         {view === 'checking' && <p role="status">Checking account status…</p>}
         {view === 'unavailable' && <><p role="alert">Couldn’t check account access.</p>
           <button type="button" onClick={retry}>Retry</button></>}
