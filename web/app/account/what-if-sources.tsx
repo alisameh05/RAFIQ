@@ -2,8 +2,11 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { privatePath } from '../account-entry/return';
+import {
+  AnimatedDisclosure, Badge, Banner, CompactArcLoader, MagneticButton, ShimmerButton, Skeleton, SpotlightCard,
+} from '../pen';
 import { GateProblem, sessionHref, type GateRequest } from './session-contract';
 import {
   isReplaySessionId, parseExactScore, parseReplaySource, parseReplaySourcePage,
@@ -39,9 +42,14 @@ export function WhatIfSources({ sourceId, runId, authority, request, active, gen
   if (!active) return null;
   return <div className={styles.workspace}>
     {runId ? <SavedReplay key={JSON.stringify([generation, runId])} runId={runId} request={request} /> :
-      <div key={generation}>
-        <p>Try different thresholds on a past session. These thresholds apply only to this simulation.
-          Live monitoring uses the approved release policy.</p>
+      <div className={styles.stack} key={generation}>
+        <Banner tone="neutral" role="note" className={styles.scopeBanner}>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="12" cy="12" r="10" /><path d="M12 16v-4M12 8h.01" />
+          </svg>
+          <p>Try different thresholds on a past session. These thresholds apply only to this simulation.
+            Live monitoring uses the approved release policy.</p>
+        </Banner>
         <SourcePicker key={JSON.stringify([sourceId, editId])} sourceId={sourceId} editId={editId} authority={authority} request={request} />
         <SavedReplays key={cursor} request={request} initialCursor={cursor} />
       </div>}
@@ -165,72 +173,115 @@ function SourcePicker({ sourceId, editId, authority, request }: Pick<Props, 'sou
   const selectionInChoices = choices.some((source) => source.sessionId === selectedId.toLowerCase()) ? selectedId.toLowerCase() : '';
 
   return <>
-    <section aria-labelledby={pickerId + '-heading'} className={styles.panel}>
-      <h2 id={pickerId + '-heading'}>Source session</h2>
-      <div className={styles.sourceColumns}>
-        <div className={styles.sourceControl}>
-          <label htmlFor={pickerId}>Eligible session</label>
-          <select id={pickerId} ref={picker} value={selectionInChoices} onChange={(event) => {
-            setSelection({ state: 'loading' });
-            setSelectedId(event.currentTarget.value);
-          }}>
-            <option value="">Select an eligible session</option>
-            {choices.map((source) => <option key={source.sessionId} value={source.sessionId}>
-              {sessionDate.format(new Date(source.startedAt))}
-            </option>)}
-          </select>
-          {page.nextCursor && pageState !== 'failed' && <button type="button" className="entry-action"
-            aria-disabled={pageState === 'loading' || undefined}
-            onClick={() => {
-              if (pageState === 'ready') loadPage({ cursor: page.nextCursor ?? undefined });
-            }}>Older eligible sessions</button>}
-          {pageState === 'loading' && <p role="status">Loading eligible sessions…</p>}
-          {pageState === 'failed' && <div role="status">
-            <p>Eligible sessions could not be loaded.</p>
-            <button type="button" className="entry-action" onClick={() => loadPage(pageRequest)}>Retry eligible sessions</button>
-            {pageRequest.cursor && <button type="button" className="entry-action" onClick={() => loadPage({})}>Reload from newest</button>}
+    <section aria-labelledby={pickerId + '-heading'} className={styles.sectionBlock}>
+      <h2 id={pickerId + '-heading'} className={styles.sectionHeading}>Source session</h2>
+      <SpotlightCard className={styles.panelCard}>
+        <div className={styles.sourceColumns}>
+          <div className={styles.sourceControl}>
+            <label htmlFor={pickerId} className={styles.fieldLabel}>Eligible session</label>
+            <div className={styles.selectWrap}>
+              <select id={pickerId} ref={picker} className={styles.selectControl} value={selectionInChoices} onChange={(event) => {
+                setSelection({ state: 'loading' });
+                setSelectedId(event.currentTarget.value);
+              }}>
+                <option value="">Select an eligible session</option>
+                {choices.map((source) => <option key={source.sessionId} value={source.sessionId}>
+                  {sessionDate.format(new Date(source.startedAt))}
+                </option>)}
+              </select>
+              <svg className={styles.selectChevron} aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </div>
+            {page.nextCursor && pageState !== 'failed' && <div className={styles.actionsRow}>
+              <MagneticButton className={styles.secondaryAction}
+                aria-disabled={pageState === 'loading' || undefined}
+                onClick={() => {
+                  if (pageState === 'ready') loadPage({ cursor: page.nextCursor ?? undefined });
+                }}>Older eligible sessions</MagneticButton>
+              <span aria-hidden="true"><CompactArcLoader active={pageState === 'loading'} label="Loading older eligible sessions" /></span>
+            </div>}
+            {pageState === 'loading' && <div className={styles.skeletonStack}>
+              <p role="status">Loading eligible sessions…</p>
+              <Skeleton className={styles.skeletonLine} />
+              <Skeleton className={styles.skeletonShort} />
+            </div>}
+            {pageState === 'failed' && <div className={styles.statusBanner}>
+              <Banner tone="warning" role="status">Eligible sessions could not be loaded.</Banner>
+              <div className={styles.actionsRow}>
+                <MagneticButton className={styles.secondaryAction} onClick={() => loadPage(pageRequest)}>Retry eligible sessions</MagneticButton>
+                {pageRequest.cursor && <MagneticButton className={styles.secondaryAction} onClick={() => loadPage({})}>Reload from newest</MagneticButton>}
+              </div>
+            </div>}
+            {pageState === 'ready' && !choices.length && !page.nextCursor && <Banner tone="neutral" role="note" className={styles.statusBanner}>
+              <p><strong>No eligible sessions.</strong> What-If needs a retained, compatible session with enough usable observations.</p>
+              <Link href={privatePath('sessions')} className={styles.backLink}>View sessions</Link>
+            </Banner>}
+            {unavailable && <Banner tone="warning" role="status">{unavailableSource}</Banner>}
+            {!unavailable && selectedId && selection.state === 'loading' && <div className={styles.statusRow}>
+              <span aria-hidden="true"><CompactArcLoader active label="Checking source eligibility" /></span>
+              <p role="status">Checking source eligibility…</p>
+            </div>}
+            {selection.state === 'failed' && <div className={styles.statusBanner}>
+              <Banner tone="warning" role="status">The selected session could not be checked.</Banner>
+              <div className={styles.actionsRow}>
+                <MagneticButton className={styles.secondaryAction} onClick={() => {
+                  setSelection({ state: 'loading' });
+                  setRetrySelection((value) => value + 1);
+                }}>Retry selected session</MagneticButton>
+              </div>
+            </div>}
+            {eligible && sourceId?.toLowerCase() === eligible.sessionId &&
+              <Link href={sessionHref('detail', eligible.sessionId)} className={styles.backLink}>
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="m12 19-7-7 7-7M19 12H5" />
+                </svg>Back to session
+              </Link>}
+          </div>
+          {eligible && <div className={styles.provenance}>
+            <dl>
+              <dt>Session started</dt><dd>{sessionDate.format(new Date(eligible.startedAt))}</dd>
+              <dt>Measurement version</dt><dd>{eligible.seriesVersion}</dd>
+              <dt>Recorded policy version</dt><dd>{eligible.versions.policy}</dd>
+              <dt>Reference labels</dt>
+              <dd className={styles.labelStatus}>
+                <span>
+                  <Badge tone={eligible.hasReferenceLabels ? 'info' : 'neutral'}>
+                    {eligible.hasReferenceLabels ? 'Reference labels possible' : 'Unlabeled replay'}
+                  </Badge>
+                </span>
+                <span>{eligible.hasReferenceLabels
+                  ? 'Potential reference labels available. Coverage depends on the behavior.'
+                  : 'Reference labels unavailable. You can still compare recorded and simulated counts and rates. Accuracy, false alarms, and missed detections need reference labels.'}</span>
+              </dd>
+            </dl>
+            <AnimatedDisclosure label="Source details" chevron panelClassName={styles.disclosureContent}>
+              <dl>
+                <dt>Catalog version</dt><dd>{eligible.versions.catalog}</dd>
+                <dt>Model version</dt><dd>{eligible.versions.model}</dd>
+              </dl>
+            </AnimatedDisclosure>
           </div>}
-          {pageState === 'ready' && !choices.length && !page.nextCursor && <>
-            <p><strong>No eligible sessions.</strong> What-If needs a retained, compatible session with enough usable observations.</p>
-            <Link href={privatePath('sessions')}>View sessions</Link>
-          </>}
-          {unavailable && <p role="status">{unavailableSource}</p>}
-          {!unavailable && selectedId && selection.state === 'loading' && <p role="status">Checking source eligibility…</p>}
-          {selection.state === 'failed' && <div role="status">
-            <p>The selected session could not be checked.</p>
-            <button type="button" className="entry-action" onClick={() => {
-              setSelection({ state: 'loading' });
-              setRetrySelection((value) => value + 1);
-            }}>Retry selected session</button>
-          </div>}
-          {eligible && sourceId?.toLowerCase() === eligible.sessionId &&
-            <p><Link href={sessionHref('detail', eligible.sessionId)}>Back to session</Link></p>}
         </div>
-        {eligible && <div className={styles.provenance}>
-          <dl>
-            <dt>Session started</dt><dd>{sessionDate.format(new Date(eligible.startedAt))}</dd>
-            <dt>Measurement version</dt><dd>{eligible.seriesVersion}</dd>
-            <dt>Recorded policy version</dt><dd>{eligible.versions.policy}</dd>
-            <dt>Reference labels</dt><dd>{eligible.hasReferenceLabels
-              ? 'Potential reference labels available. Coverage depends on the behavior.'
-              : 'Reference labels unavailable. You can still compare recorded and simulated counts and rates. Accuracy, false alarms, and missed detections need reference labels.'}</dd>
-          </dl>
-          <details><summary>Source details</summary>
-            <dl><dt>Catalog version</dt><dd>{eligible.versions.catalog}</dd>
-              <dt>Model version</dt><dd>{eligible.versions.model}</dd></dl>
-          </details>
-        </div>}
-      </div>
+      </SpotlightCard>
     </section>
-    <section aria-labelledby={pickerId + '-thresholds'} className={styles.panel}>
-      <h2 id={pickerId + '-thresholds'}>Simulation thresholds</h2>
-      {eligible ? savedInput === undefined && eligible.sessionId === sourceId?.toLowerCase()
-        ? <p role="status">Checking saved inputs…</p>
-        : <ThresholdForm key={eligible.sourceRevision} source={eligible} authority={authority} request={request}
-          initial={savedInput?.source.sessionId === eligible.sessionId
-            && savedInput.source.sourceRevision === eligible.sourceRevision ? savedInput.thresholds : undefined}
-          onUnavailable={removeSelection} />
-        : <p>Select a session to see its supported thresholds.</p>}
+
+    <hr className={styles.sectionDivider} />
+
+    <section aria-labelledby={pickerId + '-thresholds'} className={styles.sectionBlock}>
+      <h2 id={pickerId + '-thresholds'} className={styles.sectionHeading}>Simulation thresholds</h2>
+      <SpotlightCard className={styles.panelCard}>
+        {eligible ? savedInput === undefined && eligible.sessionId === sourceId?.toLowerCase()
+          ? <div className={styles.statusRow}>
+            <span aria-hidden="true"><CompactArcLoader active label="Checking saved inputs" /></span>
+            <p role="status">Checking saved inputs…</p>
+          </div>
+          : <ThresholdForm key={eligible.sourceRevision} source={eligible} authority={authority} request={request}
+            initial={savedInput?.source.sessionId === eligible.sessionId
+              && savedInput.source.sourceRevision === eligible.sourceRevision ? savedInput.thresholds : undefined}
+            onUnavailable={removeSelection} />
+          : <p className={styles.bounds}>Select a session to see its supported thresholds.</p>}
+      </SpotlightCard>
     </section>
   </>;
 }
@@ -343,45 +394,56 @@ function ThresholdForm({ source, authority, request, onUnavailable, initial }: {
     }
   }
 
-  return <form ref={form} onSubmit={(event) => void check(event)}>
+  return <form ref={form} className={styles.thresholdForm} onSubmit={(event) => void check(event)}>
     {source.thresholds.map((threshold, index) => {
       const draft = drafts[index];
       const behavior = replayBehaviorLabels[threshold.behavior];
       const field = formId + '-' + index;
       const invalid = draft.included && parseExactScore(draft.exact, threshold) === null;
+      const span = threshold.max - threshold.min;
+      const pct = span > 0 ? Math.max(0, Math.min(100, ((draft.position - threshold.min) / span) * 100)) : 0;
+      const sliderStyle = { '--range-pct': pct + '%' } as CSSProperties;
       return <fieldset className={styles.threshold} key={threshold.behavior}>
         <legend>{behavior}</legend>
         <label className={styles.included}><input type="checkbox" checked={draft.included}
           onChange={(event) => edit(index, { included: event.currentTarget.checked })} /> Include {behavior}</label>
         <div className={styles.inputs}>
-          <label htmlFor={field + '-slider'}>{behavior} threshold slider</label>
-          <input id={field + '-slider'} className={styles.range} type="range" min={threshold.min} max={threshold.max}
-            step={threshold.step} value={draft.position} disabled={!draft.included} aria-describedby={field + '-bounds'}
-            onChange={(event) => {
-              const next = event.currentTarget.valueAsNumber;
-              edit(index, { position: next, exact: next.toFixed(threshold.precision) });
-            }} />
-          <label htmlFor={field + '-exact'}>{behavior} exact threshold</label>
-          <input id={field + '-exact'} type="text" inputMode="decimal" value={draft.exact} maxLength={24}
-            disabled={!draft.included} aria-describedby={field + '-bounds' + (invalid ? ' ' + field + '-error' : '')}
-            aria-invalid={invalid || undefined} onChange={(event) => {
-              const exact = event.currentTarget.value;
-              const position = parseExactScore(exact, threshold);
-              edit(index, position === null ? { exact } : { exact, position });
-            }} />
+          <div className={styles.sliderCol}>
+            <label htmlFor={field + '-slider'} className={styles.controlLabel}>{behavior} threshold slider</label>
+            <input id={field + '-slider'} className={styles.range} style={sliderStyle} type="range" min={threshold.min} max={threshold.max}
+              step={threshold.step} value={draft.position} disabled={!draft.included} aria-describedby={field + '-bounds'}
+              onChange={(event) => {
+                const next = event.currentTarget.valueAsNumber;
+                edit(index, { position: next, exact: next.toFixed(threshold.precision) });
+              }} />
+          </div>
+          <div className={styles.exactCol}>
+            <label htmlFor={field + '-exact'} className={styles.controlLabel}>{behavior} exact threshold</label>
+            <input id={field + '-exact'} className={styles.exactInput} type="text" inputMode="decimal" value={draft.exact} maxLength={24}
+              disabled={!draft.included} aria-describedby={field + '-bounds' + (invalid ? ' ' + field + '-error' : '')}
+              aria-invalid={invalid || undefined} onChange={(event) => {
+                const exact = event.currentTarget.value;
+                const position = parseExactScore(exact, threshold);
+                edit(index, position === null ? { exact } : { exact, position });
+              }} />
+          </div>
         </div>
-        <p id={field + '-bounds'}>Score {bounds(threshold)}</p>
+        <p id={field + '-bounds'} className={styles.bounds}>Score {bounds(threshold)}</p>
         {invalid && <p id={field + '-error'} className={styles.invalid}>Enter a score from {bounds(threshold)}</p>}
       </fieldset>;
     })}
-    <div className={styles.actions}>
-      <button type="submit" value="check" className="entry-action" disabled={busy}>
+    <div className={styles.actionsRow}>
+      <MagneticButton type="submit" value="check" className={styles.secondaryAction} disabled={busy}>
         {action === 'check' ? 'Checking thresholds…' : 'Check thresholds'}
-      </button>
-      <button type="submit" value="run" className="entry-action" disabled={busy}>
+      </MagneticButton>
+      <ShimmerButton type="submit" value="run" className={styles.primaryAction} disabled={busy}>
         {action === 'run' ? 'Submitting simulation…' : 'Run simulation'}
-      </button>
+      </ShimmerButton>
+      <span aria-hidden="true"><CompactArcLoader active={busy} label={action === 'run' ? 'Submitting simulation' : 'Checking thresholds'} /></span>
+      <p className={styles.actionHint}>RAFIQ replays retained measurements from this session and saves a separate comparison.</p>
     </div>
-    <p role="status">{status}</p>
+    <div className={styles.statusRow}>
+      <p role="status">{status}</p>
+    </div>
   </form>;
 }

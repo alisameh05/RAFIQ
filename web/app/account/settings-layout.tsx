@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { ReactNode, Ref } from 'react';
 import { privatePath, privateTitles } from '../account-entry/return';
-import { AnimatedTabs, BlurText, RafiqLogo } from '../pen';
+import { AnimatedTabs, BlurText, RafiqLogo, ShimmerButton } from '../pen';
 import {
   ActivityIcon, ChevronDownIcon, ContactRoundIcon, Link2Icon, Settings2Icon, ShieldIcon, UserRoundIcon,
 } from './pen-settings-icons';
@@ -53,27 +53,39 @@ function settingsItems(current: SettingsSection) {
 
 export function AnalysisNavigation({ current }: { current: AnalysisDestination }) {
   return <nav className="analysis-navigation" aria-label="Analysis">
-    {(['what-if', 'studio', 'benchmark'] as const).map(destination =>
-      <Link key={destination} href={privatePath(destination)} prefetch={false}
-        aria-current={current === destination ? 'page' : undefined}>{privateTitles[destination]}</Link>)}
+    <AnimatedTabs label="Analysis" links={(['what-if', 'studio', 'benchmark'] as const).map(destination => ({
+      label: privateTitles[destination],
+      href: privatePath(destination),
+      current: current === destination ? 'page' : undefined,
+    }))} />
   </nav>;
 }
 
-export function DriverNavigation({ current }: { current: 'dashboard' | WorkspaceSection | 'settings' | 'readiness' }) {
+export function DriverNavigation({ current, showStart = true }: {
+  current: 'dashboard' | WorkspaceSection | 'settings' | 'readiness';
+  showStart?: boolean;
+}) {
   const active = current === 'overview' ? 'dashboard' : current === 'report' ? 'reports' : current;
   return <nav className="driver-navigation rafiq-theme" aria-label="Driver workspace">
     <Link href="/" prefetch={false} aria-label="RAFIQ home"><RafiqLogo /></Link>
     {current === 'readiness' ? <>
       <span>Driver workspace &nbsp; / &nbsp; Session setup</span>
       <span>Private workspace</span>
-    </> : <AnimatedTabs label="Driver workspace" links={
-      (['dashboard', 'sessions', 'clips', 'analysis', 'reports', 'settings'] as const).map(key => ({
-        label: key === 'settings' ? 'Settings' : privateTitles[key],
-        href: privatePath(key === 'settings' ? 'profile' : key),
-        current: key !== active ? undefined
-          : current === 'overview' || current === 'analysis' || current === 'settings' ? 'true' : 'page',
-      }))
-    } />}
+    </> : <>
+      <AnimatedTabs label="Driver workspace" links={
+        (['dashboard', 'sessions', 'clips', 'analysis', 'reports', 'settings'] as const).map(key => ({
+          label: key === 'settings' ? 'Settings' : privateTitles[key],
+          href: privatePath(key === 'settings' ? 'profile' : key),
+          current: key !== active ? undefined
+            : current === 'overview' || current === 'analysis' || current === 'settings' ? 'true' : 'page',
+        }))
+      } />
+      {current === 'analysis' && showStart && <ShimmerButton className="nav-start-session" href={privatePath('readiness')} prefetch={false}>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round">
+          <path d="M8 3v10M3 8h10" />
+        </svg>Start session
+      </ShimmerButton>}
+    </>}
   </nav>;
 }
 
@@ -115,13 +127,14 @@ function CompactIdentityHeader({ accountEmail }: { accountEmail?: string }) {
   </header>;
 }
 
-export function SettingsLayout({ current, heading, children, title = privateTitles[current], beforeHeading, accountEmail }: {
+export function SettingsLayout({ current, heading, children, title = privateTitles[current], beforeHeading, accountEmail, showStart = true }: {
   current: Section;
   heading: Ref<HTMLHeadingElement>;
   children: ReactNode;
   title?: string;
   beforeHeading?: ReactNode;
   accountEmail?: string;
+  showStart?: boolean;
 }) {
   const workspace = current === 'sessions' || current === 'clips' || current === 'analysis' || current === 'overview'
     || current === 'reports' || current === 'report' || current === 'mcp-authorize';
@@ -136,7 +149,7 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
   return <>
     {compact ? <CompactIdentityHeader accountEmail={accountEmail} /> : <>
       <a className="driver-skip" href="#driver-content">Skip to content</a>
-      <DriverNavigation current={workspace ? current : 'settings'} />
+      <DriverNavigation current={workspace ? current : 'settings'} showStart={showStart} />
     </>}
     <div className={layoutClass} data-pen-section={!workspace ? current : undefined}>
       {!workspace && <>
@@ -145,7 +158,9 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
       </>}
       <div className="settings-content">
         {beforeHeading}
-        <h1 id="driver-content" ref={heading} tabIndex={-1}>{penSettings ? <BlurText>{title}</BlurText> : title}</h1>
+        <h1 id="driver-content" ref={heading} tabIndex={-1}>
+          {penSettings || current === 'analysis' ? <BlurText>{title}</BlurText> : title}
+        </h1>
         {children}
       </div>
     </div>

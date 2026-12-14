@@ -63,27 +63,33 @@ export function AnimatedTabs(props: TabsProps) {
 }
 
 type Panel = { children: ReactNode; label: string };
-
 type DisclosureProps = Panel & {
+  chevron?: ReactNode;
   triggerClassName?: string;
   panelClassName?: string;
-  chevron?: ReactNode;
 };
 
 export function AnimatedDisclosure({
-  label, triggerClassName = '', panelClassName = '', chevron, children,
+  label, children, chevron = false, triggerClassName = '', panelClassName = '',
 }: DisclosureProps) {
   const [expanded, setExpanded] = useState(false);
   const calm = useCalmMotion();
   const id = useId();
+  const builtInChevron = chevron === true;
+  const customChevron = typeof chevron === 'boolean' || chevron == null ? null : chevron;
+  const triggerClasses = builtInChevron
+    ? `${styles.disclosureTrigger} ${triggerClassName}`.trim()
+    : `${triggerClassName ? '' : styles.action} ${triggerClassName}`.trim();
   return <>
-    <button type="button" className={`${triggerClassName ? '' : styles.action} ${triggerClassName}`.trim()}
-      aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(!expanded)}>
-      <span>{label}</span>
-      {chevron}
+    <button type="button" className={triggerClasses} aria-expanded={expanded} aria-controls={id}
+      onClick={() => setExpanded(!expanded)}>
+      {builtInChevron && <svg className={styles.disclosureChevron} aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"
+        fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="m9 18 6-6-6-6" />
+      </svg>}
+      {customChevron ? <><span>{label}</span>{customChevron}</> : label}
     </button>
-    <motion.div id={id} initial={false} inert={!expanded}
-      className={`${styles.disclosure} ${panelClassName}`.trim()}
+    <motion.div id={id} initial={false} inert={!expanded} className={`${styles.disclosure} ${panelClassName}`.trim()}
       animate={{ height: expanded ? 'auto' : 0, opacity: expanded ? 1 : 0 }}
       transition={{ duration: calm ? 0 : .2 }}>
       {children}
