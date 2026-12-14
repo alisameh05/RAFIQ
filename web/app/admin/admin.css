@@ -1131,6 +1131,7 @@
   min-height: 2.75rem;
 }
 
+.admin-audit-table td:nth-child(5),
 .admin-audit-ts {
   white-space: nowrap;
 }
@@ -1148,6 +1149,7 @@
 }
 
 .admin-audit-details-btn {
+  white-space: nowrap;
   min-height: 2.75rem;
   padding: 0.45rem 0.85rem;
 }
@@ -1208,7 +1210,8 @@
     flex: 1 1 13rem;
   }
 
-  .admin-audit-ts {
+  .admin-audit-table td:nth-child(5),
+.admin-audit-ts {
     white-space: normal;
   }
 }

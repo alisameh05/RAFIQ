@@ -1,6 +1,6 @@
 'use client';
 
-import { AnimatedTabs, NumberTicker, SpotlightCard } from '../pen';
+import { AnimatedTabs, NumberTicker, SpotlightCard, StaggerList } from '../pen';
 
 import Link from 'next/link';
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -266,7 +266,7 @@ function HealthTrendChart({ title, signal, yMaxFloor, countMode }: ChartProps) {
                 <th scope="col">Availability</th>
               </tr>
             </thead>
-            <tbody>
+            <StaggerList table>
               {signal.series.length === 0 ? (
                 <tr>
                   <td colSpan={4}>No samples recorded</td>
@@ -281,7 +281,7 @@ function HealthTrendChart({ title, signal, yMaxFloor, countMode }: ChartProps) {
                   </tr>
                 ))
               )}
-            </tbody>
+            </StaggerList>
           </table>
         </div>
       )}
@@ -298,6 +298,7 @@ export function AdminServiceHealthPanel({
   onRevoked: () => void;
   onAuthorityLost: () => void;
 }) {
+  const readinessLinkRef = useRef<HTMLAnchorElement>(null);
   const [selectedWindow, setSelectedWindow] = useState<HealthWindow>(() => {
     if (typeof window === 'undefined') return '24h';
     const saved = window.sessionStorage.getItem(STORAGE_WINDOW_KEY);
@@ -435,7 +436,7 @@ export function AdminServiceHealthPanel({
         if (Number.isFinite(savedScroll) && savedScroll > 0) {
           window.scrollTo(0, savedScroll);
         }
-        document.querySelector<HTMLAnchorElement>('.admin-nav a[href="/admin/release-readiness"]')?.focus();
+        readinessLinkRef.current?.focus({ preventScroll: true });
       });
       return () => window.cancelAnimationFrame(frame);
     }
@@ -522,6 +523,7 @@ export function AdminServiceHealthPanel({
           </fieldset>
 
           <Link
+            ref={readinessLinkRef}
             href="/admin/release-readiness"
             prefetch={false}
             className="admin-btn admin-btn-secondary"
@@ -532,7 +534,7 @@ export function AdminServiceHealthPanel({
               }
             }}
           >
-            Open release gates
+            Release Readiness
           </Link>
         </div>
       </div>
@@ -607,7 +609,7 @@ export function AdminServiceHealthPanel({
                       </div>
                       <p className="admin-health-value">
                         {sig.reading.status === 'available' && !isStaleUnknown(sig) ? (
-                          <><NumberTicker value={sig.reading.value} decimals={Number.isInteger(sig.reading.value) ? 0 : 2} /> {sig.reading.unit}</>
+                          <><NumberTicker exact value={sig.reading.value} decimals={Number.isInteger(sig.reading.value) ? 0 : 2} /> {sig.reading.unit}</>
                         ) : formatMetricValue(sig.reading, { stale: isStaleUnknown(sig) })}
                       </p>
                       <p className="admin-muted">
@@ -702,7 +704,7 @@ export function AdminServiceHealthPanel({
                     <th scope="col">Observation time</th>
                   </tr>
                 </thead>
-                <tbody>
+                <StaggerList table>
                   {queueDepth && (
                     <tr>
                       <td>Session sync queue depth</td>
@@ -764,7 +766,7 @@ export function AdminServiceHealthPanel({
                       <td>{formatUtc(storageUsed.lastSampleAt)}</td>
                     </tr>
                   )}
-                </tbody>
+                </StaggerList>
               </table>
             </div>
           </section>
@@ -799,7 +801,7 @@ export function AdminServiceHealthPanel({
                     <th scope="col">Time</th>
                   </tr>
                 </thead>
-                <tbody>
+                <StaggerList table>
                   {lastBackup && (
                     <tr>
                       <td>Last successful backup</td>
@@ -824,7 +826,7 @@ export function AdminServiceHealthPanel({
                       <td>{formatUtc(purgeOverdue.lastSampleAt)}</td>
                     </tr>
                   )}
-                </tbody>
+                </StaggerList>
               </table>
             </div>
           </section>
@@ -859,7 +861,7 @@ export function AdminServiceHealthPanel({
                     <th scope="col">Unconfirmed</th>
                   </tr>
                 </thead>
-                <tbody>
+                <StaggerList table>
                   <tr>
                     <td>Email</td>
                     <td>
@@ -892,7 +894,7 @@ export function AdminServiceHealthPanel({
                       </>
                     )}
                   </tr>
-                </tbody>
+                </StaggerList>
               </table>
             </div>
           </section>

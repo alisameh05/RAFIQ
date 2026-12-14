@@ -59,7 +59,10 @@ export function AdminWorkspaceShell({
         <nav className="admin-nav" aria-label="Administration">
           <AnimatedTabs label="Administration" className="admin-destinations"
             links={navItems.map(({ section, label, href }) => ({
-              href, label, current: current === section ? 'page' : undefined,
+              href, label,
+              accessibleName: section === 'release-readiness' && current === 'health'
+                ? 'Release Readiness navigation' : undefined,
+              current: current === section ? 'page' : undefined,
             }))}
           />
           <span className="admin-role">{entry.role === 'owner' ? 'Owner' : 'Staff'}</span>

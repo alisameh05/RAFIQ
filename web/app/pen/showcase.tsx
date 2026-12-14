@@ -92,14 +92,19 @@ export function BorderBeamCard({ children, className = '' }: Content & { classNa
   </div>;
 }
 
-export function NumberTicker({ value, decimals = 0 }: { value: number; decimals?: number }) {
+export function NumberTicker({ value, decimals = 0, exact = false }: { value: number; decimals?: number; exact?: boolean }) {
   const calm = useCalmMotion();
   const number = useSpring(0, { stiffness: 115, damping: 24 });
   const display = useTransform(number, n => n.toFixed(decimals));
   useEffect(() => {
-    if (!calm) number.set(value);
+    if (!calm && !exact) number.set(value);
     else number.stop();
-  }, [calm, number, value]);
+  }, [calm, exact, number, value]);
+  // Published counts and telemetry must never display interpolated readings.
+  if (exact) return <motion.span className={styles.number} key={value}
+    initial={calm ? false : { y: 2 }} animate={{ y: 0 }} transition={{ duration: calm ? 0 : .15 }}>
+    {value.toFixed(decimals)}
+  </motion.span>;
   return <span className={styles.number}>
     {calm ? value.toFixed(decimals) : <>
       <span className={styles.srOnly}>{value.toFixed(decimals)}</span>

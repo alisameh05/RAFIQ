@@ -12,7 +12,7 @@ import {
   type StaffPage,
   type StaffPrincipal,
 } from './admin-contract';
-import { AnimatedDialog, CompactArcLoader, FaceScannerLoader } from '../pen';
+import { AnimatedDialog, CompactArcLoader, FaceScannerLoader, StaggerList } from '../pen';
 import { AdminStepUpForm } from './admin-mfa';
 
 const ALL_PERMS: AdminPermission[] = ['viewMetrics', 'accountSupport', 'suspension'];
@@ -694,7 +694,7 @@ export function AdminStaffAccessPanel({
                   <th scope="col">Manage</th>
                 </tr>
               </thead>
-              <tbody>
+              <StaggerList table>
                 {items.map((principal) => {
                   const isOpen = editingId === principal.adminId;
                   const permText =
@@ -734,7 +734,7 @@ export function AdminStaffAccessPanel({
                     </Fragment>
                   );
                 })}
-              </tbody>
+              </StaggerList>
             </table>
           </div>
 

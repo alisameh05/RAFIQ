@@ -1,6 +1,6 @@
 'use client';
 
-import { FaceScannerLoader, NumberTicker, SpotlightCard } from '../pen';
+import { Skeleton, NumberTicker, SpotlightCard, StaggerList } from '../pen';
 
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
@@ -360,7 +360,19 @@ export function AdminAdoptionPanel({
     setTimeout(() => customBtnRef.current?.focus(), 0);
   };
 
-  const weekly = data?.trend.some(point => point.from !== point.through);
+  // The server publishes daily buckets up to 30 days and weekly buckets beyond.
+  // Preview the nearest compatible range and require Apply before changing scope.
+  const dayMs = 86_400_000;
+  const weekly = data?.from && data.through && Date.parse(data.through) - Date.parse(data.from) >= 30 * dayMs;
+  const previewGrouping = (group: string) => {
+    if (!data?.through) return;
+    const start = Date.parse(data.through) - (group === 'Week' ? 30 : 29) * dayMs;
+    setDraftFrom(new Date(start).toISOString().slice(0, 10));
+    setDraftThrough(data.through);
+    setCustomError(null);
+    setCustomOpen(true);
+    requestAnimationFrame(() => fromInputRef.current?.focus());
+  };
   const inspectedPoint =
     data && inspectedIndex !== null && inspectedIndex >= 0 && inspectedIndex < data.trend.length
       ? data.trend[inspectedIndex]
@@ -437,6 +449,7 @@ export function AdminAdoptionPanel({
             }}
             noValidate
           >
+            <p className="admin-muted">Ranges up to 30 days show daily trends. Longer ranges show weekly trends.</p>
             <div className="admin-adoption-custom-fields">
               <div className="admin-field">
                 <label htmlFor="adoption-custom-from">From</label>
@@ -497,7 +510,7 @@ export function AdminAdoptionPanel({
 
       {loading && !data && (
         <section className="admin-panel" aria-label="Loading adoption metrics">
-          <FaceScannerLoader label="Loading adoption metrics" />
+          <Skeleton />
           <p className="entry-status">Loading adoption metrics…</p>
         </section>
       )}
@@ -569,10 +582,10 @@ export function AdminAdoptionPanel({
                   {['Day', 'Week'].map(group => {
                     const selected = group === (weekly ? 'Week' : 'Day');
                     return (
-                      <button type="button" key={group} aria-pressed={selected} disabled={selected || loading}
+                      <button type="button" key={group} aria-pressed={selected} disabled={selected || loading || !data.through}
                         className={selected ? 'admin-btn' : 'admin-btn admin-btn-secondary'}
-                        onClick={() => selectPreset(group === 'Day' ? 'last30Days' : 'allHistory')}>
-                        {group}{!selected && (group === 'Day' ? ' (last 30 days)' : ' (all history)')}
+                        onClick={() => previewGrouping(group)}>
+                        {group}
                       </button>
                     );
                   })}
@@ -634,7 +647,7 @@ export function AdminAdoptionPanel({
                         <th scope="col">Completed sessions</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <StaggerList table>
                       {data.trend.map((point) => (
                         <tr key={`${point.from}-${point.through}`}>
                           <td data-label="Date">{bucketLabel(point)}</td>
@@ -642,7 +655,7 @@ export function AdminAdoptionPanel({
                           <td data-label="Completed sessions">{formatMetricText(point.completedSessions)}</td>
                         </tr>
                       ))}
-                    </tbody>
+                    </StaggerList>
                   </table>
                 </div>
               )}
@@ -665,7 +678,7 @@ function AdoptionCard({ title, metric, activeTotal }: {
         <h3>{title}</h3>
         <p className="admin-metric-value">
           {metric.status === 'available' && metric.value !== null
-            ? <NumberTicker value={metric.value} />
+            ? <NumberTicker exact value={metric.value} />
             : <span className="admin-badge">{formatMetricText(metric, { isActiveTotal: activeTotal })}</span>}
         </p>
       </article>
