@@ -191,6 +191,7 @@ def assert_attachment(reply, run):
     assert reply.headers["Content-Disposition"] == f'attachment; filename="rafiq-studio-aggregate-{run["job"]["jobId"]}.json"'
 
 
+@pytest.mark.parametrize("accounts", ["local-fixture", "local-live"], indirect=True)
 @pytest.mark.parametrize(("case", "dataset", "order"), [
     (PAIRED, "synthetic-paired", ("comparison", "baseline")),
     (INDEPENDENT, "synthetic-independent", ("quiet", "standard")),

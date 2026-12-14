@@ -164,13 +164,15 @@ def benchmark_fingerprint(result):
 
 @dataclass(frozen=True)
 class BenchmarkSource:
-    local_fixture: bool = True
+    # `local-fixture` and `local-live` open the labeled synthetic release unless a registry replaces it.
+    # Every other mode stays pending without a registry and rejects synthetic artifacts.
+    local_mode: bool = True
     registry_path: str | Path | None = None
 
 
 def runtime_benchmark_source() -> BenchmarkSource:
     return BenchmarkSource(
-        local_fixture=os.environ.get("RAFIQ_MODE", "local-fixture") == "local-fixture",
+        local_mode=os.environ.get("RAFIQ_MODE", "local-fixture") in ("local-fixture", "local-live"),
         registry_path=os.environ.get("RAFIQ_BENCHMARK_REGISTRY") or None,
     )
 
@@ -186,14 +188,14 @@ def _is_synthetic_release(release_id: str, result: dict | None = None) -> bool:
     )
 
 
-def read_benchmark(*, local_fixture: bool | None = None, release_id: str | None = None,
+def read_benchmark(*, local_mode: bool | None = None, release_id: str | None = None,
                    registry_path: str | Path | None = None):
-    if local_fixture is None:
+    if local_mode is None:
         source = runtime_benchmark_source()
-        local_fixture = source.local_fixture
+        local_mode = source.local_mode
         if registry_path is None:
             registry_path = source.registry_path
-    if not local_fixture:
+    if not local_mode:
         if release_id is not None and _is_synthetic_release(release_id):
             return {"state": "missing"}
         configured = registry_path if registry_path is not None else os.environ.get("RAFIQ_BENCHMARK_REGISTRY") or None
@@ -207,7 +209,7 @@ def read_benchmark(*, local_fixture: bool | None = None, release_id: str | None 
         if release_id is None and index.current is None:
             return {"state": "pending"}
         reference = release_id if release_id is not None else index.current
-        if not local_fixture and _is_synthetic_release(reference):
+        if not local_mode and _is_synthetic_release(reference):
             raise ValueError("Synthetic release cannot be published to hosted accounts")
         release = index.releases.get(reference)
         if release is None:
@@ -220,29 +222,29 @@ def read_benchmark(*, local_fixture: bool | None = None, release_id: str | None 
         checked = Benchmark.model_validate(result)
         if checked.releaseId != reference or benchmark_fingerprint(result) != release.digest:
             raise ValueError("Approved benchmark fingerprint or reference differs")
-        if not local_fixture and _is_synthetic_release(reference, result):
+        if not local_mode and _is_synthetic_release(reference, result):
             raise ValueError("Synthetic benchmark artifact cannot be published to hosted accounts")
         return {"state": "approved", "result": result}
     except (OSError, ValueError, TypeError) as error:
         raise BenchmarkReadError from error
 
 
-def report_benchmark(*, local_fixture: bool | None = None, release_id: str | None = None,
+def report_benchmark(*, local_mode: bool | None = None, release_id: str | None = None,
                      registry_path: str | Path | None = None):
     try:
-        return read_benchmark(local_fixture=local_fixture, release_id=release_id,
+        return read_benchmark(local_mode=local_mode, release_id=release_id,
                               registry_path=registry_path).get("result")
     except BenchmarkReadError:
         return None
 
 
-def register(app, access, *, local_fixture, registry_path: str | Path | None = None):
+def register(app, access, *, local_mode, registry_path: str | Path | None = None):
     @app.get("/api/v1/analysis/benchmark", operation_id="getBenchmark")
     def read(request: Request, authorization: Annotated[str | None, Header()] = None,
              releaseId: Annotated[str | None, Query(min_length=1, max_length=64)] = None):
         with access(request, authorization):
             try:
-                return read_benchmark(local_fixture=local_fixture, release_id=releaseId,
+                return read_benchmark(local_mode=local_mode, release_id=releaseId,
                                       registry_path=registry_path)
             except BenchmarkReadError:
                 raise SessionProblem(503, "benchmark_read_failed", "Benchmark results could not be loaded") from None

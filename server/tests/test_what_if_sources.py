@@ -4,6 +4,7 @@ import os
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+import pytest
 from sqlalchemy import text
 
 from fixture.database import engine_for
@@ -66,6 +67,7 @@ def retained_session(client, headers, owner, *, age=1, series=SERIES, incomplete
     return session_id
 
 
+@pytest.mark.parametrize("accounts", ["local-fixture", "local-live"], indirect=True)
 def test_what_if_picker_checks_current_owner_compatibility_and_completeness(accounts, published_conditions):
     client, session, _ = accounts
     headers, owner = admitted_driver(client, session)
@@ -107,6 +109,7 @@ def test_what_if_picker_checks_current_owner_compatibility_and_completeness(acco
     assert client.get(SOURCES + "/" + older, headers=other).status_code == 404
 
 
+@pytest.mark.parametrize("accounts", ["local-fixture", "local-live"], indirect=True)
 def test_what_if_validation_rechecks_revision_authority_and_lifecycle(accounts, published_conditions):
     client, session, _ = accounts
     headers, owner = admitted_driver(client, session)
@@ -148,3 +151,28 @@ def test_what_if_validation_rechecks_revision_authority_and_lifecycle(accounts, 
     assert client.post(expired_path + "/thresholds/validation", headers=headers, json={
         **draft, "sourceRevision": before["sourceRevision"],
     }).status_code == 404
+
+
+@pytest.mark.parametrize("accounts", ["local-live"], indirect=True)
+def test_hosted_mode_hides_what_if_sources_that_exist(accounts, published_conditions):
+    client, session, _ = accounts
+    headers, owner = admitted_driver(client, session)
+    selected = retained_session(client, headers, owner)
+    path = SOURCES + "/" + selected
+    source = client.get(path, headers=headers).json()
+    draft = {"sourceRevision": source["sourceRevision"], "thresholds": [{"behavior": "drowsiness", "score": 0.82}]}
+    runs = "/api/v1/analysis/what-if/runs"
+    run_headers = {**headers, "Idempotency-Key": str(uuid4())}
+    saved = client.post(runs, headers=run_headers, json={"sessionId": selected, **draft}).json()["statusPath"]
+
+    with client.app.state.fresh_account_app(local_fixture=False, local_live=False) as (hosted, _):
+        assert hosted.get(SOURCES, headers=headers).json() == {"items": [], "nextCursor": None}
+        assert hosted.get(runs, headers=headers).json() == {"items": [], "nextCursor": None}
+        for denied in (
+            hosted.get(path, headers=headers),
+            hosted.post(path + "/thresholds/validation", headers=headers, json=draft),
+            hosted.post(runs, headers=run_headers, json={"sessionId": selected, **draft}),
+            hosted.get(saved, headers=headers),
+            hosted.post(saved + "/retry", headers=headers),
+        ):
+            assert denied.status_code == 404 and denied.json()["code"] == "resource_unavailable"

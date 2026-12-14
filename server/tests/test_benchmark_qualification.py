@@ -162,12 +162,12 @@ class BenchmarkHostedAndWithdrawalTests(unittest.TestCase):
     def test_hosted_defaults_to_pending_and_rejects_synthetic_reference(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("RAFIQ_BENCHMARK_REGISTRY", None)
-            self.assertEqual(read_benchmark(local_fixture=False), {"state": "pending"})
+            self.assertEqual(read_benchmark(local_mode=False), {"state": "pending"})
             self.assertEqual(
-                read_benchmark(local_fixture=False, release_id="synthetic-controlled-release-v1"),
+                read_benchmark(local_mode=False, release_id="synthetic-controlled-release-v1"),
                 {"state": "missing"},
             )
-            self.assertIsNone(report_benchmark(local_fixture=False, release_id="synthetic-controlled-release-v1"))
+            self.assertIsNone(report_benchmark(local_mode=False, release_id="synthetic-controlled-release-v1"))
 
     def test_withdrawn_release_resolves_as_withheld_and_blocks_reports(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -190,27 +190,27 @@ class BenchmarkHostedAndWithdrawalTests(unittest.TestCase):
                 },
             }), encoding="utf-8")
 
-            approved = read_benchmark(local_fixture=False, registry_path=registry)
+            approved = read_benchmark(local_mode=False, registry_path=registry)
             self.assertEqual(approved["state"], "approved")
             self.assertEqual(approved["result"]["releaseId"], "heldout-release-v1")
             self.assertEqual(
-                approved_report_benchmark(artifact, local_fixture=False, registry_path=registry),
+                approved_report_benchmark(artifact, local_mode=False, registry_path=registry),
                 artifact,
             )
-            self.assertTrue(complete_benchmark(artifact, local_fixture=False, registry_path=registry))
+            self.assertTrue(complete_benchmark(artifact, local_mode=False, registry_path=registry))
 
             # Withdraw the release after approval
             index = json.loads(registry.read_text(encoding="utf-8"))
             index["releases"]["heldout-release-v1"]["state"] = "withdrawn"
             registry.write_text(json.dumps(index), encoding="utf-8")
 
-            self.assertEqual(read_benchmark(local_fixture=False, registry_path=registry), {"state": "withheld"})
+            self.assertEqual(read_benchmark(local_mode=False, registry_path=registry), {"state": "withheld"})
             self.assertEqual(
-                read_benchmark(local_fixture=False, release_id="heldout-release-v1", registry_path=registry),
+                read_benchmark(local_mode=False, release_id="heldout-release-v1", registry_path=registry),
                 {"state": "withheld"},
             )
-            self.assertIsNone(report_benchmark(local_fixture=False, release_id="heldout-release-v1", registry_path=registry))
-            self.assertFalse(complete_benchmark(artifact, local_fixture=False, registry_path=registry))
+            self.assertIsNone(report_benchmark(local_mode=False, release_id="heldout-release-v1", registry_path=registry))
+            self.assertFalse(complete_benchmark(artifact, local_mode=False, registry_path=registry))
 
     def test_hosted_rejects_synthetic_artifact_even_if_configured(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -230,11 +230,11 @@ class BenchmarkHostedAndWithdrawalTests(unittest.TestCase):
             }), encoding="utf-8")
 
             self.assertEqual(
-                read_benchmark(local_fixture=False, release_id="synthetic-controlled-release-v1", registry_path=registry),
+                read_benchmark(local_mode=False, release_id="synthetic-controlled-release-v1", registry_path=registry),
                 {"state": "missing"},
             )
             with self.assertRaises(BenchmarkReadError):
-                read_benchmark(local_fixture=False, registry_path=registry)
+                read_benchmark(local_mode=False, registry_path=registry)
 
 
 def scale_r_result_to_five_hours(r_result: dict) -> dict:
@@ -319,7 +319,7 @@ class BenchmarkQualificationPipelineTests(unittest.TestCase):
                 )
                 self.assertEqual(staged["state"], "pending")
                 self.assertTrue(staged["gates"]["passed"])
-                self.assertEqual(read_benchmark(local_fixture=False, registry_path=registry), {"state": "pending"})
+                self.assertEqual(read_benchmark(local_mode=False, registry_path=registry), {"state": "pending"})
 
                 approved_manifest = build_manifest(approved=True)
                 approved_manifest["approvals"]["reproducedDigest"] = staged["digest"]
@@ -330,14 +330,14 @@ class BenchmarkQualificationPipelineTests(unittest.TestCase):
             self.assertEqual(published["state"], "approved")
             self.assertEqual(published["digest"], staged["digest"])
 
-            hosted = read_benchmark(local_fixture=False, registry_path=registry)
+            hosted = read_benchmark(local_mode=False, registry_path=registry)
             self.assertEqual(hosted["state"], "approved")
             validated = Benchmark.model_validate(hosted["result"])
             self.assertEqual(validated.releaseId, "rafiq-heldout-rc1")
             self.assertEqual(len(validated.classes), 5)
             self.assertEqual(validated.monitoredHours, 5.0)
             self.assertEqual(validated.warningDelayP95Ms.value, 200.0)
-            self.assertTrue(complete_benchmark(hosted["result"], local_fixture=False, registry_path=registry))
+            self.assertTrue(complete_benchmark(hosted["result"], local_mode=False, registry_path=registry))
 
     def test_failed_class_withholds_release_unless_partial_approval_granted(self):
         scoring_input = build_scoring_input()
@@ -359,9 +359,9 @@ class BenchmarkQualificationPipelineTests(unittest.TestCase):
                     independent_r_result=r_result,
                 )
             self.assertEqual(withheld["state"], "withheld")
-            self.assertEqual(read_benchmark(local_fixture=False, registry_path=registry), {"state": "pending"})
+            self.assertEqual(read_benchmark(local_mode=False, registry_path=registry), {"state": "pending"})
             self.assertEqual(
-                read_benchmark(local_fixture=False, release_id="rafiq-heldout-rc1", registry_path=registry),
+                read_benchmark(local_mode=False, release_id="rafiq-heldout-rc1", registry_path=registry),
                 {"state": "withheld"},
             )
 
@@ -381,7 +381,7 @@ class BenchmarkQualificationPipelineTests(unittest.TestCase):
                     independent_r_result=r_result,
                 )
             self.assertEqual(approved["state"], "approved")
-            hosted = read_benchmark(local_fixture=False, registry_path=registry)
+            hosted = read_benchmark(local_mode=False, registry_path=registry)
             drinking = next(item for item in hosted["result"]["classes"] if item["behavior"] == "drinking")
             self.assertEqual(drinking["tp"], "withheld")
             self.assertEqual(drinking["precision"]["status"], "withheld")
@@ -442,7 +442,7 @@ class BenchmarkQualificationPipelineTests(unittest.TestCase):
                     independent_r_result=self.five_hour_r,
                 )
                 self.assertEqual(degraded_result["state"], "withheld")
-                self.assertEqual(read_benchmark(local_fixture=False, registry_path=degraded_registry), {"state": "pending"})
+                self.assertEqual(read_benchmark(local_mode=False, registry_path=degraded_registry), {"state": "pending"})
 
                 full_approval = build_manifest(approved=True)
                 full_approval["approvals"]["reproducedDigest"] = staged["digest"]
@@ -460,7 +460,7 @@ class BenchmarkQualificationPipelineTests(unittest.TestCase):
                     independent_r_result=self.five_hour_r, withdraw=True,
                 )
                 self.assertEqual(withdrawn["state"], "withdrawn")
-                self.assertEqual(read_benchmark(local_fixture=False, registry_path=registry), {"state": "withheld"})
+                self.assertEqual(read_benchmark(local_mode=False, registry_path=registry), {"state": "withheld"})
 
     def test_hosted_fastapi_route_gates_and_publishes_via_registry(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -475,7 +475,7 @@ class BenchmarkQualificationPipelineTests(unittest.TestCase):
 
                 app = FastAPI()
                 benchmark_publication.register(app, lambda _req, _auth: nullcontext(),
-                                               local_fixture=False, registry_path=registry)
+                                               local_mode=False, registry_path=registry)
 
                 async def exercise():
                     transport = httpx.ASGITransport(app=app)

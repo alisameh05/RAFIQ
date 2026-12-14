@@ -5,7 +5,9 @@ from uuid import uuid4
 
 import pytest
 
-from fixture.benchmark_publication import benchmark_fingerprint, read_benchmark, report_benchmark
+from fixture.benchmark_publication import (
+    BenchmarkReadError, benchmark_fingerprint, read_benchmark, report_benchmark,
+)
 
 from test_mcp_local import Browser, local, published_export_report, report_result  # noqa: F401
 
@@ -77,9 +79,9 @@ def test_nonapproved_release_hides_aggregates_and_blocks_report_authoring(local,
 
 def test_hosted_release_gate_excludes_fixture_even_with_an_exact_reference():
     reference = "synthetic-controlled-release-v1"
-    assert read_benchmark(local_fixture=False) == {"state": "pending"}
-    assert read_benchmark(local_fixture=False, release_id=reference) == {"state": "missing"}
-    assert report_benchmark(local_fixture=False, release_id=reference) is None
+    assert read_benchmark(local_mode=False) == {"state": "pending"}
+    assert read_benchmark(local_mode=False, release_id=reference) == {"state": "missing"}
+    assert report_benchmark(local_mode=False, release_id=reference) is None
 
 
 def test_report_reader_and_d16_share_the_frozen_approved_release(local, tmp_path):
@@ -165,8 +167,60 @@ def test_hosted_registry_publishes_non_synthetic_release_and_blocks_synthetic(tm
         },
     }), encoding="utf-8")
 
-    assert read_benchmark(local_fixture=False, registry_path=registry) == {"state": "approved", "result": artifact}
-    assert read_benchmark(local_fixture=False, release_id="synthetic-controlled-release-v1", registry_path=registry) == {
+    assert read_benchmark(local_mode=False, registry_path=registry) == {"state": "approved", "result": artifact}
+    assert read_benchmark(local_mode=False, release_id="synthetic-controlled-release-v1", registry_path=registry) == {
         "state": "missing",
     }
-    assert report_benchmark(local_fixture=False, release_id="rafiq-heldout-rc1", registry_path=registry) == artifact
+    assert report_benchmark(local_mode=False, release_id="rafiq-heldout-rc1", registry_path=registry) == artifact
+
+
+def held_out_registry(root, release_id="rafiq-heldout-local-1"):
+    source = Path(__file__).parents[1] / "fixture" / "mcp_synthetic_benchmark.json"
+    artifact = {**json.loads(source.read_text(encoding="utf-8")), "releaseId": release_id,
+                "datasetVersion": "rafiq-heldout-v1", "scope": "Controlled stationary held-out benchmark"}
+    (root / f"{release_id}.json").write_text(json.dumps(artifact), encoding="utf-8")
+    registry = root / "releases.json"
+    registry.write_text(json.dumps({"current": release_id, "releases": {release_id: {
+        "state": "approved", "artifact": f"{release_id}.json", "digest": benchmark_fingerprint(artifact),
+    }}}), encoding="utf-8")
+    return registry, artifact
+
+
+def test_local_live_serves_the_labeled_controlled_release_by_default(monkeypatch):
+    monkeypatch.setenv("RAFIQ_MODE", "local-live")
+    monkeypatch.delenv("RAFIQ_BENCHMARK_REGISTRY", raising=False)
+    current = read_benchmark()
+    assert current["state"] == "approved"
+    assert current["result"]["releaseId"] == "synthetic-controlled-release-v1"
+    assert current["result"]["datasetVersion"] == "synthetic-controlled-v1"
+    assert current["result"]["scope"].startswith("Synthetic ")
+    assert read_benchmark(release_id="synthetic-controlled-release-v1") == current
+    assert report_benchmark() == current["result"]
+
+
+def test_local_live_registry_replaces_the_bundled_release(monkeypatch, tmp_path):
+    registry, artifact = held_out_registry(tmp_path)
+    monkeypatch.setenv("RAFIQ_MODE", "local-live")
+    monkeypatch.setenv("RAFIQ_BENCHMARK_REGISTRY", str(registry))
+    assert read_benchmark() == {"state": "approved", "result": artifact}
+    assert read_benchmark(release_id="synthetic-controlled-release-v1") == {"state": "missing"}
+
+
+def test_local_live_does_not_hide_a_broken_registry_behind_the_bundled_release(monkeypatch, tmp_path):
+    monkeypatch.setenv("RAFIQ_MODE", "local-live")
+    monkeypatch.setenv("RAFIQ_BENCHMARK_REGISTRY", str(tmp_path / "absent.json"))
+    with pytest.raises(BenchmarkReadError):
+        read_benchmark()
+
+
+@pytest.mark.parametrize("mode", ["hosted-validation", "production"])
+def test_hosted_modes_still_reject_the_synthetic_release(monkeypatch, mode):
+    bundled = Path(__file__).parents[1] / "fixture" / "benchmark_releases.json"
+    monkeypatch.setenv("RAFIQ_MODE", mode)
+    monkeypatch.delenv("RAFIQ_BENCHMARK_REGISTRY", raising=False)
+    assert read_benchmark() == {"state": "pending"}
+    monkeypatch.setenv("RAFIQ_BENCHMARK_REGISTRY", str(bundled))
+    assert read_benchmark(release_id="synthetic-controlled-release-v1") == {"state": "missing"}
+    assert report_benchmark() is None
+    with pytest.raises(BenchmarkReadError):
+        read_benchmark()

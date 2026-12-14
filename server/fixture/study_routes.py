@@ -1,4 +1,4 @@
-"""Authenticated local/CI endpoints for the versioned synthetic study fixtures."""
+"""Authenticated endpoints for the versioned synthetic studies in the local runtime modes."""
 
 from typing import Annotated
 from uuid import UUID

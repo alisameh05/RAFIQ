@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import base64
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import os
@@ -123,7 +124,7 @@ def accounts(request, synthetic_recipient, resend_inbox, chat_adapter):
         })
 
     @contextmanager
-    def running_app():
+    def running_app(**changed):
         engine = engine_for("api")
         callback_engine = engine_for("callback")
         admin_auth_engine = engine_for("admin_auth") if os.environ.get("RAFIQ_ADMIN_AUTH_DATABASE_URL") else None
@@ -153,7 +154,7 @@ def accounts(request, synthetic_recipient, resend_inbox, chat_adapter):
                     if admin_auth_engine
                     else None
                 )
-                with TestClient(create_account_app(settings, engine, provider, callback=callback,
+                with TestClient(create_account_app(replace(settings, **changed), engine, provider, callback=callback,
                                                    synthetic_recipient=synthetic_recipient,
                                                    synthetic_receipts=receipts, resend_channel=resend,
                                                    chat_adapter=chat_adapter,

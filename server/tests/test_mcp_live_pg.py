@@ -327,7 +327,7 @@ def test_report_authoring_exports_isolation_and_immediate_withdrawal(accounts, p
         assert started.status_code == 200
         job_id = started.json()["result"]["structuredContent"]["jobId"]
 
-        assert process_once(worker_engine, local_fixture=True) is True
+        assert process_once(worker_engine, local_mode=True) is True
 
         inputs_resp = _mcp_rpc(client, tokens_a["access_token"], "tools/call", name="get_report_inputs",
                                arguments={"jobId": job_id})
@@ -364,7 +364,7 @@ def test_report_authoring_exports_isolation_and_immediate_withdrawal(accounts, p
             "findings": findings,
         })
         assert accepted.json()["result"]["structuredContent"]["outcome"] == "accepted"
-        assert process_once(worker_engine, local_fixture=True) is True
+        assert process_once(worker_engine, local_mode=True) is True
 
         # D17 list & D18 detail + two-driver isolation
         reports_a = client.get("/api/v1/reports", headers=headers_a).json()
@@ -388,7 +388,7 @@ def test_report_authoring_exports_isolation_and_immediate_withdrawal(accounts, p
                 json={"format": fmt},
             )
             assert prep.status_code == 202, prep.json()
-            assert process_once(worker_engine, local_fixture=True) is True
+            assert process_once(worker_engine, local_mode=True) is True
             status_res = client.get(prep.json()["statusPath"], headers=headers_a)
             assert status_res.status_code == 200
             dl_path = status_res.json()["download"]["path"]
@@ -447,7 +447,7 @@ def test_suspension_immediately_denies_mcp_reads_and_downloads(accounts, publish
         job_id = _mcp_rpc(client, tokens_a["access_token"], "tools/call", name="start_report", arguments={
             "requestId": str(uuid4()), "kind": "session", "sessionId": session_a,
         }).json()["result"]["structuredContent"]["jobId"]
-        assert process_once(worker_engine, local_fixture=True) is True
+        assert process_once(worker_engine, local_mode=True) is True
         inputs = _mcp_rpc(client, tokens_a["access_token"], "tools/call", name="get_report_inputs",
                           arguments={"jobId": job_id}).json()["result"]["structuredContent"]
         findings = [{
@@ -462,14 +462,14 @@ def test_suspension_immediately_denies_mcp_reads_and_downloads(accounts, publish
             "templateVersion": inputs["template"]["version"],
             "title": inputs["allowedTitles"][0], "findings": findings,
         }).json()["result"]["structuredContent"]["outcome"] == "accepted"
-        assert process_once(worker_engine, local_fixture=True) is True
+        assert process_once(worker_engine, local_mode=True) is True
         report_id = client.get("/api/v1/reports", headers=headers_a).json()["items"][0]["reportId"]
         prep = client.post(
             f"/api/v1/reports/{report_id}/exports",
             headers={**headers_a, "Idempotency-Key": str(uuid4())},
             json={"format": "pdf"},
         )
-        assert process_once(worker_engine, local_fixture=True) is True
+        assert process_once(worker_engine, local_mode=True) is True
         dl_path = client.get(prep.json()["statusPath"], headers=headers_a).json()["download"]["path"]
         assert client.get(dl_path, headers=headers_a).status_code == 200
 
@@ -505,7 +505,7 @@ def test_unmodified_reference_client_e2e_over_loopback_tcp(accounts, published_c
 
     def worker_loop():
         while not stop_worker.is_set():
-            process_once(worker_engine, local_fixture=True)
+            process_once(worker_engine, local_mode=True)
             sleep(0.1)
 
     worker_thread = threading.Thread(target=worker_loop, daemon=True)
@@ -654,3 +654,51 @@ def test_oauth_code_refresh_replay_and_consent_conflict_are_rejected(accounts, p
     assert stale.json()["code"] == "mcp_consent_conflict"
     grants = client.get("/api/v1/connections/mcp", headers=headers_a).json()["grants"]
     assert all(g["scope"] != "reports:author" for g in grants if g["clientId"] == CLIENT_ID)
+
+
+@pytest.mark.parametrize("accounts", ["local-live"], indirect=True)
+def test_local_live_trend_report_freezes_the_controlled_benchmark(accounts, published_conditions, monkeypatch):
+    client, session, _ = accounts
+    headers, owner = admitted_driver(client, session)
+    for _ in range(2):
+        _run_r_analytics(client, headers, owner)
+    access = _authorize_mcp(client, headers)["access_token"]
+
+    def call(name, **arguments):
+        reply = _mcp_rpc(client, access, "tools/call", name=name, arguments=arguments)
+        return reply.json()["result"]["structuredContent"]
+
+    worker_engine = engine_for("worker")
+
+    def run_worker_once():
+        # The report worker reads its mode and registry from the environment, as it does in Compose.
+        with monkeypatch.context() as live:
+            live.setenv("RAFIQ_MODE", "local-live")
+            live.delenv("RAFIQ_BENCHMARK_REGISTRY", raising=False)
+            assert process_once(worker_engine) is True
+
+    try:
+        job_id = call("start_report", requestId=str(uuid4()), kind="personalTrend", scope={
+            "range": {"kind": "allHistory"}, "timeZone": "UTC", "behaviors": [],
+        })["jobId"]
+        run_worker_once()
+        inputs = call("get_report_inputs", jobId=job_id)
+        submitted = call(
+            "submit_report_draft", jobId=job_id, submissionId=str(uuid4()), inputVersion=inputs["inputVersion"],
+            draftVersion=inputs["draftVersion"], templateVersion=inputs["template"]["version"],
+            title=inputs["allowedTitles"][0], findings=[{
+                "sectionId": item["sectionId"], "sectionVersion": inputs["sectionVersions"][item["sectionId"]],
+                "claim": item["claim"], "evidenceIds": [item["evidenceId"]],
+            } for item in inputs["claimOptions"]],
+        )
+        assert submitted["outcome"] == "accepted"
+        run_worker_once()
+    finally:
+        worker_engine.dispose()
+
+    report_id = client.get("/api/v1/reports", headers=headers).json()["items"][0]["reportId"]
+    report = client.get(f"/api/v1/reports/{report_id}", headers=headers)
+    assert report.status_code == 200, report.json()
+    published = client.get("/api/v1/analysis/benchmark", headers=headers).json()["result"]
+    assert report.json()["benchmark"] == published
+    assert published["releaseId"] == "synthetic-controlled-release-v1"
