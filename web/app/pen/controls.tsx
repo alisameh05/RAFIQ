@@ -1,6 +1,6 @@
 'use client';
 
-import { motion } from 'motion/react';
+import { motion, type HTMLMotionProps } from 'motion/react';
 import Link from 'next/link';
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { useCalmMotion } from './safety';
@@ -122,7 +122,24 @@ type DialogProps = Panel & {
   footerClassName?: string;
 };
 
-export function AnimatedDialog({
+// Multi-phase confirmations already own their trigger, title, focus trap
+// and cancel policy. Keep a single dialog mounted through verification.
+type ManagedDialogProps = Pick<HTMLMotionProps<'div'>, 'children' | 'className' | 'onKeyDown' | 'aria-describedby'> & {
+  'aria-labelledby': string;
+  ref: React.Ref<HTMLDivElement>;
+};
+
+export function AnimatedDialog(props: DialogProps | ManagedDialogProps) {
+  const calm = useCalmMotion();
+  if ('aria-labelledby' in props) {
+    return <motion.div {...props} role="dialog" aria-modal="true"
+      initial={calm ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: calm ? 0 : .16 }} />;
+  }
+  return <TriggeredDialog {...props} />;
+}
+
+function TriggeredDialog({
   label, trigger, triggerSuffix, triggerClassName = '', dialogClassName = '',
   closeLabel = 'Close', closeClassName = '', closeFirst = false, eyebrow,
   role, describedBy, preventClose = false, canClose, onOpenChange, actions, footerClassName = '', children,
