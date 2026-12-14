@@ -91,12 +91,12 @@ for (const step of ['QR', 'manual key', 'verify', 'recovery codes']) {
     await page.goto(origin + '/admin');
     await expect(page.getByRole('img', { name: 'Authenticator setup QR code' })).toBeVisible();
     if (step === 'manual key') {
-      const toggle = page.getByText('Enter a setup key instead');
+      const toggle = page.locator('details summary', { hasText: 'Enter a setup key instead' });
       await toggle.focus();
       await page.keyboard.press('Enter');
-      await expect(page.getByText('Show QR code instead')).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.locator('details')).toHaveJSProperty('open', true);
       await page.keyboard.press('Tab');
-      await expect(page.getByText('JBSWY3DPEHPK3PXP')).toBeFocused();
+      await expect(page.locator('details code')).toBeFocused();
       expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('JBSWY3DPEHPK3PXP');
     }
     if (step === 'verify' || step === 'recovery codes') {

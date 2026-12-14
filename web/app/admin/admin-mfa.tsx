@@ -396,23 +396,21 @@ export function AdminEnrollmentFlow({
           {enrollment && !loadingSetup && !expired && (
             <>
               <SpotlightCard>
-                {qrGrid && manualSecret && (
-                  <div className="admin-setup-method">
-                    <button type="button" className="admin-btn-link" aria-expanded={manual} aria-controls="admin-setup-key" onClick={() => setManual(!manual)}>
-                      {manual ? 'Show QR code instead' : 'Enter a setup key instead'}
-                    </button>
-                  </div>
+                {manualSecret && (
+                  <details
+                    className="admin-setup-method"
+                    open={manual || !qrGrid}
+                    onToggle={event => setManual(event.currentTarget.open)}
+                  >
+                    <summary className="admin-btn-link">
+                      {!qrGrid ? 'Setup key' : manual ? 'Show QR code instead' : 'Enter a setup key instead'}
+                    </summary>
+                    <p>Enter this key in your authenticator app on this device if you cannot scan the QR code.</p>
+                    <code tabIndex={0} onFocus={event => window.getSelection()?.selectAllChildren(event.currentTarget)}>
+                      {manualSecret}
+                    </code>
+                  </details>
                 )}
-                <div id="admin-setup-key" hidden={!manual && !!qrGrid}>
-                  {(manual || !qrGrid) && (
-                    <>
-                      <p>Enter this key in your authenticator app on this device if you cannot scan the QR code.</p>
-                      <code tabIndex={0} onFocus={event => window.getSelection()?.selectAllChildren(event.currentTarget)}>
-                        {manualSecret}
-                      </code>
-                    </>
-                  )}
-                </div>
                 {!manual && qrGrid && (
                   <>
                     <p>Add RAFIQ in your authenticator app by scanning this QR code.</p>
