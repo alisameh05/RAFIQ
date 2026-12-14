@@ -1,5 +1,7 @@
 'use client';
 
+import { AnimatedTabs, NumberTicker, SpotlightCard } from '../pen';
+
 import Link from 'next/link';
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -200,7 +202,7 @@ function HealthTrendChart({ title, signal, yMaxFloor, countMode }: ChartProps) {
                 <polyline
                   key={sIdx}
                   fill="none"
-                  stroke="#72e3ff"
+                  stroke="var(--rafiq-cyan-soft)"
                   strokeWidth="2"
                   points={seg.map((pt) => `${pt.x},${pt.y}`).join(' ')}
                 />
@@ -212,7 +214,7 @@ function HealthTrendChart({ title, signal, yMaxFloor, countMode }: ChartProps) {
                     cx={c.x}
                     cy={c.y}
                     r={c.idx === resolvedIdx ? 5 : 3}
-                    fill={c.idx === resolvedIdx ? '#fffce1' : '#72e3ff'}
+                    fill={c.idx === resolvedIdx ? 'var(--rafiq-ink)' : 'var(--rafiq-cyan-soft)'}
                     onClick={() => setSelectedIdx(c.idx)}
                   />
                 ) : (
@@ -222,7 +224,7 @@ function HealthTrendChart({ title, signal, yMaxFloor, countMode }: ChartProps) {
                     y1={padY + plotH - 6}
                     x2={c.x}
                     y2={padY + plotH}
-                    stroke="#858980"
+                    stroke="var(--rafiq-outline)"
                     strokeDasharray="2 2"
                     onClick={() => setSelectedIdx(c.idx)}
                   />
@@ -311,7 +313,6 @@ export function AdminServiceHealthPanel({
 
   const abortRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
-  const readinessLinkRef = useRef<HTMLAnchorElement>(null);
 
   const clearSnapshot = useCallback(() => {
     abortRef.current?.abort();
@@ -434,7 +435,7 @@ export function AdminServiceHealthPanel({
         if (Number.isFinite(savedScroll) && savedScroll > 0) {
           window.scrollTo(0, savedScroll);
         }
-        readinessLinkRef.current?.focus();
+        document.querySelector<HTMLAnchorElement>('.admin-nav a[href="/admin/release-readiness"]')?.focus();
       });
       return () => window.cancelAnimationFrame(frame);
     }
@@ -508,28 +509,19 @@ export function AdminServiceHealthPanel({
         <div className="admin-health-controls">
           <fieldset className="admin-range-group">
             <legend>Range</legend>
-            <div className="admin-range-options">
-              {WINDOW_OPTIONS.map((opt) => (
-                <label key={opt.value} className="admin-range-option">
-                  <input
-                    type="radio"
-                    name="health-window"
-                    value={opt.value}
-                    checked={selectedWindow === opt.value}
-                    onChange={() => {
-                      setLoading(true);
-                      setErrorMessage('');
-                      setSelectedWindow(opt.value);
-                    }}
-                  />
-                  <span>{opt.label}</span>
-                </label>
-              ))}
-            </div>
+            <AnimatedTabs className="admin-range-options" label="health-window"
+              choices={WINDOW_OPTIONS.map(({ value, label }) => ({
+                value, label, selected: selectedWindow === value,
+                onSelect: () => {
+                  setLoading(true);
+                  setErrorMessage('');
+                  setSelectedWindow(value);
+                },
+              }))}
+            />
           </fieldset>
 
           <Link
-            ref={readinessLinkRef}
             href="/admin/release-readiness"
             prefetch={false}
             className="admin-btn admin-btn-secondary"
@@ -540,7 +532,7 @@ export function AdminServiceHealthPanel({
               }
             }}
           >
-            Release Readiness
+            Open release gates
           </Link>
         </div>
       </div>
@@ -587,6 +579,10 @@ export function AdminServiceHealthPanel({
             </div>
           )}
 
+          {snapshot.signals.some(isStaleUnknown) && (
+            <p className="admin-stale">Some sources are stale. Last known values include their sample times.</p>
+          )}
+
           {allEmpty && (
             <p className="admin-muted" role="status">
               No telemetry samples recorded in this range.
@@ -601,23 +597,36 @@ export function AdminServiceHealthPanel({
                 if (!sig) return null;
                 const badge = statusDisplay(sig);
                 return (
-                  <article key={key} className="admin-health-card">
-                    <div className="admin-health-card-head">
-                      <h3>{title}</h3>
-                      <span className={`admin-status-badge ${badge.toneClass}`}>
-                        <span aria-hidden="true">{badge.icon}</span> {badge.label}
-                      </span>
-                    </div>
-                    <p className="admin-health-value">{formatMetricValue(sig.reading, { stale: isStaleUnknown(sig) })}</p>
-                    <p className="admin-muted">
-                      Sample time: {formatUtc(sig.lastSampleAt)}
-                      {sig.reading.status !== 'available' && sig.reading.reason ? ` · Reason: ${sig.reading.reason}` : ''}
-                    </p>
-                  </article>
+                  <SpotlightCard key={key} className="admin-health-card">
+                    <article>
+                      <div className="admin-health-card-head">
+                        <h3>{title}</h3>
+                        <span className={`admin-status-badge ${badge.toneClass}`}>
+                          <span aria-hidden="true">{badge.icon}</span> {badge.label}
+                        </span>
+                      </div>
+                      <p className="admin-health-value">
+                        {sig.reading.status === 'available' && !isStaleUnknown(sig) ? (
+                          <><NumberTicker value={sig.reading.value} decimals={Number.isInteger(sig.reading.value) ? 0 : 2} /> {sig.reading.unit}</>
+                        ) : formatMetricValue(sig.reading, { stale: isStaleUnknown(sig) })}
+                      </p>
+                      <p className="admin-muted">
+                        Sample time: {formatUtc(sig.lastSampleAt)}
+                        {sig.reading.status !== 'available' && sig.reading.reason ? ` · Reason: ${sig.reading.reason}` : ''}
+                      </p>
+                    </article>
+                  </SpotlightCard>
                 );
               })}
             </div>
           </section>
+
+          <nav className="admin-jump" aria-label="Service Health sections">
+            <a href="#health-trends-heading">Availability and performance</a>
+            <a href="#health-queues-heading">Queues and storage</a>
+            <a href="#health-backup-heading">Backup and deletion</a>
+            <a href="#health-delivery-heading">Emergency delivery</a>
+          </nav>
 
           <section aria-labelledby="health-trends-heading">
             <div className="admin-section-head">

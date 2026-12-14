@@ -8,7 +8,13 @@ import styles from './pen.module.css';
 
 type Tab = { label: string; content: ReactNode };
 
-type TabsProps = { label: string; tabs: Tab[]; className?: string } | {
+type ChoiceProps = {
+  label: string;
+  className?: string;
+  choices: { value: string; label: string; selected: boolean; onSelect: () => void }[];
+};
+
+type TabsProps = ChoiceProps | { label: string; tabs: Tab[]; className?: string } | {
   label: string;
   className?: string;
   links: { label: string; href: string; current?: 'page' | 'true'; icon?: ReactNode }[];
@@ -18,6 +24,17 @@ export function AnimatedTabs(props: TabsProps) {
   const calm = useCalmMotion();
   const [selected, setSelected] = useState(0);
   const id = useId();
+  if ('choices' in props) return <div className={props.className}>
+    {props.choices.map(choice => (
+      <label key={choice.value} className={styles.choice}>
+        {choice.selected && <motion.span className={styles.pill} layoutId={calm ? undefined : id}
+          transition={{ type: 'spring', stiffness: 420, damping: 36 }} />}
+        <input type="radio" name={props.label} value={choice.value}
+          checked={choice.selected} onChange={choice.onSelect} />
+        <span>{choice.label}</span>
+      </label>
+    ))}
+  </div>;
   // Page destinations keep native link behavior, including opening in another tab.
   if ('links' in props) return <div className={`${styles.tabs} ${props.className ?? ''}`.trim()}>
     {props.links.map(link => <Link key={link.href} href={link.href} prefetch={false} aria-current={link.current}>
@@ -80,7 +97,17 @@ type DisclosureProps = {
   duration?: number;
 };
 
-export function AnimatedDisclosure({
+export function AnimatedDisclosure(props: DisclosureProps | { panelOnly: true; children: ReactNode; className?: string }) {
+  const calm = useCalmMotion();
+  // The parent table owns the trigger, focus and authorization of a detail row.
+  if ('panelOnly' in props) return <motion.div className={props.className}
+    initial={calm ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: calm ? 0 : .12 }}>
+    {props.children}
+  </motion.div>;
+  return <DisclosureWithTrigger {...props} />;
+}
+
+function DisclosureWithTrigger({
   label, expandedLabel, children, chevron = false, native = false, className, triggerClassName = '', panelClassName = '', duration = .2,
 }: DisclosureProps) {
   const [expanded, setExpanded] = useState(false);

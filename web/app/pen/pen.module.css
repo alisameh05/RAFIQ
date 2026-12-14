@@ -189,3 +189,13 @@
 .disclosureSummary { list-style: none; cursor: pointer; }
 .disclosureSummary::-webkit-details-marker { display: none; }
 details[open] > .disclosureSummary .disclosureChevron { transform: rotate(90deg); color: var(--rafiq-ink); }
+
+.choice {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  padding: var(--rafiq-spacing-sm) var(--rafiq-spacing-base);
+  gap: var(--rafiq-spacing-xxs);
+  cursor: pointer;
+}

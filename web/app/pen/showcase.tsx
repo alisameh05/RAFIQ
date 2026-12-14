@@ -116,7 +116,17 @@ export function StaggerRow({ children, index = 0 }: Content & { index?: number }
   </motion.li>;
 }
 
-export function StaggerList({ children, className = '', label }: Content & { className?: string; label?: string }) {
+export function StaggerList({ children, className = '', label, table = false }: Content & {
+  className?: string; label?: string; table?: boolean;
+}) {
+  const calm = useCalmMotion();
+  // Keep rows directly inside semantic row groups, including paired detail rows.
+  if (table) return <>{Children.map(children, (child, index) => (
+    <motion.tbody initial={false} animate={{ opacity: calm ? 1 : [0, 1] }}
+      transition={{ duration: calm ? 0 : .2, delay: calm ? 0 : Math.min(index, 8) * .04 }}>
+      {child}
+    </motion.tbody>
+  ))}</>;
   return <ul className={`${styles.list} ${className}`.trim()} aria-label={label}>{Children.map(children, (child, index) => (
     <StaggerRow index={index}>{child}</StaggerRow>
   ))}</ul>;

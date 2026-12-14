@@ -1,5 +1,7 @@
 'use client';
 
+import { FaceScannerLoader, NumberTicker, SpotlightCard } from '../pen';
+
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   type Adoption,
@@ -358,6 +360,7 @@ export function AdminAdoptionPanel({
     setTimeout(() => customBtnRef.current?.focus(), 0);
   };
 
+  const weekly = data?.trend.some(point => point.from !== point.through);
   const inspectedPoint =
     data && inspectedIndex !== null && inspectedIndex >= 0 && inspectedIndex < data.trend.length
       ? data.trend[inspectedIndex]
@@ -494,6 +497,7 @@ export function AdminAdoptionPanel({
 
       {loading && !data && (
         <section className="admin-panel" aria-label="Loading adoption metrics">
+          <FaceScannerLoader label="Loading adoption metrics" />
           <p className="entry-status">Loading adoption metrics…</p>
         </section>
       )}
@@ -509,34 +513,17 @@ export function AdminAdoptionPanel({
                 )}
               </div>
               <div className="admin-adoption-cards">
-                <article className="admin-metric-card">
-                  <h3>Signups</h3>
-                  <p className="admin-metric-value">{formatMetricText(data.cards.signups)}</p>
-                </article>
-                <article className="admin-metric-card">
-                  <h3>Verified accounts</h3>
-                  <p className="admin-metric-value">{formatMetricText(data.cards.verified)}</p>
-                </article>
-                <article className="admin-metric-card">
-                  <h3>Drivers completing a first session</h3>
-                  <p className="admin-metric-value">{formatMetricText(data.cards.firstSession)}</p>
-                </article>
+                <AdoptionCard title="Signups" metric={data.cards.signups} />
+                <AdoptionCard title="Verified accounts" metric={data.cards.verified} />
+                <AdoptionCard title="Drivers completing a first session" metric={data.cards.firstSession} />
               </div>
             </section>
 
             <section className="admin-panel" aria-labelledby="adoption-usage-heading">
               <h2 id="adoption-usage-heading">Usage</h2>
               <div className="admin-adoption-cards">
-                <article className="admin-metric-card">
-                  <h3>Active drivers</h3>
-                  <p className="admin-metric-value">
-                    {formatMetricText(data.cards.activeDrivers, { isActiveTotal: true })}
-                  </p>
-                </article>
-                <article className="admin-metric-card">
-                  <h3>Completed sessions</h3>
-                  <p className="admin-metric-value">{formatMetricText(data.cards.completedSessions)}</p>
-                </article>
+                <AdoptionCard title="Active drivers" metric={data.cards.activeDrivers} activeTotal />
+                <AdoptionCard title="Completed sessions" metric={data.cards.completedSessions} />
               </div>
             </section>
           </div>
@@ -578,6 +565,18 @@ export function AdminAdoptionPanel({
             <section className="admin-panel" aria-labelledby="adoption-trends-heading">
               <div className="admin-adoption-group-header">
                 <h2 id="adoption-trends-heading">Usage trends</h2>
+                <div className="admin-grouping" role="group" aria-label="Published grouping">
+                  {['Day', 'Week'].map(group => {
+                    const selected = group === (weekly ? 'Week' : 'Day');
+                    return (
+                      <button type="button" key={group} aria-pressed={selected} disabled={selected || loading}
+                        className={selected ? 'admin-btn' : 'admin-btn admin-btn-secondary'}
+                        onClick={() => selectPreset(group === 'Day' ? 'last30Days' : 'allHistory')}>
+                        {group}{!selected && (group === 'Day' ? ' (last 30 days)' : ' (all history)')}
+                      </button>
+                    );
+                  })}
+                </div>
                 <button
                   type="button"
                   className="admin-btn admin-btn-secondary"
@@ -652,5 +651,24 @@ export function AdminAdoptionPanel({
         </>
       )}
     </div>
+  );
+}
+
+function AdoptionCard({ title, metric, activeTotal }: {
+  title: string;
+  metric: AdoptionMetric;
+  activeTotal?: boolean;
+}) {
+  return (
+    <SpotlightCard className="admin-metric-card">
+      <article>
+        <h3>{title}</h3>
+        <p className="admin-metric-value">
+          {metric.status === 'available' && metric.value !== null
+            ? <NumberTicker value={metric.value} />
+            : <span className="admin-badge">{formatMetricText(metric, { isActiveTotal: activeTotal })}</span>}
+        </p>
+      </article>
+    </SpotlightCard>
   );
 }
