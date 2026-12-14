@@ -20,27 +20,29 @@ test('X02 refresh keeps focus and announces a revision without opening review', 
   const refresh = Promise.withResolvers<void>();
   await page.route(analysisFixtureApi + '/reports?*', async route => {
     if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
-    if (state === 'revisionRequired') await refresh.promise;
+    const nextState = state;
+    if (nextState === 'revisionRequired') await refresh.promise;
     return route.fulfill({ headers: corsHeaders, json: {
       items: [{
         kind: 'session', createdAt, expiresAt: null, reportId: null,
-        job: { jobId: 'synthetic-x02-job', state, reasonCode: null, updatedAt: createdAt },
+        job: { jobId: 'synthetic-x02-job', state: nextState, reasonCode: null, updatedAt: createdAt },
       }],
       nextCursor: null,
     } });
   });
   await page.goto(origin + '/account/reports');
-  await expect(page.locator('[data-job-state="processing"]')).toBeVisible();
-  const button = page.getByRole('button', { name: 'Refresh reports' });
+  await expect(page.locator('[data-state="processing"]')).toBeVisible();
+  const button = page.getByRole('button', { name: 'How reports work' });
+  await button.focus();
   state = 'revisionRequired';
   try {
-    await button.press('Enter');
-    await expect(page.getByText('Loading reports…')).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.locator('[data-state="processing"]')).toBeVisible();
     await expect(button).toBeFocused();
   } finally {
     refresh.resolve();
   }
-  await expect(page.getByRole('status').filter({ hasText: 'Session report. Needs revision.' })).toHaveCount(1);
+  await expect(page.getByRole('status').filter({ hasText: /Session report.*Needs revision\./ })).toHaveCount(1);
   await expect(page.getByText('Ask your external agent to correct and resubmit the draft.')).toBeVisible();
   await expect(button).toBeFocused();
   await expect(page.getByRole('link', { name: /Review report/ })).toHaveCount(0);
@@ -73,7 +75,7 @@ for (const withdrawn of [false, true]) {
     const exportButton = page.getByRole('button', { name: 'Export', exact: true });
     await exportButton.click();
     await page.getByRole('menuitem', { name: 'Export PDF' }).click();
-    await page.getByRole('button', { name: 'Download PDF' }).click();
+    await page.getByRole('button', { name: 'Download PDF' }).press('Enter');
     if (withdrawn) {
       await expect(page.getByRole('heading', { name: 'Report withdrawn' })).toBeFocused();
       await expect(exportButton).toHaveCount(0);
@@ -81,7 +83,7 @@ for (const withdrawn of [false, true]) {
     } else {
       await expect(page.getByRole('status').filter({ hasText: 'PDF download link is unavailable.' })).toHaveCount(1);
       await expect(page.getByRole('button', { name: 'Get new PDF link' })).toBeVisible();
-      await expect(exportButton).toBeFocused();
+      await expect(page.getByRole('button', { name: 'Get new PDF link' })).toBeFocused();
     }
   });
 }
