@@ -56,9 +56,9 @@
 .session-review .session-row-data div:first-child time + time { display: block; color: var(--rafiq-stone); font-size: 16px; }
 .session-review .session-row-data div:nth-child(4) dd { color: var(--rafiq-stone); font-size: 15px; }
 .session-review .session-row-data dd span { font-size: 17px; font-weight: 600; }
-.session-review [data-analytics=ready] dd span { color: var(--rafiq-lime); }
-.session-review [data-analytics=ready] dd span::before { content: '✓ ' / ''; }
-.session-review [data-analytics=unavailable] dd span::before { content: '⊘ ' / ''; }
+.session-review [data-analytics=ready] :is(dd, td) span { color: var(--rafiq-lime); }
+.session-review [data-analytics=ready] :is(dd, td) span::before { content: '✓ ' / ''; }
+.session-review [data-analytics=unavailable] :is(dd, td) span::before { content: '⊘ ' / ''; }
 .session-review .session-row-data svg { vertical-align: middle; margin-right: 6px; }
 .session-review .session-row-data svg + span { color: var(--rafiq-cyan-soft); }
 .entry .session-review .session-row-data a { text-decoration: none; gap: 10px; font-size: 16px; }
@@ -245,3 +245,26 @@
 @container (width < 900px) {
   .session-review .incident-facts { grid-template-columns: minmax(0, 1fr); }
 }
+.session-review .history-list, .session-review .row-actions { list-style: none; padding: 0; }
+.session-review .history-table caption { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; }
+.session-review .history-table table { table-layout: fixed; font-size: 17px; font-weight: 500; }
+.session-review .history-table :is(td, th) { padding: 8px 16px; }
+.session-review .history-table th { height: 44px; font-size: 15px; background: var(--rafiq-surface); }
+.session-review .history-table th:first-child { width: 24%; }
+.session-review .history-table th:nth-child(2) { width: 18%; }
+.session-review .history-table th:nth-child(3) { width: 16%; }
+.session-review .history-table th:nth-child(4) { width: 26%; }
+.session-review .history-table td { height: 80px; }
+.session-review .history-table td:first-child time:first-child { font-size: 19px; font-weight: 600; }
+.session-review .history-table td:first-child time + time { display: block; color: var(--rafiq-stone); font-size: 16px; }
+.session-review .history-table td:nth-child(4) { color: var(--rafiq-stone); font-size: 15px; }
+.session-review .history-table td span { font-size: 17px; font-weight: 600; }
+.entry .session-review .row-actions a { text-decoration: none; font-size: 16px; min-height: 44px; display: inline-flex; align-items: center; gap: 8px; }
+.session-review .row-actions a::after { content: '›' / ''; }
+.session-review .history-table svg { vertical-align: middle; margin-right: 6px; }
+.session-review .history-table svg + span { color: var(--rafiq-cyan-soft); }
+@media (prefers-reduced-motion: no-preference) {
+  .history-entrance tr[data-index] { animation: history-in 200ms calc(attr(data-index type(<number>)) * 40ms) backwards; }
+  .history-entrance tr:focus-within { animation: none; }
+}
+@keyframes history-in { from { opacity: 0; translate: 0 5px; } }

@@ -1,3 +1,4 @@
+import { reviewViewports, verifyReviewLayout } from './review-viewports';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import {
@@ -30,11 +31,10 @@ test('D06 keeps review status and actions readable at every session breakpoint',
   gate.resolve();
   await expect(page.getByRole('status', { name: 'Processing' })).toHaveCount(2);
   await expect(page.getByRole('link', { name: /View details for/ })).toHaveCount(3);
-  for (const [width, zoom] of [[1440, 1], [1024, 1], [390, 1], [320, 1], [1440, 2]]) {
+  for (const [width, zoom] of reviewViewports) {
     await page.setViewportSize({ width, height: 875 });
     await page.locator('html').evaluate((root, scale) => { root.style.zoom = String(scale); }, zoom);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-    expect(await page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running').length)).toBe(0);
+    await verifyReviewLayout(page, width);
     await page.screenshot({ fullPage: true, path: info.outputPath(`sessions-${width}-${zoom}.png`) });
   }
 });

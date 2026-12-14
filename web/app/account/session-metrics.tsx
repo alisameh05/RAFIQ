@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ValidatedAnalytics } from './evaluation';
 import { NumberTicker, SafetyMotionGuard, SpotlightCard } from '../pen';
 
@@ -16,6 +17,7 @@ export function SessionMetricCards({ analytics, heading: Heading = 'h3', dashboa
   heading?: 'h2' | 'h3';
   dashboard?: boolean;
 }) {
+  const [initialAnalytics] = useState(analytics);
   function value(unit: string, ...codes: string[]) {
     return analytics.metrics.find((metric) => metric.unit === unit && codes.includes(metric.code))?.value;
   }
@@ -39,7 +41,7 @@ export function SessionMetricCards({ analytics, heading: Heading = 'h3', dashboa
       detail: rate === undefined ? `Rate unavailable · ${unavailableObservation}` : exact(rate, 'incidents/hour') },
     { title: 'Time with detected behavior', metric: duration(behaviorTime), value: exact(behaviorTime, 'ms', unavailableObservation),
       detail: behaviorShare === undefined ? `Share unavailable · ${unavailableObservation}` : ratioLabel(behaviorShare) },
-    { title: 'Observation coverage', metric: { value: coverage === undefined ? undefined : coverage * 100, unit: '%' },
+    { title: 'Observation coverage', low: coverage !== undefined && coverage < 0.9, metric: { value: coverage === undefined ? undefined : coverage * 100, unit: '%' },
       value: coverage === undefined ? unavailableObservation : ratioLabel(coverage),
       detail: [`${exact(usable, 'usable ms')} / ${exact(monitored, 'monitored ms')}`,
         coverage === 0 ? 'No usable observations' : '', coverage !== undefined && coverage < 0.9 ? 'Low coverage' : '']
@@ -50,12 +52,11 @@ export function SessionMetricCards({ analytics, heading: Heading = 'h3', dashboa
   return cards.map((card) => {
     const ticker = card.metric?.value !== undefined && <strong><NumberTicker value={card.metric.value}
       decimals={Number.isInteger(card.metric.value) ? 0 : card.metric.unit === '%' ? 1 : 3} />{card.metric.unit}</strong>;
-    const metric = <article key={card.title} data-low-coverage={card.title === 'Observation coverage'
-      && coverage !== undefined && coverage < 0.9 || undefined}>
+    const metric = <article key={card.title} data-low-coverage={card.low || undefined}>
       <Heading>{card.title}</Heading>
       {ticker ? <>
         {/* Review values must remain exact even during immediate timeline interaction. */}
-        {dashboard ? ticker : <SafetyMotionGuard>{ticker}</SafetyMotionGuard>}
+        {dashboard || analytics !== initialAnalytics ? ticker : <SafetyMotionGuard>{ticker}</SafetyMotionGuard>}
         <small>{card.value}</small>
       </> : <strong>{card.value}</strong>}
       {card.detail && <small>{card.detail}</small>}

@@ -1,3 +1,4 @@
+import { reviewViewports, verifyReviewLayout } from './review-viewports';
 import { createHash, randomUUID } from 'node:crypto';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { webmFrame, webmHeader } from '../app/account/clip-webm';
@@ -1820,14 +1821,24 @@ async function openReviewFixture(page: Page) {
 
 test('D07 and D08 reflow, keep timing geometry and return focus to each selection', async ({ page }, info) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install();
   const incidentId = await openReviewFixture(page);
-  await page.route(sessionsApi + '/*/incidents/' + incidentId + '/clip', route =>
-    route.request().method() === 'OPTIONS' ? respondToPreflight(route)
-      : route.fulfill({ status: 410, headers: corsHeaders, json: { code: 'capture_expired' } }));
-  const marker = page.locator('.timeline-marker-incident[data-timeline-marker]');
+  await page.route(sessionsApi + '/*/incidents/' + incidentId + '/clip', async route => {
+    if (route.request().method() === 'OPTIONS') return respondToPreflight(route);
+    const now = await page.evaluate(() => Date.now());
+    await route.fulfill({ headers: corsHeaders, json: {
+      sessionId: new URL(route.request().url()).pathname.split('/').at(-4), incidentId, clipId: randomUUID(),
+      sessionStartedAt: new Date(now - 15000).toISOString(), capturedAt: new Date(now - 10000).toISOString(),
+      expiresAt: new Date(now + 6000).toISOString(), incidentStartedAt: null, incidentEndedAt: null,
+      durationMs: 5000, byteLength: 1024, truncated: false, behaviors: ['drowsiness'],
+      state: 'available', unavailableReason: null,
+    } });
+  });
+  const plot = page.getByRole('region', { name: 'Timeline plot' });
+  const marker = plot.getByRole('button', { name: /^Incident ·/ });
   await expect(marker).toBeVisible();
   await expect(page.getByRole('radio', { name: 'Count' })).toBeChecked();
-  for (const [width, zoom] of [[1440, 1], [1024, 1], [390, 1], [320, 1], [1440, 2]]) {
+  for (const [width, zoom] of reviewViewports) {
     await page.setViewportSize({ width, height: 900 });
     await page.locator('html').evaluate((root, scale) => { root.style.zoom = String(scale); }, zoom);
     for (const view of ['detail', 'incident']) {
@@ -1835,12 +1846,14 @@ test('D07 and D08 reflow, keep timing geometry and return focus to each selectio
         await marker.press('Enter');
         await page.getByRole('button', { name: /Supporting measurements · Drowsiness/ }).click();
         await expect(page.getByText(/eyeClosure=0.6/)).toBeVisible();
+        await expect(page.getByRole('link', { name: 'Open clip' })).toBeVisible();
+        await page.clock.fastForward(7000);
         await expect(page.getByText(/Clip expired/)).toBeVisible();
+        await expect(page.getByText(/eyeClosure=0.6/)).toBeVisible();
         await expect(page.getByRole('link', { name: 'Open clip' })).toHaveCount(0);
       }
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      expect(await page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running').length)).toBe(0);
-      expect(await page.locator('.timeline-detection').first().evaluate(el => el.getBoundingClientRect().width)).toBeGreaterThan(2);
+      await verifyReviewLayout(page, width);
+      expect(await plot.getByLabel(/Drowsiness detection from/).first().evaluate(el => el.getBoundingClientRect().width)).toBeGreaterThan(2);
       await page.screenshot({ path: info.outputPath(`${view}-${width}-${zoom}.png`), fullPage: true });
     }
     await page.getByRole('button', { name: 'Close details' }).click();
