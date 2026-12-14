@@ -39,7 +39,7 @@ import { OutcomeHeader } from './session-outcome';
 import { SessionSummary } from './session-summary';
 import { SessionDetail } from './session-detail';
 import { ClipLibrary } from './clip-library';
-import { ClipPlayer } from './clip-player';
+import { ClipPlaceholder, ClipPlayer } from './clip-player';
 import { boundedClipBlob, clearClipOrigin, clipUuid } from './clip-playback-contract';
 import { boundedDatasetCsv } from './dataset-export-contract';
 import { boundedStudyAggregate, jobIdFromExportPath } from './study-export-contract';
@@ -1021,13 +1021,19 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     && (view === destination || view === 'checking' || view === 'unavailable')) {
     const value = view === 'replay' ? new URL(window.location.href).searchParams.get('clip') : null;
     const clipId = clipUuid(value) ? value : null;
+    if (view === 'replay' && settingsAccountId) return <div ref={panel} className="driver-private">
+      <ClipPlayer key={clipId} clipId={clipId} accountId={settingsAccountId} heading={heading}
+        authorityId={sessionId} active={sessionReadsActive} generation={privateReadGeneration}
+        request={requestSessionView} media={requestClipMedia} onUnavailable={unavailableResource} />
+    </div>;
+    const loadingClip = destination === 'replay' && view === 'checking';
     return <div ref={panel} className="driver-private">
-      <SettingsLayout current="clips" heading={heading} title={privateTitles[destination]}>
-        {view === 'replay' && settingsAccountId ? <ClipPlayer key={clipId} clipId={clipId} accountId={settingsAccountId}
-          authorityId={sessionId} active={sessionReadsActive} generation={privateReadGeneration}
-          request={requestSessionView} media={requestClipMedia} onUnavailable={unavailableResource} />
-          : view === 'clips' && settingsAccountId ? <ClipLibrary accountId={settingsAccountId} authorityId={sessionId}
-            active={sessionReadsActive} generation={privateReadGeneration} request={requestSessionView} />
+      <SettingsLayout current="clips" heading={heading} title={loadingClip ? 'Loading clip' : privateTitles[destination]}
+        beforeHeading={destination === 'replay' && <Link className="review-back" href={privatePath('clips')} prefetch={false}>
+          <PenIcon name="arrow-left" />Back to clips</Link>}>
+        {view === 'clips' && settingsAccountId ? <ClipLibrary accountId={settingsAccountId} authorityId={sessionId}
+          active={sessionReadsActive} generation={privateReadGeneration} request={requestSessionView} />
+          : loadingClip ? <ClipPlaceholder />
             : view === 'checking' ? <p role="status">Checking account status…</p>
               : <><p role="alert">Couldn’t check account access.</p>
                 <button type="button" onClick={retry}>Retry</button></>}

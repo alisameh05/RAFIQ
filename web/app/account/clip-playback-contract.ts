@@ -112,6 +112,34 @@ export function clipDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(value));
 }
 
+/** Date and time read separately so evidence can lead with either one. */
+export function clipMoment(value: string) {
+  const at = new Date(value);
+  return {
+    date: new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(at),
+    time: new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(at),
+  };
+}
+
+/** The offset belongs to the recorded instant, which can differ from today's across a clock change. */
+export function clipZone(value?: string) {
+  const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+  const offset = new Intl.DateTimeFormat('en', { timeZoneName: 'longOffset' })
+    .formatToParts(value ? new Date(value) : new Date()).find((part) => part.type === 'timeZoneName')?.value;
+  return timeZone + (offset && offset !== 'GMT' ? ' (' + offset.replace('GMT', 'UTC') + ')' : '');
+}
+
+export function clipBehaviorLabel(behaviors: (keyof typeof clipBehaviors)[], join: ' + ' | ' and ') {
+  const names = behaviors.map((behavior) => clipBehaviors[behavior]);
+  return (join === ' and ' ? names.map((name, index) => index ? name.toLowerCase() : name) : names).join(join)
+    || 'Recorded clip';
+}
+
+export function clipLength(milliseconds: number) {
+  const elapsed = Math.floor(milliseconds / 1000);
+  return Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0');
+}
+
 export function incidentHref(sessionId: string, incidentId: string) {
   return sessionHref('detail', sessionId) + '&incident=' + encodeURIComponent(incidentId);
 }
