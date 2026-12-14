@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { Banner } from '../pen';
 import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { privatePath } from '../account-entry/return';
@@ -347,6 +348,11 @@ export function McpAuthorization({
           ) : (
             <p>No permissions were granted for this request.</p>
           )}
+          <Banner>
+            {state.confirmedScopes.includes('reports:author')
+              ? 'Return to the client to request a session or personal trend report. When it’s ready, open Reports in RAFIQ and select Review report.'
+              : 'This request did not grant report authoring. To authorize it, open Connections for setup instructions and start a new request from your client.'}
+          </Banner>
           {returnError && <p role="alert" className="entry-error">{returnError}</p>}
           <div className="profile-actions">
             <button

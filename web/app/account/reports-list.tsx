@@ -21,10 +21,13 @@ const STATUS: Record<string, StatusCueSpec> = {
   ready: { label: 'Ready to review', tone: 'ready', icon: 'check' },
   expired: { label: 'Expired', tone: 'inactive', icon: 'clock' },
   withdrawn: { label: 'Withdrawn', tone: 'inactive', icon: 'minus' },
+  unavailable: { label: 'Report unavailable', tone: 'inactive', icon: 'alert' },
 };
 // A state this client does not know must not crash the list or imply an action.
 const UNKNOWN_STATUS: StatusCueSpec = { label: 'Status unavailable', tone: 'inactive', icon: 'alert' };
 const statusFor = (state: string) => STATUS[state] ?? UNKNOWN_STATUS;
+const displayedState = (item: ReportSummary) => item.job.state === 'ready' && !item.reportId
+  ? 'unavailable' : item.job.state;
 
 /** D17 stores the row whose Review report link opened D18, so Back to reports can restore it. */
 export const REPORT_RETURN_KEY = 'rafiq:report-return';
@@ -44,12 +47,19 @@ function guidanceFor(item: ReportSummary): { text: string; connections: boolean 
   switch (item.job.state) {
     case 'revisionRequired':
       return { text: 'Ask your external agent to correct and resubmit the draft.', connections: false };
+    case 'queued':
+    case 'processing':
+      return { text: 'Check status again in Reports or your external client.', connections: false };
     case 'failed':
-      return { text: 'Ask your external agent to start a new request.', connections: false };
+      return { text: 'If eligible sources are available, ask your external agent for a new report.', connections: false };
     case 'blocked':
-      return item.job.reasonCode === 'revoked'
-        ? { text: 'Authorize the agent again in Connections.', connections: true }
-        : { text: 'Ask your external agent for a new report using eligible sources.', connections: false };
+      if (item.job.reasonCode === 'revoked') {
+        return { text: 'Authoring access ended. Authorize the agent again in Connections. Start the request from your client.', connections: true };
+      }
+      if (item.job.reasonCode === 'sourceUnavailable') {
+        return { text: 'Ask your external agent for a new report using available sources.', connections: false };
+      }
+      return { text: 'Check report status again before requesting a new report.', connections: false };
     case 'expired':
     case 'withdrawn':
       return { text: 'Ask your external agent for a new report using eligible sources.', connections: false };
@@ -65,10 +75,10 @@ function rowName(item: ReportSummary) {
 
 /** One polite announcement for meaningful changes between two reads of the first page. */
 function describeChanges(previous: ReportSummary[], next: ReportSummary[], removed: boolean): string {
-  const before = new Map(previous.map(item => [item.job.jobId, item.job.state]));
+  const before = new Map(previous.map(item => [item.job.jobId, displayedState(item)]));
   const changes = next
-    .filter(item => before.has(item.job.jobId) && before.get(item.job.jobId) !== item.job.state)
-    .map(item => `${rowName(item)}: ${statusFor(item.job.state).label}.`);
+    .filter(item => before.has(item.job.jobId) && before.get(item.job.jobId) !== displayedState(item))
+    .map(item => `${rowName(item)}: ${statusFor(displayedState(item)).label}.`);
   if (removed) changes.push('A report is no longer available.');
   return changes.join(' ');
 }
@@ -132,7 +142,7 @@ function ReportRow({ item, onReview }: { item: ReportSummary; onReview: (jobId: 
       </div>
       <div className="report-state">
         <dt className="report-sr">Status</dt>
-        <StatusCue state={item.job.state} />
+        <StatusCue state={displayedState(item)} />
       </div>
     </dl>
     <div className="report-action">
@@ -180,6 +190,7 @@ export function ReportsList({
   }, [items]);
 
   const loadFirstPage = useEffectEvent(async (signal: AbortSignal) => {
+    listAbortRef.current?.abort();
     const previous = itemsRef.current;
     // A refresh keeps the current rows visible; only the first read shows placeholders.
     if (status !== 'ready') setStatus('loading');
@@ -263,6 +274,7 @@ export function ReportsList({
     listAbortRef.current = controller;
     try {
       const page = (await request(`/reports?limit=25&cursor=${encodeURIComponent(nextCursor)}`, controller.signal)) as ReportPage;
+      if (controller.signal.aborted) return;
       setItems((prev) => [...prev, ...(Array.isArray(page.items) ? page.items : [])]);
       setNextCursor(page.nextCursor ?? null);
     } catch {
@@ -302,7 +314,7 @@ export function ReportsList({
 
   if (status === 'failed') {
     return shell(<div className="reports-feedback">
-      <p className="reports-feedback-title" role="alert">Couldn’t load reports</p>
+      <p className="reports-feedback-title" role="alert">Couldn’t load reports. Status unavailable. Retry to check again.</p>
       <button type="button" className="report-pill" onClick={() => setRefreshTick((v) => v + 1)}>
         <ReportIcon name="retry" /> Retry
       </button>
