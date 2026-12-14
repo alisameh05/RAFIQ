@@ -1,11 +1,15 @@
 'use client';
 
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { PenIcon } from '../pen/icons';
 
 export type CameraState = 'unchecked' | 'requesting' | 'checking' | 'ready' | 'denied' | 'busy'
   | 'missing' | 'unavailable' | 'unsupported' | 'unusable';
 
-export type CameraReadiness = { state: CameraState; message: string };
+/** Known reason for an unusable view, when the local image check can identify one. */
+export type CameraCause = 'lighting' | 'obstruction';
+
+export type CameraReadiness = { state: CameraState; message: string; cause?: CameraCause };
 
 const messages: Record<CameraState, string> = {
   unchecked: 'Camera is off. Enable it while stationary to check the live view.',
@@ -38,8 +42,8 @@ function supportedCameraSetup() {
 const subscribeToSetup = () => () => {};
 const serverSetup = () => true;
 
-function outcome(state: CameraState, message = messages[state]): CameraReadiness {
-  return { state, message };
+function outcome(state: CameraState, message = messages[state], cause?: CameraCause): CameraReadiness {
+  return cause ? { state, message, cause } : { state, message };
 }
 
 function cameraFailure(error: unknown): CameraState {
@@ -113,9 +117,9 @@ async function inspectView(video: HTMLVideoElement, stream: MediaStream, signal:
     }
     const mean = total / count;
     const deviation = Math.sqrt(Math.max(0, squares / count - mean * mean));
-    if (mean < 25) return outcome('unusable', 'The image is too dark. Move into better light and recheck the view.');
-    if (mean > 230) return outcome('unusable', 'The image is too bright. Reduce glare and recheck the view.');
-    if (deviation < 12) return outcome('unusable', 'The image has too little detail. Uncover the camera and keep your face evenly lit.');
+    if (mean < 25) return outcome('unusable', 'The image is too dark. Move into better light and recheck the view.', 'lighting');
+    if (mean > 230) return outcome('unusable', 'The image is too bright. Reduce glare and recheck the view.', 'lighting');
+    if (deviation < 12) return outcome('unusable', 'The image has too little detail. Uncover the camera and keep your face evenly lit.', 'obstruction');
   } catch {
     return outcome('unusable');
   }
@@ -311,6 +315,7 @@ export function CameraPreview({ preferredDeviceId, onChange, registerStop, regis
   registerVideo?: (video: HTMLVideoElement | null) => void;
   registerValidation?: (validate: (signal: AbortSignal) => Promise<boolean>) => void;
   disabled?: boolean;
+  /** D02 setup keeps its actions in place. D03 shows them only when the view needs attention. */
   setup?: boolean;
 } & CameraOptions) {
   const { readiness: view, videoRef, enable, recheck, stop, takeStream, validateBeforeStart } = useCameraReadiness(preferredDeviceId, {
@@ -338,25 +343,56 @@ export function CameraPreview({ preferredDeviceId, onChange, registerStop, regis
   const checking = view.state === 'checking';
   const ready = view.state === 'ready';
   const unsupported = view.state === 'unsupported';
+  const stateText = useRef<HTMLParagraphElement>(null);
+  const usedAction = useRef(false);
+  useLayoutEffect(() => {
+    // The used action leaves once the view is ready, so keep the keyboard position on its result.
+    if (!ready || !usedAction.current) return;
+    usedAction.current = false;
+    if (!document.activeElement || document.activeElement === document.body) {
+      stateText.current?.focus({ preventScroll: true });
+    }
+  }, [ready]);
+
+  if (!setup) {
+    const live = ready || checking || view.state === 'unusable';
+    return <section className="monitor-card monitor-camera" aria-labelledby="camera-view-heading">
+      <h2 id="camera-view-heading" className="monitor-label" aria-label="Camera view">
+        <PenIcon name="video" size={19} />Camera preview</h2>
+      <div className="camera-frame" data-state={view.state}>
+        <video ref={videoRef} muted playsInline autoPlay aria-label="Live camera preview" />
+        {live ? <div className="monitor-guide" aria-hidden="true"><span /><span /><span /><span /></div>
+          : <p className="monitor-camera-off" aria-hidden="true"><PenIcon name="video-off" size={28} />
+            {view.state === 'unchecked' || requesting ? 'Camera off' : 'Camera unavailable'}</p>}
+      </div>
+      <p ref={stateText} id="camera-view-state" className="monitor-camera-state" role="status" tabIndex={-1}>{view.message}</p>
+      <p className="monitor-detail">Live preview stays on this device</p>
+      {!ready && <div className="monitor-actions" onClick={() => { usedAction.current = true; }}>
+        {!live && <button className="monitor-button" type="button" aria-disabled={disabled || requesting || unsupported}
+          onClick={() => { if (!disabled && !unsupported) void enable(); }}>Enable camera</button>}
+        <button className="monitor-button" type="button" aria-disabled={disabled || requesting || unsupported || checking}
+          onClick={() => { if (!disabled && !unsupported && !checking) void recheck(); }}>Recheck view</button>
+      </div>}
+    </section>;
+  }
+
   return <section className="camera-section" aria-labelledby="camera-view-heading">
-    <h2 id="camera-view-heading" aria-label="Camera view">{setup ? 'Camera preview' : 'Camera view'}</h2>
-    {!setup && fixture !== undefined && <p>Enable camera video while stationary. The live preview stays on this device. Sit so your face and upper body are visible.</p>}
+    <h2 id="camera-view-heading" aria-label="Camera view">Camera preview</h2>
     <div className="camera-frame" data-state={view.state}>
-      <video ref={videoRef} muted playsInline autoPlay aria-label="Live camera preview"
-        className={!setup && fixture === false ? 'camera-preserve-ratio' : undefined} />
+      <video ref={videoRef} muted playsInline autoPlay aria-label="Live camera preview" />
       <div className="camera-guide" aria-hidden="true">
         <span className="camera-guide-face" />
         <span className="camera-guide-shoulders" />
       </div>
     </div>
     <p id="camera-view-state" className="camera-state" role="status">{view.message}</p>
-    {setup && <p>Sit so your face and upper body are visible. Keep your face evenly lit.</p>}
+    <p>Sit so your face and upper body are visible. Keep your face evenly lit.</p>
     <div className="session-actions">
       <button className="entry-action" type="button" aria-disabled={disabled || requesting || ready || unsupported || checking}
         onClick={() => { if (!disabled && !unsupported) void enable(); }}>Enable camera</button>
       <button className="entry-action entry-secondary" type="button" aria-disabled={disabled || requesting || unsupported || checking}
         onClick={() => { if (!disabled && !unsupported && !checking) void recheck(); }}>Recheck view</button>
     </div>
-    {setup && <p className="preview-privacy">Live preview stays on this device</p>}
+    <p className="preview-privacy">Live preview stays on this device</p>
   </section>;
 }

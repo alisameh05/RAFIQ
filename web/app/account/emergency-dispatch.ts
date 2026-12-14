@@ -60,8 +60,12 @@ export function outcomeLabel(update: ContactUpdate) {
   return stateLabels[update.state];
 }
 
+export function channelOutcome(attempt: ContactAttempt) {
+  return channelLabels[attempt.channel] + ' · ' + stateLabels[attempt.state];
+}
+
 export function attemptLabel(attempt: ContactAttempt) {
-  return 'Contact ' + attempt.contactOrder + ' · ' + channelLabels[attempt.channel] + ' · ' + stateLabels[attempt.state];
+  return 'Contact ' + attempt.contactOrder + ' · ' + channelOutcome(attempt);
 }
 
 export function attemptTime(updatedAt: string) {

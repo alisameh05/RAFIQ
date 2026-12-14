@@ -34,7 +34,8 @@ import { isChatProvider, rememberReturnProvider } from './chat-connection-contra
 import { EmergencyContactsSettings } from './emergency-contacts-settings';
 import { MonitoringSettings, ReadinessPreferences, parsePreferences, type Preferences } from './monitoring-preferences';
 import { SessionReadiness, type RequestAdmission } from './session-readiness';
-import { LiveSession } from './live-session';
+import { LiveSession, MonitoringNotice } from './live-session';
+import { OutcomeHeader } from './session-outcome';
 import { SessionSummary } from './session-summary';
 import { SessionDetail } from './session-detail';
 import { ClipLibrary } from './clip-library';
@@ -931,11 +932,14 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   if (destination === 'session' && (view === 'session' || view === 'checking' || view === 'unavailable')) {
     const id = sessionIdFromLocation();
     return <div ref={panel} className="driver-private">
-      {view === 'session' && id && supervision === 'interrupted' ? <>
+      {view === 'session' && id && supervision === 'interrupted' ? <MonitoringNotice>
         <h1 ref={heading} tabIndex={-1}>Supervised session interrupted</h1>
-        <p>Supervisor authorization ended with the monitoring tab. Open session recovery while stationary.</p>
-        <Link href={sessionHref('summary', id)}>Open session recovery</Link>
-      </> : view === 'session' && id ? <LiveSession sessionId={id} accountId={currentAccount.current ?? ''}
+        <div className="monitor-card">
+          <p className="monitor-label"><PenIcon name="shield-off" size={19} />Live observation ended</p>
+          <p>Supervisor authorization ended with the monitoring tab. Open session recovery while stationary.</p>
+          <Link className="monitor-button" data-tone="primary" href={sessionHref('summary', id)}>Open session recovery</Link>
+        </div>
+      </MonitoringNotice> : view === 'session' && id ? <LiveSession sessionId={id} accountId={currentAccount.current ?? ''}
         boundDeviceId={contextDeviceId} fixture={monitoringFixture} liveRuntime={liveRuntime} supervised={supervision === 'supervised'}
         syntheticDispatch={syntheticDispatch}
         request={(async (path, signal, method, body, options) => {
@@ -951,30 +955,34 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         headingRef={heading}
         onEndingChange={(active) => { endingSession.current = active; }}
         onEnded={(sessionId) => window.location.assign(sessionHref('summary', sessionId))} />
-        : <>
+        : <MonitoringNotice>
           <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>
-          {view === 'checking' ? <p role="status">Checking account status…</p>
+          <div className="monitor-card">{view === 'checking' ? <p role="status">Checking account status…</p>
             : <>
               <p role="alert">This session is unavailable.</p>
-              <button className="entry-action" type="button" onClick={retry}>Retry</button>
-            </>}
-        </>}
+              <button className="monitor-button" type="button" onClick={retry}>Retry</button>
+            </>}</div>
+        </MonitoringNotice>}
     </div>;
   }
 
   if (destination === 'summary' && (view === 'summary' || view === 'checking' || view === 'unavailable')) {
     const id = sessionIdFromLocation();
-    return <div ref={panel} className="driver-private">
+    return <div ref={panel} className="driver-private outcome-shell rafiq-theme">
+      <a className="driver-skip" href="#driver-content">Skip to content</a>
+      <DriverNavigation current="sessions" startAction />
       {view === 'summary' && id ? <SessionSummary sessionId={id} accountId={currentAccount.current ?? ''} boundDeviceId={contextDeviceId}
         request={requestSessionView} active={sessionReadsActive} fixture={monitoringFixture} liveRuntime={liveRuntime} headingRef={heading} />
-        : <>
-          <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>
-          {view === 'checking' ? <p role="status">Checking account status…</p>
-            : <>
-              <p role="alert">This summary is unavailable.</p>
-              <button className="entry-action" type="button" onClick={retry}>Retry</button>
-            </>}
-        </>}
+        : <div className="session-outcome">
+          <OutcomeHeader title={titles[view]} headingRef={heading} working={view === 'checking' ? 'Checking account status' : ''}>
+            {view === 'checking' ? <p role="status">Checking account status…</p>
+              : <>
+                <p role="alert">This summary is unavailable.</p>
+                <button className="outcome-button" type="button" onClick={retry}>
+                  <PenIcon name="rotate-ccw" />Retry</button>
+              </>}
+          </OutcomeHeader>
+        </div>}
     </div>;
   }
 
