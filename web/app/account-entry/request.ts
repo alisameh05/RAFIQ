@@ -29,7 +29,7 @@ export function useEntryRequest() {
   const [pending, setPending] = useState('');
   const throttle = useCooldown();
 
-  async function run(label: string, action: () => Promise<void>, failed: (code: string) => void) {
+  async function run(label: string, action: () => Promise<void>, failed: (code: string, waitSeconds?: number) => void) {
     if (running.current || throttle.waiting) return;
     running.current = true;
     setPending(label);
@@ -39,8 +39,9 @@ export function useEntryRequest() {
       const api = isClerkAPIResponseError(error) ? error : null;
       const code = api?.errors[0]?.code ?? '';
       if (api?.status === 429 || code === 'verification_code_too_many_requests') {
-        throttle.start(Math.max(30, api?.retryAfter ?? 0));
-        failed('rate_limited');
+        const wait = Math.max(30, api?.retryAfter ?? 0);
+        throttle.start(wait);
+        failed('rate_limited', wait);
       } else {
         failed(code);
       }

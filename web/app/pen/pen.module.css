@@ -36,6 +36,9 @@
   background: var(--rafiq-surface);
   color: var(--rafiq-ink);
 }
+/* .card sets position: relative for its spotlight and beam; a modal dialog must stay in the
+   viewport's top layer, so restore the user-agent fixed positioning for open modal cards. */
+.card:modal { position: fixed; }
 .card::backdrop { background: color-mix(in srgb, var(--rafiq-black) 65%, transparent); }
 .card[data-spotlight=true]:hover {
   background-image: radial-gradient(200px at var(--spot-x) var(--spot-y), var(--rafiq-surface-info), transparent);
@@ -80,8 +83,12 @@
 .badge { display: inline-block; padding: 4px 10px; background: var(--rafiq-surface-recessed); color: var(--rafiq-lime); font-size: .875rem; }
 .banner { background: var(--rafiq-surface-info); color: var(--rafiq-cyan-soft); border-radius: var(--rafiq-radius-control); }
 .banner[role=alert] { background: var(--rafiq-surface-warning); color: var(--rafiq-amber-bright); }
-.field { display: grid; gap: var(--rafiq-spacing-sm); margin: var(--rafiq-spacing-md) 0; }
+.field { display: grid; gap: var(--rafiq-spacing-sm); margin: var(--rafiq-spacing-md) 0; min-width: 0; }
+.fieldHead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--rafiq-spacing-sm); }
+.control { position: relative; display: flex; align-items: center; min-width: 0; }
 .input {
+  flex: 1;
+  width: 100%;
   min-width: 0;
   box-sizing: border-box;
   padding: var(--rafiq-spacing-base);
@@ -91,13 +98,53 @@
   color: inherit;
   font: inherit;
 }
-.code {
-  font: 600 clamp(14px, 4vw, 20px) var(--rafiq-mono);
-  letter-spacing: 1.15em;
-  padding-inline: .6em 0;
-  width: min(calc(10.5em + 2px), 100%);
-  background: repeating-linear-gradient(to right, var(--rafiq-surface-alt) 0 1.7em, var(--rafiq-border-strong) 1.7em 1.75em);
+.input[aria-invalid=true] { border-color: var(--rafiq-amber-bright); }
+.hint { margin: 0; color: var(--rafiq-stone); }
+
+/* Six boxes over one transparent input: native typing, paste, selection and autofill. */
+.segments {
+  position: relative;
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: var(--code-gap, var(--rafiq-spacing-sm));
+  min-width: 0;
 }
+.segments > span {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  height: var(--code-height, 3.25rem);
+  box-sizing: border-box;
+  border: 1px solid var(--code-line, var(--rafiq-stone));
+  border-radius: 13px;
+  background: var(--rafiq-surface-alt);
+  color: var(--rafiq-ink);
+  font: 600 calc(var(--code-height, 3.25rem) * .42)/1 var(--rafiq-mono);
+  pointer-events: none;
+}
+.segments:focus-within > span[data-caret] { border: 3px solid var(--rafiq-cyan); }
+.segments:focus-within > span[data-selected] { background: var(--rafiq-cyan); color: var(--rafiq-canvas); }
+.segments:has(input[aria-invalid=true]) > span { border-color: var(--rafiq-amber-bright); }
+.segments:has(input[aria-invalid=true]):focus-within > span[data-caret] { border-color: var(--rafiq-cyan); }
+.segments > input.segmentInput:not([type=hidden]) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  font: inherit;
+  letter-spacing: 0;
+}
+.segments > input.segmentInput::selection { background: transparent; color: transparent; }
+.segments > input.segmentInput:focus-visible { outline: 3px solid var(--rafiq-cyan); outline-offset: 6px; }
 .scroll { overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; text-align: start; }
 .table :is(caption, th, td) { text-align: left; padding: var(--rafiq-spacing-sm); border-bottom: 1px solid var(--rafiq-border); }

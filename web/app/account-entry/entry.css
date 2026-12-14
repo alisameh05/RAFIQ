@@ -23,9 +23,6 @@
 .entry-wordmark svg { display: none; }
 .entry-header .entry-wordmark { color: var(--ink); font-weight: 800; font-size: 1.5rem; text-decoration: none; }
 .entry .entry-main { width: 100%; max-width: 35rem; margin: clamp(2rem, 8vw, 7rem) auto 2rem; }
-.entry .entry-split { max-width: 74rem; display: grid; grid-template-columns: 1.2fr 1fr; align-items: center; gap: clamp(2rem, 7vw, 7rem); }
-.entry-artwork { min-width: 0; }
-.entry-artwork img { display: block; width: 100%; height: auto; border-radius: 0.75rem; }
 .entry-content { min-width: 0; overflow-wrap: anywhere; }
 .entry h1 { margin: 0 0 1rem; font-size: clamp(2rem, 5vw, 3.75rem); letter-spacing: -0.045em; }
 .entry p { color: var(--muted); margin: 0.65rem 0; }
@@ -100,8 +97,3 @@
 .entry-code:focus-within span[data-caret] { border: 2px solid var(--cyan); }
 .entry-code:focus-within span[data-selected] { background: var(--cyan); color: #0e100f; }
 .entry-code:has(input[aria-invalid=true]) span { border-color: #ffc0b0; }
-
-@media (max-width: 50rem) {
-  .entry .entry-split { display: block; max-width: 35rem; }
-  .entry-artwork { display: none; }
-}
