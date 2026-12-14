@@ -191,7 +191,7 @@ if (reportWorkspace) {
         list.replaceChildren();
         paging.replaceChildren();
         pages = 1;
-        status.textContent = 'Couldn’t refresh reports. Try again.';
+        status.textContent = 'Status unavailable. Refresh reports to check again.';
       }
     } finally {
       loading = false;

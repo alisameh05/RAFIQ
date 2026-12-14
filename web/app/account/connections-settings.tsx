@@ -613,7 +613,7 @@ export function ConnectionsSettings({ active, generation, request }: {
               <ol>
                 <li>Add the endpoint as a remote Streamable HTTP server in a compatible client.</li>
                 <li>Start the RAFIQ authorization flow from that client and sign in.</li>
-                <li>Review the two permissions independently and return to the client.</li>
+                <li>For reports, select <strong>Author reports</strong>. Read driving data is a separate permission.</li>
               </ol>
               <p>
                 Approved driving-data reads exclude raw media and measurement series, clips and clip links,
@@ -623,6 +623,7 @@ export function ConnectionsSettings({ active, generation, request }: {
             <div className="connections-reports">
               <p className="connections-note">
                 Request reports in your connected client. Review and export them in RAFIQ.
+                If access expires or you revoke it, start a new authorization from your client.
               </p>
               <Link className="entry-action entry-secondary" href={privatePath('reports')} prefetch={false}>
                 <PenIcon name="arrow-up-right" />View reports
@@ -743,7 +744,7 @@ export function ConnectionsSettings({ active, generation, request }: {
               <p id="mcp-revoke-dialog-description">
                 {isRead
                   ? `The client loses access to approved driving summaries, analytics, and event details through this grant.${pendingMcpRevoke.hasOtherScope ? ' A separately granted report-authoring permission stays active.' : ''}`
-                  : `This client loses permission to author reports. A report in progress can be blocked from publication.${pendingMcpRevoke.hasOtherScope ? ' A separate read grant stays active.' : ''}`}
+                  : `This client loses permission to author reports. RAFIQ blocks publication of reports in progress under this grant.${pendingMcpRevoke.hasOtherScope ? ' A separate read grant stays active.' : ''}`}
               </p>
               {mcpError && <p role="alert" className="entry-error">{mcpError}</p>}
               {mcpBusy && <PendingLine className="profile-status connections-pending" label="Revoking…" />}

@@ -37,11 +37,16 @@ const notices = {
   preparing: (f: ExportFormat) => `Preparing ${FORMAT_LABEL[f].noun}…`,
   ready: (f: ExportFormat) => `${FORMAT_LABEL[f].noun} ready to download`,
   linkExpired: (f: ExportFormat) => `${FORMAT_LABEL[f].short} download link expired`,
+  linkUnavailable: (f: ExportFormat) => `${FORMAT_LABEL[f].short} download link is unavailable.`,
   prepareFailed: (f: ExportFormat) => `Couldn’t prepare ${FORMAT_LABEL[f].noun}`,
   statusFailed: (f: ExportFormat) => `Couldn’t check ${FORMAT_LABEL[f].short} export status`,
   startFailed: (f: ExportFormat) => `Couldn’t start ${FORMAT_LABEL[f].short} export`,
   downloadFailed: (f: ExportFormat) => `Couldn’t download ${FORMAT_LABEL[f].noun}. Try again.`,
 };
+
+function linkHasExpired(expiresAt?: string) {
+  return expiresAt !== undefined && Date.parse(expiresAt) <= Date.now();
+}
 
 const formatUtc = (value: string) => formatReportUtc(value).full;
 
@@ -421,11 +426,12 @@ export function ReportDetail({
 
   async function downloadFile(format: ExportFormat) {
     const entry = exportsState[format];
-    if (!entry.downloadPath || downloadingFormat) return;
+    if (!snapshot || !entry.downloadPath || downloadingFormat) return;
     setDownloadingFormat(format);
     const controller = trackAbort();
     try {
       const blob = await download(entry.downloadPath.replace(/^\/api\/v1/, ''), controller.signal, format);
+      if (controller.signal.aborted) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
@@ -440,7 +446,32 @@ export function ReportDetail({
       }));
     } catch (error) {
       if (controller.signal.aborted) return;
+      if (error instanceof GateProblem && (error.code === 'report_expired' || error.code === 'report_withdrawn')) {
+        closeForLifecycle(error);
+        return;
+      }
       if (error instanceof GateProblem && error.status === 404) {
+        // A denied link may indicate that the report itself is no longer eligible.
+        let current: ReportSnapshot;
+        try {
+          current = (await request(`/reports/${encodeURIComponent(snapshot.reportId)}`, controller.signal)) as ReportSnapshot;
+        } catch (readError) {
+          if (!controller.signal.aborted && !closeForLifecycle(readError)) closeSnapshot('error');
+          return;
+        }
+        if (controller.signal.aborted) return;
+        if (current.reportId !== snapshot.reportId) {
+          closeSnapshot('error');
+          onUnavailable();
+          return;
+        }
+        setSnapshot(current);
+        if (current.version !== snapshot.version) {
+          clearTimers();
+          setExportsState(INITIAL_EXPORT_STATE);
+          exportButtonRef.current?.focus();
+          return;
+        }
         if (document.activeElement?.closest(`[data-export-format="${format}"]`)) refocusFormat.current = format;
         setExportsState((prev) => ({
           ...prev,
@@ -448,7 +479,7 @@ export function ReportDetail({
             ...prev[format],
             phase: 'expired',
             downloadPath: undefined,
-            notice: notices.linkExpired(format),
+            notice: linkHasExpired(entry.expiresAt) ? notices.linkExpired(format) : notices.linkUnavailable(format),
           },
         }));
       } else {
@@ -476,6 +507,7 @@ export function ReportDetail({
     return <div className="report-review" data-phase="expired">
       <SafeState icon="alert" title="Report expired" headingRef={stateHeadingRef}>
         <p>Hosted access to this report has ended.</p>
+        <p>Ask your external agent to request a new report using eligible sources.</p>
         <div className="report-state-actions"><BackToReports /></div>
       </SafeState>
     </div>;

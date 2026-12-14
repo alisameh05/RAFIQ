@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { privatePath } from '../account-entry/return';
-import { AnimatedDisclosure, CompactArcLoader, PenIcon } from '../pen';
+import { AnimatedDisclosure, Banner, CompactArcLoader, PenIcon } from '../pen';
 import { PendingLine } from './pending-line';
 import { GateProblem, type GateRequest } from './session-contract';
 import type { McpScope } from './mcp-connection-contract';
@@ -422,6 +422,11 @@ export function McpAuthorization({
           ) : (
             <p className="connections-note">No permissions were granted for this request.</p>
           )}
+          <Banner>
+            {state.confirmedScopes.includes('reports:author')
+              ? 'Return to the client to request a session or personal trend report. When it’s ready, open Reports in RAFIQ and select Review report.'
+              : 'This request did not grant report authoring. To authorize it, open Connections for setup instructions and start a new request from your client.'}
+          </Banner>
           {returnError && (
             <div className="mcp-return-error">
               <h3>Couldn’t return to {state.clientName}</h3>

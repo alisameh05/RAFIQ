@@ -401,7 +401,11 @@ def test_reports_keep_creation_order_and_hide_ineligible_snapshots(local, tmp_pa
     withdrawal = json.load(owner.request("/api/v1/report-jobs/" + older["jobId"]))
     assert withdrawal["job"]["state"] == "withdrawn" and withdrawal["reportId"] is None
     assert owner.request(path).code == 404
-    assert b"Report withdrawn" in owner.request(html).read()
+    withdrawn = owner.request(html).read()
+    assert b"Report withdrawn" in withdrawn
+    assert b"A required source was deleted or expired." in withdrawn
+    assert b"Ask your external agent to create a new report using available sources." in withdrawn
+    assert b"data-export-menu" not in withdrawn
     assert b"Report unavailable" in other.request(html).read()
     with sqlite3.connect(database) as db:
         db.execute("UPDATE report_jobs SET expires=? WHERE id=?", (time() - 1, newer["jobId"]))
