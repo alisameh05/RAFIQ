@@ -10,10 +10,11 @@ import './admin-auth.css';
 export function AdminPreAuthShell({ children }: { children: ReactNode }) {
   return (
     <div className="rafiq-theme admin-auth">
+      <a className="admin-skip" href="#admin-content">Skip to content</a>
       <header>
         <Link href="/" aria-label="RAFIQ public home"><RafiqLogo variant="static" /></Link>
       </header>
-      <main className="admin-preauth-main">{children}</main>
+      <main className="admin-preauth-main" id="admin-content" tabIndex={-1}>{children}</main>
     </div>
   );
 }

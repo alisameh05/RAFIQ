@@ -620,7 +620,11 @@ function AdminSignedInGate({
 
         {(mode === 'inviteChecking' || mode === 'inviteEligible') && (
           <SpotlightCard>
-            <div className={mode === 'inviteChecking' ? 'admin-cue-slot admin-checking' : 'admin-cue-slot'} role="status">
+            <div
+              className={mode === 'inviteChecking' ? 'admin-cue-slot admin-checking' : 'admin-cue-slot'}
+              role={mode === 'inviteEligible' ? 'status' : undefined}
+              aria-hidden={mode === 'inviteChecking' || undefined}
+            >
               <AdminInviteCue state={mode === 'inviteChecking' ? 'checking' : 'eligible'} />
               {mode === 'inviteChecking' ? <span>Checking invitation…</span> : <strong>Invitation ready to accept</strong>}
             </div>

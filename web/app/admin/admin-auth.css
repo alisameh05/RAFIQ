@@ -55,7 +55,7 @@
 .admin-auth main > p, .admin-auth label { font-size: 1.0625rem; }
 .admin-auth main > p { margin-bottom: var(--rafiq-spacing-xl); }
 .admin-auth section { margin-top: var(--rafiq-spacing-xl); }
-.admin-auth label { margin: var(--rafiq-spacing-md) 0 var(--rafiq-spacing-sm); font-weight: 600; }
+.admin-auth label { display: block; margin: var(--rafiq-spacing-md) 0 var(--rafiq-spacing-sm); font-weight: 600; }
 .admin-auth a { color: var(--rafiq-cyan-soft); }
 
 .admin-auth input:not([type="checkbox"], .entry-code input) {
@@ -154,7 +154,7 @@
 .admin-auth .admin-steps { color: var(--rafiq-stone); margin-bottom: var(--rafiq-spacing-xl); }
 .admin-auth .admin-steps li[aria-current="step"] { color: var(--rafiq-ink); }
 
-.admin-auth .admin-setup-method { margin-top: var(--rafiq-spacing-md); }
+.admin-auth .admin-setup-method { margin-bottom: var(--rafiq-spacing-md); }
 .admin-qr-wrap svg {
   display: block;
   width: min(12rem, 100%);

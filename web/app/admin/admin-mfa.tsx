@@ -396,12 +396,24 @@ export function AdminEnrollmentFlow({
           {enrollment && !loadingSetup && !expired && (
             <>
               <SpotlightCard>
-                {manual || !qrGrid ? (
-                  <>
-                    <p>Enter this key in your authenticator app on this device if you cannot scan the QR code.</p>
-                    <code>{manualSecret}</code>
-                  </>
-                ) : (
+                {qrGrid && manualSecret && (
+                  <div className="admin-setup-method">
+                    <button type="button" className="admin-btn-link" aria-expanded={manual} aria-controls="admin-setup-key" onClick={() => setManual(!manual)}>
+                      {manual ? 'Show QR code instead' : 'Enter a setup key instead'}
+                    </button>
+                  </div>
+                )}
+                <div id="admin-setup-key" hidden={!manual && !!qrGrid}>
+                  {(manual || !qrGrid) && (
+                    <>
+                      <p>Enter this key in your authenticator app on this device if you cannot scan the QR code.</p>
+                      <code tabIndex={0} onFocus={event => window.getSelection()?.selectAllChildren(event.currentTarget)}>
+                        {manualSecret}
+                      </code>
+                    </>
+                  )}
+                </div>
+                {!manual && qrGrid && (
                   <>
                     <p>Add RAFIQ in your authenticator app by scanning this QR code.</p>
                     <div className="admin-qr-wrap">
@@ -421,13 +433,6 @@ export function AdminEnrollmentFlow({
                       </svg>
                     </div>
                   </>
-                )}
-                {qrGrid && manualSecret && (
-                  <div className="admin-setup-method">
-                    <button type="button" className="admin-btn-link" onClick={() => setManual(!manual)}>
-                      {manual ? 'Show QR code instead' : 'Enter a setup key instead'}
-                    </button>
-                  </div>
                 )}
               </SpotlightCard>
               <div className="admin-actions">
