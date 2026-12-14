@@ -61,15 +61,31 @@ export function AnimatedTabs(props: TabsProps) {
 }
 
 type Panel = { children: ReactNode; label: string };
+type DisclosureProps = Panel & {
+  chevron?: boolean;
+  triggerClassName?: string;
+  panelClassName?: string;
+};
 
-export function AnimatedDisclosure({ label, children }: Panel) {
+export function AnimatedDisclosure({
+  label, children, chevron = false, triggerClassName = '', panelClassName = '',
+}: DisclosureProps) {
   const [expanded, setExpanded] = useState(false);
   const calm = useCalmMotion();
   const id = useId();
+  const triggerClasses = chevron
+    ? `${styles.disclosureTrigger} ${triggerClassName}`.trim()
+    : `${styles.action} ${triggerClassName}`.trim();
   return <>
-    <button type="button" className={styles.action} aria-expanded={expanded} aria-controls={id}
-      onClick={() => setExpanded(!expanded)}>{label}</button>
-    <motion.div id={id} initial={false} inert={!expanded} className={styles.disclosure}
+    <button type="button" className={triggerClasses} aria-expanded={expanded} aria-controls={id}
+      onClick={() => setExpanded(!expanded)}>
+      {chevron && <svg className={styles.disclosureChevron} aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"
+        fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="m9 18 6-6-6-6" />
+      </svg>}
+      {label}
+    </button>
+    <motion.div id={id} initial={false} inert={!expanded} className={`${styles.disclosure} ${panelClassName}`.trim()}
       animate={{ height: expanded ? 'auto' : 0, opacity: expanded ? 1 : 0 }}
       transition={{ duration: calm ? 0 : .2 }}>
       {children}
