@@ -36,6 +36,9 @@
   background: var(--rafiq-surface);
   color: var(--rafiq-ink);
 }
+/* .card sets position: relative for its spotlight and beam; a modal dialog must stay in the
+   viewport's top layer, so restore the user-agent fixed positioning for open modal cards. */
+.card:modal { position: fixed; }
 .card::backdrop { background: color-mix(in srgb, var(--rafiq-black) 65%, transparent); }
 .card[data-spotlight=true]:hover {
   background-image: radial-gradient(200px at var(--spot-x) var(--spot-y), var(--rafiq-surface-info), transparent);
