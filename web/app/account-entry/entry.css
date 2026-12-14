@@ -20,6 +20,7 @@
 .entry .entry-notice:empty { margin: 0; }
 
 .entry-header { margin: 0 auto; max-width: 82rem; }
+.entry-wordmark svg { display: none; }
 .entry-header .entry-wordmark { color: var(--ink); font-weight: 800; font-size: 1.5rem; text-decoration: none; }
 .entry .entry-main { width: 100%; max-width: 35rem; margin: clamp(2rem, 8vw, 7rem) auto 2rem; }
 .entry-content { min-width: 0; overflow-wrap: anywhere; }
