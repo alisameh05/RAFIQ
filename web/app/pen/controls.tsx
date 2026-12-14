@@ -62,13 +62,20 @@ export function AnimatedTabs(props: TabsProps) {
 
 type Panel = { children: ReactNode; label: string };
 
-export function AnimatedDisclosure({ label, children }: Panel) {
+type DisclosureProps = {
+  children: ReactNode;
+  label: ReactNode;
+  /** Optional button content while expanded, such as "Hide evidence". */
+  expandedLabel?: ReactNode;
+};
+
+export function AnimatedDisclosure({ label, expandedLabel, children }: DisclosureProps) {
   const [expanded, setExpanded] = useState(false);
   const calm = useCalmMotion();
   const id = useId();
   return <>
     <button type="button" className={styles.action} aria-expanded={expanded} aria-controls={id}
-      onClick={() => setExpanded(!expanded)}>{label}</button>
+      onClick={() => setExpanded(!expanded)}>{expanded && expandedLabel !== undefined ? expandedLabel : label}</button>
     <motion.div id={id} initial={false} inert={!expanded} className={styles.disclosure}
       animate={{ height: expanded ? 'auto' : 0, opacity: expanded ? 1 : 0 }}
       transition={{ duration: calm ? 0 : .2 }}>
