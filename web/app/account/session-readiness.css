@@ -153,5 +153,3 @@
   .driver-setup .readiness-list span { grid-column: 2; text-align: left; }
   .driver-setup .camera-section { grid-template-columns: minmax(0, 1fr); }
 }
-
-.camera-frame video.camera-preserve-ratio { object-fit: contain; }

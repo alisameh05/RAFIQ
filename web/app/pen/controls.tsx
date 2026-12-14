@@ -63,18 +63,25 @@ export function AnimatedTabs(props: TabsProps) {
 }
 
 type Panel = { children: ReactNode; label: string };
+
 type DisclosureProps = {
   children: ReactNode;
   label: ReactNode;
   /** Optional button content while expanded, such as "Hide evidence". */
   expandedLabel?: ReactNode;
+  /** true: the built-in Pen chevron before the label (RcI4y, D24 permission details); a node: a custom marker after it. */
   chevron?: ReactNode;
+  /** Native details/summary keeps find-in-page and the browser's open state for consumers that rely on it. */
+  native?: boolean;
+  className?: string;
   triggerClassName?: string;
   panelClassName?: string;
+  /** Seconds; the D24 permission storyboard (WkVM6) specifies 140 ms. */
+  duration?: number;
 };
 
 export function AnimatedDisclosure({
-  label, expandedLabel, children, chevron = false, triggerClassName = '', panelClassName = '',
+  label, expandedLabel, children, chevron = false, native = false, className, triggerClassName = '', panelClassName = '', duration = .2,
 }: DisclosureProps) {
   const [expanded, setExpanded] = useState(false);
   const calm = useCalmMotion();
@@ -82,24 +89,33 @@ export function AnimatedDisclosure({
   const builtInChevron = chevron === true;
   const customChevron = typeof chevron === 'boolean' || chevron == null ? null : chevron;
   const shown = expanded && expandedLabel !== undefined ? expandedLabel : label;
+  const content = <>
+    {builtInChevron && <svg className={styles.disclosureChevron} aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"
+      fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m9 18 6-6-6-6" />
+    </svg>}
+    {customChevron ? <><span>{shown}</span>{customChevron}</> : shown}
+  </>;
+  const transition = { duration: calm ? 0 : duration, ease: 'easeOut' } as const;
+  if (native) return <details className={className} onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary className={`${styles.disclosureSummary} ${triggerClassName}`.trim()}>{content}</summary>
+    <motion.div initial={false} className={panelClassName || undefined}
+      animate={{ opacity: expanded ? 1 : 0, y: expanded ? 0 : -4 }} transition={transition}>
+      {children}
+    </motion.div>
+  </details>;
   const triggerClasses = builtInChevron
     ? `${styles.disclosureTrigger} ${triggerClassName}`.trim()
     : `${triggerClassName ? '' : styles.action} ${triggerClassName}`.trim();
-  return <>
-    <button type="button" className={triggerClasses} aria-expanded={expanded} aria-controls={id}
-      onClick={() => setExpanded(!expanded)}>
-      {builtInChevron && <svg className={styles.disclosureChevron} aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"
-        fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="m9 18 6-6-6-6" />
-      </svg>}
-      {customChevron ? <><span>{shown}</span>{customChevron}</> : shown}
-    </button>
-    <motion.div id={id} initial={false} inert={!expanded} className={`${styles.disclosure} ${panelClassName}`.trim()}
-      animate={{ height: expanded ? 'auto' : 0, opacity: expanded ? 1 : 0 }}
-      transition={{ duration: calm ? 0 : .2 }}>
-      {children}
-    </motion.div>
-  </>;
+  const trigger = <button type="button" className={triggerClasses} aria-expanded={expanded} aria-controls={id}
+    onClick={() => setExpanded(!expanded)}>
+    {content}
+  </button>;
+  const panel = <motion.div id={id} initial={false} inert={!expanded} className={`${styles.disclosure} ${panelClassName}`.trim()}
+    animate={{ height: expanded ? 'auto' : 0, opacity: expanded ? 1 : 0 }} transition={transition}>
+    {children}
+  </motion.div>;
+  return className ? <div className={className}>{trigger}{panel}</div> : <>{trigger}{panel}</>;
 }
 
 const focusableSelector = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';

@@ -41,10 +41,12 @@ export function FaceScannerLoader({ active = true, label = 'Loading' }: LoaderPr
   return active ? <span role="status" aria-label={label} ref={container} className={styles.scanner} /> : null;
 }
 
-export function CompactArcLoader({ active = true, label = 'Loading' }: LoaderProps) {
+/** decorative: beside visible text that already owns the live status, so the arc is not announced twice. */
+export function CompactArcLoader({ active = true, label = 'Loading', decorative = false }: LoaderProps & { decorative?: boolean }) {
   const calm = useCalmMotion();
+  const semantics = decorative ? { 'aria-hidden': true } : { role: 'status', 'aria-label': label };
   return active ? (
-    <svg className={styles.arc} role="status" aria-label={label} width="24" height="24" viewBox="0 0 24 24">
+    <svg className={styles.arc} {...semantics} width="24" height="24" viewBox="0 0 24 24">
       <circle className={calm ? undefined : styles.spin} cx="12" cy="12" r="8" fill="none"
         stroke="var(--rafiq-cyan)" strokeWidth="2.5" strokeLinecap="round" strokeDasharray="31 51" />
     </svg>

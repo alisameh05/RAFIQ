@@ -364,12 +364,13 @@ test('D24 MCP consent recovery, D17 reports list, and D18 PDF/Word export plus w
   // D24 consent flow + interrupted decision recovery
   await page.goto(origin + '/account/mcp-authorize?ticket=ticket-synthetic-1234567890');
   await expect(page.getByText('Review access for RAFIQ Reference Client')).toBeVisible();
-  // D24 uses the compact identity header: brand and signed-in email, no workspace navigation.
+  // D24 uses the compact identity header (E6xoN): wordmark only, no workspace navigation.
   await expect(driverNavigation).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Skip to content' })).toHaveCount(0);
   const identityHeader = page.locator('header.driver-identity');
   await expect(identityHeader).toContainText('RAFIQ');
-  await expect(identityHeader).toContainText(syntheticEmail);
+  await expect(identityHeader).not.toContainText(syntheticEmail);
+  await expect(page.getByRole('main')).toContainText(syntheticEmail);
   await expect(identityHeader.getByRole('link')).toHaveCount(0);
   await expect(page.getByRole('main')).toHaveCount(1);
   await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
@@ -382,7 +383,10 @@ test('D24 MCP consent recovery, D17 reports list, and D18 PDF/Word export plus w
   await allowBtn.click();
   await expect(page.locator('p.entry-error[role="alert"]')).toContainText('Check decision status');
   await page.getByRole('button', { name: 'Check decision status' }).click();
-  await allowBtn.click();
+  // c5uNw: the status check confirmed the attempt was not saved, so the selection is kept for a retry.
+  await expect(page.getByText('Your selection is preserved. Try saving your decision again.')).toBeVisible();
+  await expect(page.getByLabel('Read driving data')).toBeChecked();
+  await page.getByRole('button', { name: 'Retry saving decision' }).click();
   await expect(page.getByRole('heading', { name: 'Permissions approved for RAFIQ Reference Client' })).toBeVisible();
 
   // D17 Reports -> D18 Report review -> PDF & Word downloads -> withdrawal clearing

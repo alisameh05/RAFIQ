@@ -17,6 +17,7 @@ import {
   type ChatConnection,
   type ChatProvider,
 } from './chat-connection-contract';
+import { AnimatedDisclosure, PenIcon, StaggerList, type PenIconName } from '../pen';
 import { McpClientGallery } from './mcp-client-gallery';
 import {
   parseMcpConnection,
@@ -24,6 +25,7 @@ import {
   type McpGrant,
   type McpScope,
 } from './mcp-connection-contract';
+import { PendingLine } from './pending-line';
 import { GateProblem, type GateRequest } from './session-contract';
 
 type SectionLoad<T> =
@@ -48,22 +50,39 @@ type McpFocusTarget =
   | { kind: 'surviving'; clientId: string; scope: McpScope }
   | { kind: 'heading' };
 
+const STATE_ICON: Record<'ready' | 'pending' | 'unavailable', PenIconName> = {
+  ready: 'circle-check',
+  pending: 'circle',
+  unavailable: 'minus',
+};
+
+const GRANT_SUMMARY: Record<McpScope, string> = {
+  'driving:read': 'View approved session summaries, analytics, and event details from your own driving sessions.',
+  'reports:author': 'Start a report job, use its approved inputs and template, check its status, and submit a draft for review in RAFIQ.',
+};
+
+// Text-plus-icon status value (Yh4JZ / fqIDy): the cue stays visible when color is unavailable.
+function StatusValue({ state, label }: { state: 'ready' | 'pending' | 'unavailable'; label: string }) {
+  return <><PenIcon name={STATE_ICON[state]} size={20} /><span>{label}</span></>;
+}
+
+
 const QUALIFICATION_TEXT = {
-  qualified: { label: 'Qualified', state: 'ready', cue: '✓ ' },
-  notQualified: { label: 'Not qualified', state: 'unavailable', cue: '— ' },
+  qualified: { label: 'Qualified', state: 'ready' },
+  notQualified: { label: 'Not qualified', state: 'unavailable' },
 } as const;
 
 const CONNECTION_TEXT = {
-  connected: { label: 'Connected', state: 'ready', cue: '✓ ' },
-  disconnected: { label: 'Not connected', state: 'pending', cue: '○ ' },
-  expired: { label: 'Connection expired', state: 'unavailable', cue: '! ' },
-  unavailable: { label: 'Unavailable', state: 'unavailable', cue: '— ' },
+  connected: { label: 'Connected', state: 'ready' },
+  disconnected: { label: 'Not connected', state: 'pending' },
+  expired: { label: 'Connection expired', state: 'unavailable' },
+  unavailable: { label: 'Unavailable', state: 'unavailable' },
 } as const;
 
 const CONSENT_TEXT = {
-  granted: { label: 'On', state: 'ready', cue: '✓ ' },
-  required: { label: 'Off · review required', state: 'pending', cue: '○ ' },
-  revoked: { label: 'Revoked', state: 'unavailable', cue: '— ' },
+  granted: { label: 'On', state: 'ready' },
+  required: { label: 'Off · review required', state: 'pending' },
+  revoked: { label: 'Revoked', state: 'unavailable' },
 } as const;
 
 function clientHostname(clientId: string): string {
@@ -111,15 +130,15 @@ function ProviderStatusCard({
   const consent = CONSENT_TEXT[item.consent];
   const qualified = item.qualification === 'qualified';
   const available = qualified && item.connection !== 'unavailable';
-  const action = !available
+  const action: { label: string; ariaLabel: string; href: string; primary: boolean; icon: PenIconName } | null = !available
     ? null
     : item.connection === 'disconnected'
-      ? { label: 'Connect', ariaLabel: `Connect ${name}`, href: chatConnectionPath(item.provider), primary: true }
+      ? { label: 'Connect', ariaLabel: `Connect ${name}`, href: chatConnectionPath(item.provider), primary: true, icon: 'arrow-right' }
       : item.connection === 'expired'
-        ? { label: 'Reconnect', ariaLabel: `Reconnect ${name}`, href: chatConnectionPath(item.provider), primary: true }
+        ? { label: 'Reconnect', ariaLabel: `Reconnect ${name}`, href: chatConnectionPath(item.provider), primary: true, icon: 'rotate-ccw' }
         : item.consent !== 'granted'
-          ? { label: 'Review sharing', ariaLabel: `Review sharing for ${name}`, href: chatConnectionPath(item.provider), primary: false }
-          : { label: 'Open chat', ariaLabel: `Open chat with ${name}`, href: chatPath(item.provider), primary: true };
+          ? { label: 'Review sharing', ariaLabel: `Review sharing for ${name}`, href: chatConnectionPath(item.provider), primary: false, icon: 'arrow-right' }
+          : { label: 'Open chat', ariaLabel: `Open chat with ${name}`, href: chatPath(item.provider), primary: true, icon: 'message-circle' };
 
   const canRevoke = item.consent === 'granted';
   const canDisconnect =
@@ -128,20 +147,20 @@ function ProviderStatusCard({
     || (item.connection === 'unavailable' && (item.consent === 'granted' || item.consent === 'revoked'));
 
   return (
-    <li className="connections-card" data-chat-provider={item.provider}>
+    <article className="connections-card" data-chat-provider={item.provider}>
       <h3 data-chat-provider-focus={item.provider} tabIndex={-1}>{name}</h3>
       <dl className="connections-rows">
         <div>
           <dt>Qualification</dt>
-          <dd data-state={qual.state}><span aria-hidden="true">{qual.cue}</span>{qual.label}</dd>
+          <dd data-state={qual.state}><StatusValue state={qual.state} label={qual.label} /></dd>
         </div>
         <div>
           <dt>Connection</dt>
-          <dd data-state={conn.state}><span aria-hidden="true">{conn.cue}</span>{conn.label}</dd>
+          <dd data-state={conn.state}><StatusValue state={conn.state} label={conn.label} /></dd>
         </div>
         <div>
           <dt>Driving-data sharing</dt>
-          <dd data-state={consent.state}><span aria-hidden="true">{consent.cue}</span>{consent.label}</dd>
+          <dd data-state={consent.state}><StatusValue state={consent.state} label={consent.label} /></dd>
         </div>
       </dl>
       {!qualified && <p className="connections-note">{name} isn’t available in RAFIQ yet.</p>}
@@ -161,7 +180,7 @@ function ProviderStatusCard({
               aria-label={action.ariaLabel}
               onClick={() => rememberReturnProvider(item.provider)}
             >
-              {action.label}
+              <PenIcon name={action.icon} />{action.label}
             </Link>
           )}
           {canRevoke && (
@@ -173,7 +192,7 @@ function ProviderStatusCard({
               aria-disabled={busy}
               onClick={() => !busy && onOpenAction(item, 'revoke')}
             >
-              Revoke sharing
+              <PenIcon name="minus" />Revoke sharing
             </button>
           )}
           {canDisconnect && (
@@ -185,12 +204,12 @@ function ProviderStatusCard({
               aria-disabled={busy}
               onClick={() => !busy && onOpenAction(item, 'disconnect')}
             >
-              Disconnect
+              <PenIcon name="unlink" />Disconnect
             </button>
           )}
         </div>
       )}
-    </li>
+    </article>
   );
 }
 
@@ -571,25 +590,26 @@ export function ConnectionsSettings({ active, generation, request }: {
           <>
             <div className="connections-endpoint-box">
               <p className="connections-endpoint-label">RAFIQ MCP endpoint</p>
-              <code className="connections-endpoint">{mcp.data.endpoint}</code>
-              <div className="profile-actions">
-                <button
-                  type="button"
-                  className="entry-action entry-secondary"
-                  onClick={() => void copyEndpoint(mcp.data.endpoint)}
-                >
-                  Copy endpoint
-                </button>
-                <span className="profile-status" role="status">
-                  {copyState === 'copied' && <><span aria-hidden="true">✓ </span>Endpoint copied</>}
-                </span>
+              <div className="connections-endpoint-row">
+                <code className="connections-endpoint">{mcp.data.endpoint}</code>
+                <div className="profile-actions">
+                  <button
+                    type="button"
+                    className="entry-action entry-secondary"
+                    onClick={() => void copyEndpoint(mcp.data.endpoint)}
+                  >
+                    <PenIcon name={copyState === 'copied' ? 'check' : 'copy'} />Copy endpoint
+                  </button>
+                  <span className="profile-status connections-status-line" role="status">
+                    {copyState === 'copied' && <><PenIcon name="check" />Endpoint copied</>}
+                  </span>
+                </div>
               </div>
               {copyState === 'failed' && (
                 <p role="alert">Couldn’t copy. Select and copy the endpoint.</p>
               )}
             </div>
-            <details className="connections-disclosure">
-              <summary>Setup instructions</summary>
+            <AnimatedDisclosure native chevron className="connections-disclosure" label="Setup instructions">
               <ol>
                 <li>Add the endpoint as a remote Streamable HTTP server in a compatible client.</li>
                 <li>Start the RAFIQ authorization flow from that client and sign in.</li>
@@ -599,11 +619,16 @@ export function ConnectionsSettings({ active, generation, request }: {
                 Approved driving-data reads exclude raw media and measurement series, clips and clip links,
                 contacts, precise location, finished reports, and other accounts’ data.
               </p>
-            </details>
-            <p className="connections-note">
-              If access expires or you revoke it, start a new authorization from your client.{' '}
-              <Link href={privatePath('reports')} prefetch={false}>View reports</Link>
-            </p>
+            </AnimatedDisclosure>
+            <div className="connections-reports">
+              <p className="connections-note">
+                Request reports in your connected client. Review and export them in RAFIQ.
+                If access expires or you revoke it, start a new authorization from your client.
+              </p>
+              <Link className="entry-action entry-secondary" href={privatePath('reports')} prefetch={false}>
+                <PenIcon name="arrow-up-right" />View reports
+              </Link>
+            </div>
             <McpClientGallery
               localEndpoint={mcp.data.endpoint}
               configuredTunnelEndpoint={mcp.data.tunnelEndpoint}
@@ -612,63 +637,49 @@ export function ConnectionsSettings({ active, generation, request }: {
               <p id="mcp-revocation-status" className="profile-status" role="status">{mcpOutcome}</p>
             )}
             {mcpClients.length === 0 ? (
-              <p>No MCP clients have access.</p>
+              <p className="connections-note">No MCP clients have access.</p>
             ) : (
-              <ul className="connections-list">
+              <StaggerList className="connections-list" label="MCP clients with access">
                 {mcpClients.map((client) => (
-                  <li key={client.clientId} className="connections-card">
+                  <article key={client.clientId} className="connections-card">
                     <h3>
                       {client.clientName}
                       {client.showHost && <span className="connections-host"> ({client.hostname})</span>}
                     </h3>
                     <dl className="connections-rows">
-                      <div>
-                        <dt>Read driving data</dt>
-                        <dd data-state={client.read ? 'ready' : 'pending'}>
-                          <span aria-hidden="true">{client.read ? '✓ ' : '○ '}</span>
-                          {client.read ? 'Active' : 'No active grant'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>Author reports</dt>
-                        <dd data-state={client.author ? 'ready' : 'pending'}>
-                          <span aria-hidden="true">{client.author ? '✓ ' : '○ '}</span>
-                          {client.author ? 'Active' : 'No active grant'}
-                        </dd>
-                      </div>
+                      {([
+                        ['driving:read', 'Read driving data', client.read, client.author, 'Revoke read access'],
+                        ['reports:author', 'Author reports', client.author, client.read, 'Revoke report authoring'],
+                      ] as const).map(([scope, label, grant, other, revokeLabel]) => (
+                        <div key={scope}>
+                          <dt>{label}</dt>
+                          <dd data-state={grant ? 'ready' : 'pending'}>
+                            <StatusValue state={grant ? 'ready' : 'pending'} label={grant ? 'Active' : 'No active grant'} />
+                            <span className="connections-reason">{GRANT_SUMMARY[scope]}</span>
+                            {grant && (
+                              <button
+                                type="button"
+                                className="entry-action entry-secondary deletion-action"
+                                aria-label={`${revokeLabel} for ${client.clientName}`}
+                                data-mcp-revoke={`${client.clientId}:${scope}`}
+                                aria-disabled={mcpBusy}
+                                onClick={() => !mcpBusy && openMcpRevokeDialog(grant, client.clientName, Boolean(other))}
+                              >
+                                <PenIcon name="minus" />{revokeLabel}
+                              </button>
+                            )}
+                          </dd>
+                        </div>
+                      ))}
                     </dl>
-                    {(client.read || client.author) && (
-                      <div className="connections-actions">
-                        {client.read && (
-                          <button
-                            type="button"
-                            className="entry-action entry-secondary"
-                            aria-label={`Revoke read access for ${client.clientName}`}
-                            data-mcp-revoke={`${client.clientId}:driving:read`}
-                            aria-disabled={mcpBusy}
-                            onClick={() => !mcpBusy && openMcpRevokeDialog(client.read!, client.clientName, Boolean(client.author))}
-                          >
-                            Revoke read access
-                          </button>
-                        )}
-                        {client.author && (
-                          <button
-                            type="button"
-                            className="entry-action entry-secondary"
-                            aria-label={`Revoke report authoring for ${client.clientName}`}
-                            data-mcp-revoke={`${client.clientId}:reports:author`}
-                            aria-disabled={mcpBusy}
-                            onClick={() => !mcpBusy && openMcpRevokeDialog(client.author!, client.clientName, Boolean(client.read))}
-                          >
-                            Revoke report authoring
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </li>
+                  </article>
                 ))}
-              </ul>
+              </StaggerList>
             )}
+            <p className="connections-boundary">
+              Clients cannot access raw media or measurement series, clips or clip links, contacts, precise location,
+              finished reports, or other accounts’ data.
+            </p>
           </>
         )}
       </section>
@@ -695,7 +706,7 @@ export function ConnectionsSettings({ active, generation, request }: {
           chat.data.length === 0 ? (
             <p>No chat providers are available.</p>
           ) : (
-            <ul className="connections-list">
+            <StaggerList className="connections-list" label="Chat providers">
               {chat.data.map((item) => (
                 <ProviderStatusCard
                   key={item.provider}
@@ -705,7 +716,7 @@ export function ConnectionsSettings({ active, generation, request }: {
                   onOpenAction={openActionDialog}
                 />
               ))}
-            </ul>
+            </StaggerList>
           )
         )}
       </section>
@@ -736,7 +747,7 @@ export function ConnectionsSettings({ active, generation, request }: {
                   : `This client loses permission to author reports. RAFIQ blocks publication of reports in progress under this grant.${pendingMcpRevoke.hasOtherScope ? ' A separate read grant stays active.' : ''}`}
               </p>
               {mcpError && <p role="alert" className="entry-error">{mcpError}</p>}
-              {mcpBusy && <p role="status" className="profile-status">Revoking…</p>}
+              {mcpBusy && <PendingLine className="profile-status connections-pending" label="Revoking…" />}
               <div className="profile-actions">
                 <button
                   ref={mcpCancelRef}
@@ -786,11 +797,7 @@ export function ConnectionsSettings({ active, generation, request }: {
                   : 'RAFIQ removes the saved connection, turns off sharing, and clears the open temporary chat.'}
               </p>
               {dialogError && <p role="alert" className="entry-error">{dialogError}</p>}
-              {dialogBusy && (
-                <p role="status" className="profile-status">
-                  {isRevoke ? 'Revoking…' : 'Disconnecting…'}
-                </p>
-              )}
+              {dialogBusy && <PendingLine className="profile-status connections-pending" label={isRevoke ? 'Revoking…' : 'Disconnecting…'} />}
               <div className="profile-actions">
                 <button
                   ref={cancelButtonRef}
