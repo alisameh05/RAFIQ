@@ -1,12 +1,20 @@
 import type { ValidatedAnalytics } from './evaluation';
+import { NumberTicker } from '../pen';
 
 function ratioLabel(value: number) {
   return `${(100 * value).toLocaleString(undefined, { maximumFractionDigits: 3 })}% (${value} ratio)`;
 }
 
-export function SessionMetricCards({ analytics, heading: Heading = 'h3' }: {
+function duration(ms?: number) {
+  if (ms === undefined) return;
+  if (ms > 0 && ms % 60_000 === 0) return { value: ms / 60_000, unit: ' min' };
+  return { value: ms / 1000, unit: ' s' };
+}
+
+export function SessionMetricCards({ analytics, heading: Heading = 'h3', dashboard = false }: {
   analytics: ValidatedAnalytics;
   heading?: 'h2' | 'h3';
+  dashboard?: boolean;
 }) {
   function value(unit: string, ...codes: string[]) {
     return analytics.metrics.find((metric) => metric.unit === unit && codes.includes(metric.code))?.value;
@@ -26,22 +34,27 @@ export function SessionMetricCards({ analytics, heading: Heading = 'h3' }: {
   const exact = (amount: number | undefined, unit: string, unavailable = missing) =>
     amount === undefined ? unavailable : `${amount.toLocaleString(undefined, { maximumSignificantDigits: 21 })} ${unit}`;
   const cards = [
-    { title: 'Monitored time', value: exact(monitored, 'ms'), detail: monitored === 0 ? 'No monitored exposure' : '' },
-    { title: 'Incidents', value: exact(incidents, 'count', unavailableObservation),
+    { title: 'Monitored time', metric: duration(monitored), value: exact(monitored, 'ms'), detail: monitored === 0 ? 'No monitored exposure' : '' },
+    { title: 'Incidents', metric: { value: incidents, unit: '' }, value: exact(incidents, 'count', unavailableObservation),
       detail: rate === undefined ? `Rate unavailable · ${unavailableObservation}` : exact(rate, 'incidents/hour') },
-    { title: 'Time with detected behavior', value: exact(behaviorTime, 'ms', unavailableObservation),
+    { title: 'Time with detected behavior', metric: duration(behaviorTime), value: exact(behaviorTime, 'ms', unavailableObservation),
       detail: behaviorShare === undefined ? `Share unavailable · ${unavailableObservation}` : ratioLabel(behaviorShare) },
-    { title: 'Observation coverage', value: coverage === undefined ? unavailableObservation : ratioLabel(coverage),
+    { title: 'Observation coverage', metric: { value: coverage === undefined ? undefined : coverage * 100, unit: '%' },
+      value: coverage === undefined ? unavailableObservation : ratioLabel(coverage),
       detail: [`${exact(usable, 'usable ms')} / ${exact(monitored, 'monitored ms')}`,
         coverage === 0 ? 'No usable observations' : '', coverage !== undefined && coverage < 0.9 ? 'Low coverage' : '']
         .filter(Boolean).join(' · ') },
-    { title: 'Warnings', value: exact(warnings, 'count') },
+    { title: 'Warnings', metric: { value: warnings, unit: '' }, value: exact(warnings, 'count') },
   ];
 
   return <>
     {cards.map((card) => <article key={card.title}>
       <Heading>{card.title}</Heading>
-      <strong>{card.value}</strong>
+      {dashboard && card.metric?.value !== undefined ? <>
+        <strong><NumberTicker value={card.metric.value}
+          decimals={Number.isInteger(card.metric.value) ? 0 : card.metric.unit === '%' ? 1 : 3} />{card.metric.unit}</strong>
+        <small>{card.value}</small>
+      </> : <strong>{card.value}</strong>}
       {card.detail && <small>{card.detail}</small>}
     </article>)}
   </>;

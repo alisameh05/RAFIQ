@@ -3,6 +3,10 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 're
 import { privatePath } from '../account-entry/return';
 import { parseAnalyticsStatus, type ValidatedAnalytics } from './evaluation';
 import { SessionMetricCards } from './session-metrics';
+import { Banner, CompactArcLoader, FaceScannerLoader, Skeleton, SpotlightCard } from '../pen';
+import { DashboardTimeline } from './dashboard-timeline';
+import { SessionBehaviorAnalysis } from './session-behavior-analysis';
+import './dashboard-review.css';
 import { listenForPrivateAccess } from './private-access';
 import { canRetryRead, GateProblem, parseSession, retryAfterTime, sessionHref, type GateRequest, type SessionRecord } from './session-contract';
 
@@ -227,31 +231,36 @@ export function DashboardReview({ accountId, active, generation, request, onReva
   const newerReady = review && latest && isNewer(latest, review.session) ? latest : null;
   const updates = [newerReady, pending].filter((session): session is SessionRecord => session != null);
   return <div className="dashboard-review">
-    {failed && <p role="status">Couldn’t refresh session analytics.{' '}
+    {failed && <Banner>Couldn’t refresh session analytics.{' '}
       <button type="button" className="entry-action entry-secondary" disabled={backingOff} onClick={() => setAttempt({})}>Retry Dashboard</button>
-    </p>}
-    {(!status || !revalidated) && !failed && <p role="status">Loading dashboard…</p>}
+    </Banner>}
+    {(!status || !revalidated) && !failed && <div className="dashboard-loading">
+      <FaceScannerLoader label="Loading dashboard…" />
+      <Skeleton /><Skeleton /><Skeleton />
+    </div>}
     <div hidden={!revalidated}>
-      {status?.state === 'empty' && <p>No sessions yet.</p>}
-      {status?.state === 'unavailable' && !review && <p role="status">Session analytics are unavailable.{' '}
+      {status?.state === 'empty' && <SpotlightCard><h2>No sessions yet.</h2>
+        <p>Start a session while stationary. Your first ready review will appear here.</p></SpotlightCard>}
+      {status?.state === 'unavailable' && !review && <Banner>Session analytics are unavailable.{' '}
         <Link href={privatePath('sessions')} prefetch={false}>View sessions</Link>
-      </p>}
-      {review && <section aria-labelledby="dashboard-review-heading">
-        <h2 id="dashboard-review-heading" ref={reviewHeading} tabIndex={-1}>Ready session review</h2>
+      </Banner>}
+      {review && <section className="review-heading" aria-labelledby="dashboard-review-heading">
+        <h2 id="dashboard-review-heading" aria-label="Ready session review" ref={reviewHeading} tabIndex={-1}>
+          {new Date(review.session.startedAt).toLocaleDateString('en-GB', { dateStyle: 'long' })}
+        </h2>
+        <span>Ready for review</span>
         <p><time dateTime={review.session.startedAt}>{sessionTime(review.session.startedAt)}</time>
           {' – '}{review.session.endedAt && <time dateTime={review.session.endedAt}>{sessionTime(review.session.endedAt)}</time>}</p>
         <p>Full session · Ready · Catalog {review.session.versions.catalog} · Model {review.session.versions.model}
           {' · '}Policy {review.session.versions.policy}</p>
-        <section aria-label="Full-session metrics" className="session-kpis">
-          <SessionMetricCards analytics={review.analytics} />
-        </section>
-        <p><Link href={sessionHref('detail', review.session.sessionId)} prefetch={false}>Open session detail</Link></p>
       </section>}
       {updates.map((session) => <section key={session.sessionId} className="dashboard-session-update"
         aria-label={review ? 'Newer session status' : 'Session status'}>
-        <p><time dateTime={session.startedAt}>{sessionTime(session.startedAt)}</time></p>
+        <CompactArcLoader active={session.analyticsState !== 'ready'} label="Session update in progress" />
+        <time dateTime={session.startedAt}>{sessionTime(session.startedAt)}</time>
         <p role="status">{session.analyticsState === 'ready' ? 'Newer session analytics are ready.'
           : session.state === 'syncing' ? 'Syncing session records' : 'Processing analytics'}</p>
+        {review && <small>{session.state === 'syncing' && 'Newer session syncing · '}Showing the {new Date(review.session.startedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })} review</small>}
         <Link href={sessionHref('summary', session.sessionId)} prefetch={false}>View session status</Link>
         {session.analyticsState === 'ready' && <button type="button" className="entry-action entry-secondary"
           disabled={backingOff}
@@ -260,6 +269,15 @@ export function DashboardReview({ accountId, active, generation, request, onReva
             setAttempt({ open: session.sessionId });
           }}>Open newer session</button>}
       </section>)}
+      {review && <>
+        <section aria-label="Full-session metrics" className="dashboard-indicators">
+          <SessionMetricCards analytics={review.analytics} dashboard />
+        </section>
+        {revalidated && <DashboardTimeline key={review.session.sessionId} accountId={accountId}
+          session={review.session} request={request} />}
+        <p><Link href={sessionHref('detail', review.session.sessionId)} prefetch={false}>Open session detail</Link></p>
+        <SessionBehaviorAnalysis analysis={review.analytics.behaviorAnalysis ?? null} />
+      </>}
     </div>
   </div>;
 }
