@@ -1,7 +1,9 @@
 import Link from 'next/link';
 import type { ReactNode, Ref } from 'react';
 import { privatePath, privateTitles } from '../account-entry/return';
+import { AnimatedTabs, RafiqLogo } from '../pen';
 import './settings.css';
+import './driver-workspace.css';
 
 type WorkspaceSection = 'sessions' | 'clips' | 'analysis' | 'overview' | 'reports' | 'report';
 type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | 'connections' | 'chat-connection' | 'chat' | 'mcp-authorize' | WorkspaceSection;
@@ -15,20 +17,21 @@ export function AnalysisNavigation({ current }: { current: AnalysisDestination }
   </nav>;
 }
 
-export function DriverNavigation({ current }: { current: 'dashboard' | WorkspaceSection | 'settings' }) {
-  return <nav className="driver-navigation" aria-label="Driver workspace">
-    <Link href={privatePath('dashboard')} prefetch={false}
-      aria-current={current === 'dashboard' ? 'page' : current === 'overview' ? 'true' : undefined}>Dashboard</Link>
-    <Link href={privatePath('sessions')} prefetch={false}
-      aria-current={current === 'sessions' ? 'page' : undefined}>Sessions</Link>
-    <Link href={privatePath('clips')} prefetch={false}
-      aria-current={current === 'clips' ? 'page' : undefined}>Clips</Link>
-    <Link href={privatePath('analysis')} prefetch={false}
-      aria-current={current === 'analysis' ? 'true' : undefined}>Analysis</Link>
-    <Link href={privatePath('reports')} prefetch={false}
-      aria-current={current === 'reports' || current === 'report' ? 'page' : undefined}>Reports</Link>
-    <Link href={privatePath('profile')} prefetch={false}
-      aria-current={current === 'settings' ? 'true' : undefined}>Settings</Link>
+export function DriverNavigation({ current }: { current: 'dashboard' | WorkspaceSection | 'settings' | 'readiness' }) {
+  const active = current === 'overview' ? 'dashboard' : current === 'report' ? 'reports' : current;
+  return <nav className="driver-navigation rafiq-theme" aria-label="Driver workspace">
+    <Link href="/" prefetch={false} aria-label="RAFIQ home"><RafiqLogo /></Link>
+    {current === 'readiness' ? <>
+      <span>Driver workspace &nbsp; / &nbsp; Session setup</span>
+      <span>Private workspace</span>
+    </> : <AnimatedTabs label="Driver workspace" links={
+      (['dashboard', 'sessions', 'clips', 'analysis', 'reports', 'settings'] as const).map(key => ({
+        label: key === 'settings' ? 'Settings' : privateTitles[key],
+        href: privatePath(key === 'settings' ? 'profile' : key),
+        current: key !== active ? undefined
+          : current === 'overview' || current === 'analysis' || current === 'settings' ? 'true' : 'page',
+      }))
+    } />}
   </nav>;
 }
 

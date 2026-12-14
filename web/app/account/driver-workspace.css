@@ -1,0 +1,109 @@
+/* Private navigation owns the brand while an authenticated workspace is visible. */
+.entry:has(.driver-private:not([hidden]) .driver-navigation) {
+  --settings-stone: var(--rafiq-stone);
+  --ink: var(--rafiq-ink);
+  --muted: var(--rafiq-stone);
+  --stroke: var(--rafiq-border-strong);
+  --cyan: var(--rafiq-cyan-soft);
+  padding: 0;
+  color: var(--rafiq-ink);
+  background: var(--rafiq-canvas);
+  font-family: var(--rafiq-font);
+}
+.entry:has(.driver-private .driver-navigation) > .entry-header { display: none; }
+.entry:has(.driver-private .driver-navigation) .entry-main {
+  max-width: none;
+  margin: 0;
+  padding: 0 clamp(16px, 4vw, 48px) 48px;
+}
+.entry .driver-private .driver-navigation {
+  display: flex;
+  align-items: center;
+  gap: 14px 54px;
+  min-height: 76px;
+  border-bottom: 1px solid var(--rafiq-border);
+  margin: 0 max(-48px, -4vw) 32px;
+  margin-inline: clamp(-48px, -4vw, -16px);
+  padding: 12px clamp(16px, 4vw, 48px);
+  color: var(--rafiq-stone);
+}
+.entry .driver-navigation > div { gap: 4px; }
+.entry .driver-navigation > span:last-child { margin-inline-start: auto; }
+.entry .driver-private .driver-navigation > a { min-height: 37px; }
+.driver-navigation svg { width: 132px; height: 37px; }
+.entry .driver-private .driver-navigation > div a {
+  position: relative;
+  isolation: isolate;
+  min-height: 41px;
+  padding: 0 14px;
+  font: 400 16px/1.3 var(--rafiq-font);
+  color: var(--rafiq-stone);
+  text-decoration: none;
+  border-radius: var(--rafiq-radius-nav);
+}
+.entry .driver-private .driver-navigation > div a:is([aria-current], :hover) { color: var(--rafiq-ink); }
+.entry .driver-navigation > div a:hover { background: var(--rafiq-surface); }
+.entry .driver-private :focus-visible { outline: 3px solid var(--rafiq-cyan); outline-offset: 3px; }
+.driver-setup .entry-status:empty { margin: 0; min-height: 0; }
+.driver-setup :is(.dashboard-header, .readiness-header) { margin-block-end: 32px; }
+.dashboard-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.entry .dashboard-header h1 {
+  margin: 0 auto 0 0;
+  font: 500 clamp(36px, 5vw, 51px)/1.15 var(--rafiq-font);
+  letter-spacing: -.04em;
+}
+.entry .driver-setup :is(.overview-link, .start-session),
+.entry .driver-setup button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 8px 16px;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: var(--rafiq-radius-nav);
+  background: var(--rafiq-surface);
+  color: var(--rafiq-ink);
+  text-decoration: none;
+  font: 500 15px/1.25 var(--rafiq-font);
+  cursor: pointer;
+}
+.entry .driver-setup .overview-link { min-width: 199px; }
+.entry .driver-setup .start-session {
+  min-width: 154px;
+  color: var(--rafiq-canvas);
+  background: var(--rafiq-primary);
+  border-color: var(--rafiq-primary);
+  border-radius: var(--rafiq-radius-xs);
+}
+.entry .driver-setup button:is(:disabled, [aria-disabled=true]) {
+  cursor: default;
+  background: var(--rafiq-surface-alt);
+  border-color: var(--rafiq-border);
+  color: var(--rafiq-stone);
+}
+.entry .driver-setup button[aria-disabled=true]::after { display: none; }
+.entry .driver-setup button:not(:disabled, [aria-disabled=true]):hover,
+.entry .driver-setup :is(.overview-link, .start-session):hover { border-color: var(--rafiq-cyan); }
+.entry .driver-setup h2 { font-weight: 500; }
+.entry .driver-setup input[type=radio] {
+  appearance: auto;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-height: auto;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--rafiq-cyan);
+}
+@media (max-width: 930px) {
+  .entry .driver-private .driver-navigation { gap: 10px 18px; }
+  .entry .driver-private .driver-navigation > div a { padding-inline: 10px; }
+}
+@media (max-width: 760px) {
+  .entry .driver-private .driver-navigation { margin-bottom: 24px; }
+  .entry .driver-navigation > div { width: 100%; }
+  .entry .driver-navigation > span:last-child { margin-inline-start: 0; }
+  .dashboard-header h1 { width: 100%; }
+  .entry .dashboard-header :is(.overview-link, .start-session) { min-width: 0; padding-inline: 12px; }
+}

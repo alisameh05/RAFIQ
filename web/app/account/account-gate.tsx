@@ -12,6 +12,7 @@ import type { AppleLinkResult } from '../account-entry/apple-link-return';
 import { DriverProfile, type ProfileAccount } from './driver-profile';
 import { AnalysisNavigation, DriverNavigation, SettingsLayout } from './settings-layout';
 import { DashboardReview } from './dashboard-review';
+import { BlurText, ShimmerButton } from '../pen';
 import { PersonalOverview } from './personal-overview';
 import { forgetOverviewReturn, pendingOverviewReturn } from './overview-contract';
 import { Benchmark } from './benchmark';
@@ -1243,16 +1244,30 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
   </div>;
 
   return (
-    <div ref={panel} className={view === 'dashboard' ? 'driver-private' : undefined}>
-      {view === 'dashboard' && <>
+    <div ref={panel} className={view === 'dashboard' || view === 'readiness' ? 'driver-private driver-setup rafiq-theme' : undefined}>
+      {(view === 'dashboard' || view === 'readiness') && <>
         <a className="driver-skip" href="#driver-content">Skip to content</a>
-        <DriverNavigation current="dashboard" />
+        <DriverNavigation current={view} />
       </>}
       <p className="entry-status" role="status">{saving ? 'Saving acceptance…' : view === 'checking' ? 'Checking account status…' : verified ? 'Email verified' : ''}</p>
-      <h1 id={view === 'dashboard' ? 'driver-content' : undefined} ref={heading} tabIndex={-1}>{titles[view]}</h1>
+      {view === 'dashboard' ? <div className="dashboard-header">
+        <h1 id="driver-content" ref={heading} tabIndex={-1}><BlurText>Dashboard</BlurText></h1>
+        {(monitoringFixture || liveRuntime) && <Link className="overview-link" href={privatePath('overview')} prefetch={false}>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
+            <path d="M2 14V8m5 6V2m5 12V5" />
+          </svg>Personal Overview
+        </Link>}
+        <ShimmerButton ref={startSessionLink} className="start-session" href={privatePath('readiness')} prefetch={false}>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <path d="M4 2l9 6-9 6z" />
+          </svg>Start session
+        </ShimmerButton>
+      </div> : view === 'readiness' ? <div className="readiness-header">
+        <h1 id="driver-content" ref={heading} tabIndex={-1} aria-label={titles[view]}><BlurText>Start session</BlurText></h1>
+        <p>Complete setup while stationary.</p>
+        {acceptedVersion && <span>Conditions accepted</span>}
+      </div> : <h1 ref={heading} tabIndex={-1}>{titles[view]}</h1>}
       {view === 'dashboard' && <>
-        <p><Link ref={startSessionLink} className="entry-action" href={privatePath('readiness')} prefetch={false}>Start session</Link></p>
-        {(monitoringFixture || liveRuntime) && <p><Link href={privatePath('overview')} prefetch={false}>Personal Overview</Link></p>}
         {currentAccount.current && <DashboardReview key={currentAccount.current} accountId={currentAccount.current}
           active={sessionReadsActive} generation={privateReadGeneration} request={requestSessionView}
           onRevalidated={restoreDashboardFocus} />}
@@ -1260,10 +1275,6 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           accountId={currentAccount.current} request={requestSessionView} />}
       </>}
       {view === 'readiness' && <>
-        <p>Your account and controlled-use acceptance are current. Set up the camera while stationary.</p>
-        <p><Link href={privatePath('emergency-contacts') + '?from=readiness'} prefetch={false}
-          onClick={() => window.dispatchEvent(new Event('rafiq:camera-cleanup'))}>Emergency contacts</Link></p>
-        <ReadinessPreferences request={requestPreferences} />
         {currentAccount.current && <SessionReadiness accountId={currentAccount.current} fixture={monitoringFixture}
           liveRuntime={liveRuntime} acceptedVersion={acceptedVersion} request={request as GateRequest}
           requestPreferences={requestPreferences} requestRecordingConsent={requestRecordingConsent}
@@ -1288,6 +1299,9 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
             router.push(sessionHref('session', id));
             return true;
           }} />}
+        <ReadinessPreferences request={requestPreferences} />
+        <p><Link href={privatePath('emergency-contacts') + '?from=readiness'} prefetch={false}
+          onClick={() => window.dispatchEvent(new Event('rafiq:camera-cleanup'))}>Emergency contacts</Link></p>
         <p><Link href={privatePath('dashboard')} prefetch={false} onClick={leaveReadiness}>Return to Dashboard</Link></p>
       </>}
       {view === 'verification' && <p>Confirm your email with Clerk before continuing.</p>}

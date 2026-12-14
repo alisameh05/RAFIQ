@@ -301,7 +301,7 @@ export function useCameraReadiness(preferredDeviceId?: string | null, { fixture,
 
 const unsupportedReadiness = outcome('unsupported');
 
-export function CameraPreview({ preferredDeviceId, onChange, registerStop, registerTakeStream, registerVideo, registerValidation,
+export function CameraPreview({ preferredDeviceId, onChange, registerStop, registerTakeStream, registerVideo, registerValidation, setup,
   fixture, assessVision, initialStream, disabled = false }: {
   preferredDeviceId?: string | null;
   onChange: (value: CameraReadiness) => void;
@@ -311,6 +311,7 @@ export function CameraPreview({ preferredDeviceId, onChange, registerStop, regis
   registerVideo?: (video: HTMLVideoElement | null) => void;
   registerValidation?: (validate: (signal: AbortSignal) => Promise<boolean>) => void;
   disabled?: boolean;
+  setup?: boolean;
 } & CameraOptions) {
   const { readiness: view, videoRef, enable, recheck, stop, takeStream, validateBeforeStart } = useCameraReadiness(preferredDeviceId, {
     fixture, assessVision, initialStream,
@@ -338,22 +339,24 @@ export function CameraPreview({ preferredDeviceId, onChange, registerStop, regis
   const ready = view.state === 'ready';
   const unsupported = view.state === 'unsupported';
   return <section className="camera-section" aria-labelledby="camera-view-heading">
-    <h2 id="camera-view-heading">Camera view</h2>
-    {fixture !== undefined && <p>Enable camera video while stationary. The live preview stays on this device. Sit so your face and upper body are visible.</p>}
+    <h2 id="camera-view-heading" aria-label="Camera view">{setup ? 'Camera preview' : 'Camera view'}</h2>
+    {!setup && fixture !== undefined && <p>Enable camera video while stationary. The live preview stays on this device. Sit so your face and upper body are visible.</p>}
     <div className="camera-frame" data-state={view.state}>
       <video ref={videoRef} muted playsInline autoPlay aria-label="Live camera preview"
-        style={fixture === false ? { objectFit: 'contain' } : undefined} />
+        className={!setup && fixture === false ? 'camera-preserve-ratio' : undefined} />
       <div className="camera-guide" aria-hidden="true">
         <span className="camera-guide-face" />
         <span className="camera-guide-shoulders" />
       </div>
     </div>
     <p id="camera-view-state" className="camera-state" role="status">{view.message}</p>
+    {setup && <p>Sit so your face and upper body are visible. Keep your face evenly lit.</p>}
     <div className="session-actions">
       <button className="entry-action" type="button" aria-disabled={disabled || requesting || ready || unsupported || checking}
         onClick={() => { if (!disabled && !unsupported) void enable(); }}>Enable camera</button>
       <button className="entry-action entry-secondary" type="button" aria-disabled={disabled || requesting || unsupported || checking}
         onClick={() => { if (!disabled && !unsupported && !checking) void recheck(); }}>Recheck view</button>
     </div>
+    {setup && <p className="preview-privacy">Live preview stays on this device</p>}
   </section>;
 }

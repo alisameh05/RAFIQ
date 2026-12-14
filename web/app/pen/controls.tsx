@@ -1,16 +1,31 @@
 'use client';
 
 import { motion } from 'motion/react';
+import Link from 'next/link';
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { useCalmMotion } from './safety';
 import styles from './pen.module.css';
 
 type Tab = { label: string; content: ReactNode };
 
-export function AnimatedTabs({ label, tabs }: { label: string; tabs: Tab[] }) {
+type TabsProps = { label: string; tabs: Tab[] } | {
+  label: string;
+  links: { label: string; href: string; current?: 'page' | 'true' }[];
+};
+
+export function AnimatedTabs(props: TabsProps) {
   const calm = useCalmMotion();
   const [selected, setSelected] = useState(0);
   const id = useId();
+  // Page destinations keep native link behavior, including opening in another tab.
+  if ('links' in props) return <div className={styles.tabs}>
+    {props.links.map(link => <Link key={link.href} href={link.href} prefetch={false} aria-current={link.current}>
+      {link.current && <motion.span className={styles.pill} layoutId={calm ? undefined : props.label}
+        transition={{ type: 'spring', stiffness: 420, damping: 36 }} />}
+      {link.label}
+    </Link>)}
+  </div>;
+  const { label, tabs } = props;
   const active = tabs[selected] ? selected : 0;
   return <>
     <div className={styles.tabs} role="tablist" aria-label={label}>
