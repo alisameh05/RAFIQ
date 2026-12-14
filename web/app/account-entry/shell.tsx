@@ -14,7 +14,7 @@ export function EntryShell({ children, artwork = false, flow }: { children: Reac
   return (
     <div className="entry">
       <header className="entry-header">
-        <Link className="entry-wordmark" href="/" aria-label="RAFIQ home">RAFIQ</Link>
+        <Link className="entry-wordmark" href="/" aria-label="RAFIQ home">RAFIQ<RafiqLogo /></Link>
       </header>
       <main className="entry-main">
         <div className="entry-content">{children}</div>
