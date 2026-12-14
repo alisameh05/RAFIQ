@@ -87,6 +87,16 @@ export function ReportDetail({
     actionControllers.current = [];
   };
 
+  // Export URLs can expire independently. Only the owner read can say
+  // whether the underlying report was withdrawn, expired or is unavailable.
+  function recheckReport() {
+    clearTimers();
+    setSnapshot(null);
+    setExportsState(INITIAL_EXPORT_STATE);
+    setPhase('loading');
+    setRetryTick((previous) => previous + 1);
+  }
+
   const loadSnapshot = useEffectEvent(async (signal: AbortSignal) => {
     if (!reportId) {
       setPhase('unavailable');
@@ -191,9 +201,7 @@ export function ReportDetail({
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof GateProblem && error.status === 404) {
-        setSnapshot(null);
-        clearTimers();
-        setPhase(error.code === 'report_expired' ? 'expired' : 'withdrawn');
+        recheckReport();
         return;
       }
       setExportsState((prev) => ({
@@ -267,9 +275,7 @@ export function ReportDetail({
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof GateProblem && error.status === 404) {
-        setSnapshot(null);
-        clearTimers();
-        setPhase(error.code === 'report_expired' ? 'expired' : 'withdrawn');
+        recheckReport();
         return;
       }
       setExportsState((prev) => ({
@@ -290,6 +296,7 @@ export function ReportDetail({
     const controller = trackAbort();
     try {
       const blob = await download(entry.downloadPath.replace(/^\/api\/v1/, ''), controller.signal, format);
+      if (controller.signal.aborted) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;

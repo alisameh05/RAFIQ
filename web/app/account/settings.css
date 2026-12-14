@@ -1404,3 +1404,17 @@
   gap: 1.5rem;
   min-width: 0;
 }
+
+/* X02 status handoffs stay readable without animation or color cues. */
+.mcp-reports-shell [data-job-state] {
+  color: var(--rafiq-stone);
+  font-family: var(--rafiq-font);
+}
+
+.mcp-reports-shell [data-job-state="ready"] {
+  color: var(--rafiq-lime);
+}
+
+.mcp-reports-shell :is([data-job-state="revisionRequired"], [data-job-state="blocked"], [data-job-state="failed"]) {
+  color: var(--rafiq-amber-bright);
+}

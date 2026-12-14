@@ -69,6 +69,12 @@ def consent_page(*, row=None, client_name="", driver="", status="", error=200):
         receipt = f"<ul>{approved}</ul>" if approved else "<p>No permissions were granted for this request.</p>"
         if approved and skipped:
             receipt += f"<p>Permissions skipped in this request: {skipped}.</p>"
+        if "reports:author" in scopes:
+            receipt += ("<p>Return to the client to request a session or personal trend report. "
+                        "When it’s ready, open Reports in RAFIQ and select Review report.</p>")
+        else:
+            receipt += ('<p>This request did not grant report authoring. For setup instructions, '
+                        '<a href="/account/connections">Open Connections</a> and start a new request from your client.</p>')
         return page("MCP authorization", f"""{details}
 <section aria-labelledby="receipt">
 <h2 id="receipt" role="status" tabindex="-1" data-focus>{result}</h2>{receipt}
@@ -143,8 +149,9 @@ def connections_page(endpoint, driver, drivers, clients, grants, revoked=None):
 <details><summary>Setup instructions</summary><ol>
 <li>Add the endpoint as a remote Streamable HTTP server in a compatible client on this PC.</li>
 <li>Start authorization from that client and sign in to RAFIQ.</li>
-<li>Review each permission and return to the client.</li>
+<li>For reports, select <strong>Author reports</strong>. Read driving data is a separate permission.</li>
 </ol><p>{EXCLUSIONS}</p></details>
+<p>If access expires or you revoke it, start a new authorization from your client.</p>
 {status}{client_list}</section>
 <form action="/sign-in" method="post"><input type="hidden" name="continue" value="/account/connections">
 {other}</form>""", workspace="Connections")

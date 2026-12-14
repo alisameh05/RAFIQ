@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { CompactArcLoader } from '../pen';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { privatePath } from '../account-entry/return';
 import type { ReportJobState, ReportPage, ReportSummary } from './report-contract';
@@ -34,12 +35,13 @@ function formatUtc(value: string): string {
 function guidanceFor(item: ReportSummary) {
   const state = item.job.state;
   if (state === 'revisionRequired') return 'Ask your external agent to correct and resubmit the draft.';
-  if (state === 'failed') return 'Ask your external agent for a new report.';
-  if (state === 'expired' || state === 'withdrawn') return 'Request a new report from eligible sources.';
+  if (state === 'queued' || state === 'processing') return 'Check status again in Reports or your external client.';
+  if (state === 'failed') return 'If eligible sources are available, ask your external agent for a new report.';
+  if (state === 'expired' || state === 'withdrawn') return 'Ask your external agent for a new report using available sources.';
   if (state === 'blocked') {
-    return item.job.reasonCode === 'revoked'
-      ? 'Open Connections to renew authoring access.'
-      : 'Ask for a new report using eligible sources.';
+    if (item.job.reasonCode === 'revoked') return 'Authoring access ended. Start a new authorization from your client.';
+    if (item.job.reasonCode === 'sourceUnavailable') return 'Ask your external agent for a new report using available sources.';
+    return 'Check report status again before requesting a new report.';
   }
   return '';
 }
@@ -66,6 +68,7 @@ export function ReportsList({
   }, []);
 
   const loadFirstPage = useEffectEvent(async (signal: AbortSignal) => {
+    listAbortRef.current?.abort();
     setStatus('loading');
     setPageError('');
     try {
@@ -108,6 +111,7 @@ export function ReportsList({
     listAbortRef.current = controller;
     try {
       const page = (await request(`/reports?limit=25&cursor=${encodeURIComponent(nextCursor)}`, controller.signal)) as ReportPage;
+      if (controller.signal.aborted) return;
       setItems((prev) => [...prev, ...(Array.isArray(page.items) ? page.items : [])]);
       setNextCursor(page.nextCursor ?? null);
     } catch {
@@ -120,7 +124,7 @@ export function ReportsList({
   }
 
   if (!active || status === 'loading') {
-    return <p role="status">Loading reports…</p>;
+    return <p role="status"><span aria-hidden><CompactArcLoader /></span> Loading reports…</p>;
   }
 
   const helpBody = (
@@ -140,7 +144,7 @@ export function ReportsList({
   if (status === 'failed') {
     return (
       <div className="connections-error">
-        <p role="alert">Couldn’t load reports</p>
+        <p role="alert">Couldn’t load reports. Status unavailable. Retry to check again.</p>
         <button
           type="button"
           className="entry-action entry-secondary"
@@ -181,7 +185,9 @@ export function ReportsList({
           <ol className="connections-list">
             {items.map((item) => {
               const kindLabel = item.kind === 'personalTrend' ? 'Personal trend report' : 'Session report';
-              const statusInfo = STATUS_LABELS[item.job.state];
+              const statusInfo = item.job.state === 'ready' && !item.reportId
+                ? { label: 'Report unavailable', cue: '— ', state: 'unavailable' }
+                : STATUS_LABELS[item.job.state] ?? { label: 'Status unavailable', cue: '— ', state: 'unavailable' };
               const guidance = guidanceFor(item);
               const createdText = formatUtc(item.createdAt);
               return (
@@ -194,7 +200,7 @@ export function ReportsList({
                     </div>
                     <div>
                       <dt>Status</dt>
-                      <dd data-state={statusInfo.state}>
+                      <dd data-state={statusInfo.state} data-job-state={item.job.state}>
                         <span aria-hidden="true">{statusInfo.cue}</span>
                         {statusInfo.label}
                       </dd>
@@ -209,7 +215,7 @@ export function ReportsList({
                     </p>
                   )}
                   <div className="connections-actions">
-                    {item.reportId && (
+                    {item.job.state === 'ready' && item.reportId && (
                       <Link
                         className="entry-action entry-secondary"
                         href={`${privatePath('report')}?id=${encodeURIComponent(item.reportId)}`}
@@ -235,7 +241,7 @@ export function ReportsList({
                 aria-disabled={loadingMore}
                 onClick={() => void loadMore()}
               >
-                {loadingMore ? 'Loading…' : 'Load more reports'}
+                {loadingMore ? <><span aria-hidden><CompactArcLoader /></span> Loading…</> : 'Load more reports'}
               </button>
             )}
             <button

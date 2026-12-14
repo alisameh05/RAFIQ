@@ -19,6 +19,40 @@ def alert_message(name: str, observed_at: datetime) -> str:
     return MESSAGE_TEMPLATE.replace("[time]", observed).replace("[driver name]", name)
 
 
+# Email readers cannot load the app stylesheet. Inline the X01 message-body
+# palette and use the canonical canvas, ink and cyan-soft in dark mode.
+EMAIL_STYLE = """
+<meta name="color-scheme" content="light dark">
+<style>
+@media (min-width:512px) { main { padding:16px 24px !important } }
+@media (prefers-color-scheme:dark) {
+  body, main { background:#0E100F !important; color:#FFFCE1 !important }
+  a { color:#6BD8EA !important }
+}
+</style>"""
+
+
+def alert_bodies(message: str, map_url: str | None) -> tuple[str, str]:
+    location_html = location_text = LOCATION_UNAVAILABLE
+    if map_url:
+        location_text = f"{MAP_LABEL}\n{map_url}"
+        location_html = (
+            f'<a href="{escape(map_url, quote=True)}" '
+            f'style="color:#174EA6;text-decoration:underline">{MAP_LABEL}</a>'
+        )
+    html = (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'{EMAIL_STYLE}</head><body style="margin:0;background:#F9F9F6;color:#202522">'
+        '<main style="box-sizing:border-box;max-width:512px;margin:0 auto;padding:16px;'
+        'font:400 16px/1.5 Arimo,Arial,sans-serif;text-align:left;'
+        'overflow-wrap:anywhere;word-wrap:break-word">'
+        f'<p style="margin:0 0 9px">{escape(message)}</p>'
+        f'<p style="margin:0">{location_html}</p></main></body></html>'
+    )
+    return html, f"{message}\n\n{location_text}"
+
+
 class ResendRejected(Exception):
     """Resend rejected the submission before accepting an email."""
 
@@ -34,20 +68,7 @@ class ResendAlert:
     def send(self, *, attempt_id: UUID, destination: str, name: str,
              observed_at: datetime, map_url: str | None) -> UUID:
         message = alert_message(name, observed_at)
-        location_text = f"{MAP_LABEL}\n{map_url}" if map_url else LOCATION_UNAVAILABLE
-        location_html = (
-            f'<a href="{escape(map_url, quote=True)}" style="text-decoration:underline">{MAP_LABEL}</a>'
-            if map_url else LOCATION_UNAVAILABLE
-        )
-        html = (
-            '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            '</head><body style="margin:0"><main style="box-sizing:border-box;max-width:32rem;'
-            'margin:0 auto;padding:1rem;font:1rem/1.5 system-ui,sans-serif;'
-            'overflow-wrap:anywhere;word-wrap:break-word">'
-            f'<p style="margin:0 0 1rem">{escape(message)}</p>'
-            f'<p style="margin:0">{location_html}</p></main></body></html>'
-        )
+        html, text = alert_bodies(message, map_url)
         response = self.client.post(
             RESEND_API,
             headers={"Authorization": f"Bearer {self.api_key}", "Idempotency-Key": f"emergency/{attempt_id}"},
@@ -56,7 +77,7 @@ class ResendAlert:
                 "to": [destination],
                 "subject": self.subject,
                 "html": html,
-                "text": f"{message}\n\n{location_text}",
+                "text": text,
                 "tags": [{"name": "rafiq_attempt", "value": str(attempt_id)}],
             },
             follow_redirects=False,

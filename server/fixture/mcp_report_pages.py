@@ -19,7 +19,7 @@ STATUS = {
 }
 HELP = """<p>Connect a compatible external agent in Connections and authorize <strong>Author reports</strong>.
 In that agent, ask for a session or personal trend report. RAFIQ checks the findings against approved evidence.
-Return here to review the report when it’s ready.</p>
+When it’s ready, select <strong>Review report</strong> here.</p>
 <p>To correct a draft or request a new version, ask the agent in the external client.</p>
 <p><a href="/account/connections">Open Connections</a></p>"""
 
@@ -42,18 +42,25 @@ def date_time(value):
 def summary_row(item, cursor, limit):
     job = item["job"]
     label = KINDS[item["kind"]]
-    status = STATUS[job["state"]]
+    status = STATUS.get(job["state"], "Status unavailable")
+    if job["state"] == "ready" and not item["reportId"]:
+        status = "Report unavailable"
     guidance = {
         "revisionRequired": "Ask your external agent to correct and resubmit the draft.",
-        "failed": "Ask your external agent for a new report.",
-        "expired": "Request a new report from eligible sources.",
-        "withdrawn": "Request a new report from eligible sources.",
+        "queued": "Check status again in Reports or your external client.",
+        "processing": "Check status again in Reports or your external client.",
+        "failed": "If eligible sources are available, ask your external agent for a new report.",
+        "expired": "Ask your external agent for a new report using available sources.",
+        "withdrawn": "Ask your external agent for a new report using available sources.",
     }.get(job["state"], "")
     if job["state"] == "blocked":
-        guidance = ('<a href="/account/connections">Open Connections</a> to renew authoring access.'
-                    if job["reasonCode"] == "revoked" else "Ask for a new report using eligible sources.")
+        guidance = {
+            "revoked": ('Authoring access ended. Start a new authorization from your client. '
+                        '<a href="/account/connections">Open Connections</a>'),
+            "sourceUnavailable": "Ask your external agent for a new report using available sources.",
+        }.get(job["reasonCode"], "Check report status again before requesting a new report.")
     action = ""
-    if item["reportId"]:
+    if job["state"] == "ready" and item["reportId"]:
         identifier = escape(item["reportId"])
         target = url(f"{REPORTS}/{identifier}", cursor, limit)
         created = datetime.fromisoformat(item["createdAt"]).strftime("%d %b %Y, %H:%M UTC")
@@ -61,14 +68,14 @@ def summary_row(item, cursor, limit):
                   f'aria-label="Review report · {label} · {created}">Review report</a>')
     return f"""<li class="report-row" data-job="{escape(job['jobId'])}">
 <h3 tabindex="-1">{label}</h3><p><span class="report-meta">Created</span> {date_time(item['createdAt'])}</p>
-<div><p data-job-state>{status}</p>{f'<p class="report-meta">{guidance}</p>' if guidance else ''}</div>
+<div><p data-job-state="{escape(job['state'])}">{status}</p>{f'<p class="report-meta">{guidance}</p>' if guidance else ''}</div>
 <div>{action}</div></li>"""
 
 
 def report_list_page(result, cursor, limit, session_marker):
     help_text = f"<details><summary>How reports work</summary>{HELP}</details>"
     if result is None:
-        content = f"""<p role="alert">Couldn’t load reports.</p>
+        content = f"""<p role="alert">Couldn’t load reports. Status unavailable. Retry to check again.</p>
 <p><a href="{url(REPORTS, limit=limit)}">Retry</a></p>"""
     elif not result["items"]:
         help_text = ""
@@ -220,8 +227,12 @@ aria-controls="report-export-formats">Export</button>
 
 def unavailable_page(status=404, terminal_state=None):
     title = {"expired": "Report expired", "withdrawn": "Report withdrawn"}.get(terminal_state, "Report unavailable")
-    if terminal_state:
-        message = "Ask your external agent to request a new report using eligible sources."
+    if terminal_state == "withdrawn":
+        message = ("A required source was deleted or expired. "
+                   "Ask your external agent to create a new report using available sources.")
+    elif terminal_state == "expired":
+        message = ("Hosted access ended for this report. "
+                   "Ask your external agent to request a new report using eligible sources.")
     elif status == 503:
         message = "Report evidence is incomplete. Export is unavailable."
     else:
