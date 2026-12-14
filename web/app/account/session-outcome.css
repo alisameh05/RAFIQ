@@ -1,0 +1,110 @@
+/* D05 End and recovery. Canonical --rafiq-* tokens only. */
+.entry .session-outcome {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  max-inline-size: none;
+  padding-block: 12px 16px;
+  color: var(--rafiq-ink);
+}
+.entry .session-outcome :is(p, h1, h2, ul, ol, dl, dd) { margin: 0; }
+.entry .session-outcome section { margin: 0; }
+.entry .session-outcome :is(p, dt, li) { overflow-wrap: anywhere; }
+.entry .session-outcome p { color: var(--rafiq-stone); font-size: 16px; }
+.outcome-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+.outcome-identity { display: grid; justify-items: start; gap: 10px; min-width: 0; }
+.entry .session-outcome h1 { font: 500 clamp(36px, 5.1vw, 56px)/1.12 var(--rafiq-font); letter-spacing: -.02em; }
+.entry .session-outcome .outcome-camera {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--rafiq-ink);
+  font-size: 19px;
+  font-weight: 500;
+}
+.outcome-scanner { flex: none; width: 132px; }
+.entry .session-outcome .outcome-panel {
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface-alt);
+}
+.outcome-row { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 10px 24px; padding: 16px; }
+.outcome-row + .outcome-row { border-top: 1px solid var(--rafiq-border); }
+.outcome-label { display: flex; flex-wrap: wrap; align-items: baseline; align-content: flex-start; gap: 4px 9px; color: var(--rafiq-stone); font-size: 14px; }
+.entry .session-outcome .outcome-label h2 { color: var(--rafiq-ink); font: 500 17px/1.4 var(--rafiq-font); }
+.outcome-state { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: start; gap: 10px; min-width: 0; }
+.outcome-state > div { display: grid; gap: 6px; min-width: 0; }
+.outcome-icon { display: grid; place-items: center; height: 24px; color: var(--rafiq-stone); }
+.outcome-icon > svg { width: 20px; height: 20px; }
+.outcome-row[data-tone=ready] .outcome-icon { color: var(--rafiq-lime); }
+.outcome-row[data-tone=attention] .outcome-icon { color: var(--rafiq-orange); }
+.entry .session-outcome .outcome-title { color: var(--rafiq-ink); font-size: 18px; font-weight: 500; line-height: 24px; }
+.outcome-state > :is(button, .outcome-retry) { grid-column: 2; justify-self: start; }
+
+.entry .session-outcome :is(.outcome-button, .deletion-action, .outcome-disclosure) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 44px;
+  max-width: 100%;
+  margin: 0;
+  padding: 8px 17px;
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: 22px;
+  background: transparent;
+  color: var(--rafiq-ink);
+  font: 500 15px/1.3 var(--rafiq-font);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.entry .session-outcome .outcome-button[data-tone=primary] {
+  border-color: var(--rafiq-primary);
+  background: var(--rafiq-primary);
+  color: var(--rafiq-canvas);
+}
+.entry .session-outcome .outcome-button:not([aria-disabled=true]):hover { border-color: var(--rafiq-cyan); }
+.entry .session-outcome .outcome-button[aria-disabled=true] { cursor: default; opacity: .65; }
+.entry .session-outcome .outcome-disclosure { border-color: var(--rafiq-border-strong); }
+.outcome-disclosure [data-icon] { transition: rotate .18s ease; }
+.outcome-disclosure[aria-expanded=true] [data-icon] { rotate: 180deg; }
+.outcome-explanation { display: grid; gap: 6px; padding-block-end: 2px; }
+/* The primary slot stays on the left, so Back keeps its place when review becomes ready. */
+.outcome-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.entry .session-outcome .outcome-actions > .outcome-back { margin-inline-start: auto; }
+
+.outcome-more { display: grid; gap: 24px; padding-block-start: 24px; border-top: 1px solid var(--rafiq-border); }
+.outcome-more > section { display: grid; justify-items: start; gap: 10px; min-width: 0; }
+.outcome-more > section > * { max-width: 100%; }
+.entry .session-outcome .outcome-more h2 { font: 500 21px/1.3 var(--rafiq-font); }
+.entry .session-outcome .outcome-facts { display: flex; flex-wrap: wrap; gap: 8px 32px; padding: 0; border: 0; }
+.outcome-facts dt { color: var(--rafiq-stone); font-size: 14px; }
+.outcome-facts dd { font-size: 16px; }
+.outcome-gates { display: grid; gap: 8px; width: 100%; padding: 0; list-style: none; }
+.outcome-gates li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; padding-block: 8px; border-bottom: 1px solid var(--rafiq-border); font-size: 15px; }
+.outcome-gates strong { font-weight: 400; }
+.outcome-gates span { color: var(--rafiq-stone); }
+
+/* Private navigation keeps its outline Start session action on D05. */
+.entry .driver-private.outcome-shell .driver-navigation .nav-start-session {
+  border-radius: 22px;
+  border-color: var(--rafiq-border-strong);
+  background: transparent;
+  color: var(--rafiq-ink);
+}
+.entry .outcome-shell .driver-navigation .nav-start-session::after { display: none; }
+
+@media (max-width: 560px) {
+  .outcome-header { align-items: flex-start; flex-direction: column; }
+  .outcome-scanner { width: 104px; }
+  .outcome-row { grid-template-columns: minmax(0, 1fr); }
+  .outcome-actions { flex-direction: column; align-items: flex-start; }
+  .entry .session-outcome .outcome-actions > .outcome-back { margin-inline-start: 0; }
+  .outcome-gates li { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .outcome-disclosure [data-icon] { transition: none; }
+}

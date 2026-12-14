@@ -62,9 +62,11 @@ export function AnalysisNavigation({ current }: { current: AnalysisDestination }
   </nav>;
 }
 
-export function DriverNavigation({ current, showStart = true }: {
+export function DriverNavigation({ current, showStart = true, startAction = current === 'analysis' && showStart }: {
   current: 'dashboard' | WorkspaceSection | 'settings' | 'readiness';
   showStart?: boolean;
+  /** Shows the navigation-level Start session action. */
+  startAction?: boolean;
 }) {
   const active = current === 'overview' ? 'dashboard' : current === 'report' ? 'reports' : current;
   return <nav className="driver-navigation rafiq-theme" aria-label="Driver workspace">
@@ -81,7 +83,7 @@ export function DriverNavigation({ current, showStart = true }: {
             : current === 'overview' || current === 'analysis' || current === 'settings' ? 'true' : 'page',
         }))
       } />
-      {current === 'analysis' && showStart && <ShimmerButton className="nav-start-session" href={privatePath('readiness')} prefetch={false}>
+      {startAction && <ShimmerButton className="nav-start-session" href={privatePath('readiness')} prefetch={false}>
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round">
           <path d="M8 3v10M3 8h10" />
         </svg>Start session

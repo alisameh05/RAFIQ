@@ -2,12 +2,16 @@
 
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { AnimatedDisclosure, Banner, DataTable, PenIcon } from '../pen';
+import { clipOutcome, type OutcomeRow } from './clip-outcome';
+import { useOnline } from './use-online';
 import {
   analyticsLabel, dispositionLabel, parseAnalyticsStatus, parseReachingDisposition,
   type AnalyticsStatus, type ReachingDisposition,
 } from './evaluation';
 import { historyBackHref, historyDetailHref } from './session-history';
 import { DeleteSessionAction } from './delete-session-action';
+import { clockTime, OutcomeHeader, OutcomePanel, OutcomeStatus, sessionIdentity } from './session-outcome';
 import { InterruptedRecovery } from './session-recovery';
 import {
   canRetryRead, GateProblem, parseSession, parseSyncState, type GateRequest, type SessionRecord, type SyncState,
@@ -16,32 +20,6 @@ import { clipNeedsTransfer, discardUnsentClips, queuedClips, type QueuedClip } f
 import { syncQueuedClips } from './clip-sync';
 import { createIndexedDbPrivateStore, privateStoreCallbacks } from './private-store';
 import { pendingRecordingWithdrawal, subscribeToRecordingWithdrawal } from './recording-consent';
-
-function displayTime(value: string | null) {
-  if (!value) return 'Not recorded';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? 'Not recorded' : date.toLocaleString();
-}
-
-function clipUploadSummary(clips: QueuedClip[], clipChoice: string | null) {
-  if (clips.length === 0) {
-    return clipChoice === 'saved'
-      ? 'No clips match the recording settings or no clip was created.'
-      : 'Recording off for this session';
-  }
-  const counts = {
-    published: clips.filter((clip) => clip.state === 'published').length,
-    queued: clips.filter(clipNeedsTransfer).length,
-    unavailable: clips.filter((clip) => clip.state === 'unavailable').length,
-    truncated: clips.filter((clip) => clip.truncated && clip.state !== 'unavailable').length,
-  };
-  const parts: string[] = [];
-  if (counts.published) parts.push(`${counts.published} available`);
-  if (counts.queued) parts.push(`${counts.queued} queued or retryable`);
-  if (counts.unavailable) parts.push(`${counts.unavailable} unavailable`);
-  if (counts.truncated) parts.push(`${counts.truncated} truncated`);
-  return parts.join(' · ') || 'No clips match the recording settings or no clip was created.';
-}
 
 function stored(key: string) {
   if (typeof window === 'undefined') return null;
@@ -76,6 +54,47 @@ const initialDelay = 2_000;
 const maximumDelay = 15_000;
 const timerLimit = 2_147_483_647;
 
+const rejectedReceipts = new Set(['invalid', 'conflict', 'permanentlyIneligible']);
+
+function recordsRow(record: SessionRecord, sync: SyncState | null, online: boolean): OutcomeRow {
+  const durable = new Set(sync?.durableItemIds).size;
+  const committed = durable > 0
+    ? `${durable} required record${durable === 1 ? '' : 's'} committed with durable receipts.` : '';
+  if (record.state === 'ended') {
+    const kept = new Set(sync?.durableItemIds);
+    const rejected = new Set(sync?.receipts.filter((receipt) => rejectedReceipts.has(receipt.status) && !kept.has(receipt.itemId))
+      .map((receipt) => receipt.itemId)).size;
+    if (rejected > 0) return {
+      icon: 'circle-alert', tone: 'attention', title: 'Some records unavailable',
+      reason: [`${rejected} record${rejected === 1 ? ' was' : 's were'} not accepted by the service.`, committed].filter(Boolean).join(' '),
+    };
+    return { icon: 'circle-check', tone: 'ready', title: 'Session records synced', reason: committed };
+  }
+  if (!online) return {
+    icon: 'wifi-off', title: 'Waiting for connection', reason: 'Saved records will sync when the connection returns.',
+  };
+  return record.state === 'active'
+    ? { icon: 'clock-3', title: 'Waiting for the session to end', reason: committed }
+    : { icon: 'refresh-cw', title: 'Syncing session records', reason: committed, busy: true };
+}
+
+function analyticsRow(record: SessionRecord, analytics: AnalyticsStatus | null, failed: boolean, checking: boolean): OutcomeRow {
+  if (record.state !== 'ended') return {
+    icon: 'clock-3', title: 'Waiting for session records', reason: failed ? 'Couldn’t check analytics status.' : undefined,
+  };
+  const known = analytics ? [analyticsLabel(analytics.state) + '.', analytics.reason].filter(Boolean).join(' ') : '';
+  if (checking) return { icon: 'refresh-cw', title: 'Checking…', reason: 'Requesting the latest status.', busy: true };
+  if (failed) return {
+    icon: 'circle-alert', tone: 'attention', title: 'Couldn’t check analytics status',
+    reason: ['The latest status could not be read.', known && 'Last known: ' + known].filter(Boolean).join(' '),
+  };
+  if (!analytics) return { icon: 'refresh-cw', title: 'Checking analytics status…', busy: true };
+  if (analytics.state === 'pending') return { icon: 'refresh-cw', title: 'Processing analytics', reason: known, busy: true };
+  return analytics.state === 'ready'
+    ? { icon: 'circle-check', tone: 'ready', title: 'Analytics ready', reason: known }
+    : { icon: 'circle-alert', tone: 'attention', title: 'Analytics unavailable', reason: known };
+}
+
 export function SessionSummary({ sessionId, accountId, boundDeviceId, request, active, fixture, liveRuntime = false, headingRef }: {
   sessionId: string;
   accountId: string;
@@ -90,6 +109,9 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
   const [deleted, setDeleted] = useState(false);
   const [clips, setClips] = useState<QueuedClip[]>([]);
   const [clipReadFailed, setClipReadFailed] = useState(false);
+  const [retryingClips, setRetryingClips] = useState(false);
+  const retryClips = useRef<(() => Promise<void>) | null>(null);
+  const online = useOnline();
   const [recoveryRevision, setRecoveryRevision] = useState(0);
   const [checking, setChecking] = useState<StatusScope | null>(null);
   const [retryBlocked, setRetryBlocked] = useState(false);
@@ -100,6 +122,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
   const focusAfterUpdate = useRef<StatusScope | null>(null);
   const recordsHeading = useRef<HTMLHeadingElement>(null);
   const analyticsHeading = useRef<HTMLHeadingElement>(null);
+  const clipsHeading = useRef<HTMLHeadingElement>(null);
   const read = useEffectEvent((path: string, signal: AbortSignal) => request(path, signal));
 
   const transfer = useEffectEvent(request);
@@ -108,7 +131,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
   useEffect(() => {
     if (!active || deleted) return;
     let current = true;
-    let inFlight = false;
+    let inFlight: Promise<void> | null = null;
     const controller = new AbortController();
     const store = createIndexedDbPrivateStore(privateStoreCallbacks(transfer, sessionId, controller.signal));
     const readClips = async () => {
@@ -119,9 +142,8 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
       }
       return clips;
     };
-    const refresh = async () => {
-      if (inFlight || !current) return;
-      inFlight = true;
+    const transferClips = async () => {
+      if (!current) return;
       try {
         const clips = await readClips();
         if (ended && (fixture || liveRuntime) && boundDeviceId && clips.some(clipNeedsTransfer)) {
@@ -134,10 +156,10 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
         }
       } catch {
         if (current && !controller.signal.aborted) setClipReadFailed(true);
-      } finally {
-        inFlight = false;
       }
     };
+    // A manual retry joins the transfer already running instead of reporting early.
+    const refresh = () => inFlight ??= transferClips().finally(() => { inFlight = null; });
     const unsubscribe = subscribeToRecordingWithdrawal(accountId, () => {
       if (!pendingRecordingWithdrawal(accountId)) return;
       controller.abort();
@@ -147,11 +169,13 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
       void discardUnsentClips(accountId).catch(() => undefined);
     }
     const wake = () => { void refresh(); };
+    retryClips.current = refresh;
     wake();
     const timer = window.setInterval(wake, 2_000);
     window.addEventListener('online', wake);
     return () => {
       current = false;
+      retryClips.current = null;
       controller.abort();
       unsubscribe();
       window.clearInterval(timer);
@@ -315,17 +339,30 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
   const disposition = data.disposition ?? unknownDisposition;
   const result = record?.state === 'ended' && analytics?.state === 'ready' ? analytics.result : null;
   const clipChoice = stored('rafiq-session-recording-' + sessionId);
-  const clipSummary = clipReadFailed ? 'Clip status is unavailable on this device.'
-    : clipUploadSummary(clips, clipChoice);
-  const durable = sync?.durableItemIds.length ?? 0;
-  const back = <Link href={historyBackHref()} prefetch={false}>Back to Sessions</Link>;
+  const clipRow = clipReadFailed
+    ? { icon: 'circle-alert', tone: 'attention', title: 'Clip status unavailable',
+      reason: 'Clip status is unavailable on this device.' } satisfies OutcomeRow
+    : clipOutcome(clips, { choice: clipChoice, online, retrying: retryingClips });
+  const clipRetryAt = Math.min(...clips.filter(clipNeedsTransfer).map((clip) => clip.retryAt ?? 0));
+  const back = <Link className="outcome-button outcome-back" href={historyBackHref()} prefetch={false}>
+    <PenIcon name="arrow-left" />Back to Sessions</Link>;
   const deleteAction = record && <DeleteSessionAction accountId={accountId} record={record} request={request}
     onDeleted={() => setDeleted(true)} />;
-  const retry = (scope: StatusScope) => failures[scope]?.retryable && <button
-    className="entry-action entry-secondary" type="button" data-summary-retry={scope}
-    aria-disabled={checking !== null || retryBlocked} onClick={() => check.current?.(scope)}>
-    {checking === scope ? 'Checking…' : 'Check again'}
-  </button>;
+  const retry = (scope: StatusScope) => failures[scope]?.retryable && <StatusRetry scope={scope}
+    checking={checking === scope} disabled={checking !== null || retryBlocked} checkStatus={check} />;
+
+  async function retryClipUpload() {
+    if (retryingClips || !retryClips.current) return;
+    setRetryingClips(true);
+    setAnnouncement('');
+    await retryClips.current();
+    setRetryingClips(false);
+    setAnnouncement('Clip upload checked.');
+    // The button leaves when the transfer settles, so keep the position on its row.
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) clipsHeading.current?.focus({ preventScroll: true });
+    });
+  }
 
   const elapsed = record?.finalizationKind === 'interrupted' ? record.lastDurableObservationMs
     : record?.endedAt && record.startedAt
@@ -333,109 +370,126 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
 
   if (deleted) return <p role="status">Session deleted</p>;
   if (record && interrupted) {
-    if (!fixture && !liveRuntime) return <>
-      <h1 ref={headingRef} tabIndex={-1}>Session recovery</h1>
-      <p role="status">Private recovery is unavailable in this environment. The camera is off.</p>
-      <div className="session-actions">{back}{deleteAction}</div>
-    </>;
-    return <><InterruptedRecovery record={record} accountId={accountId} request={request}
-      headingRef={headingRef} boundDeviceId={boundDeviceId}
+    if (!fixture && !liveRuntime) return <div className="session-outcome">
+      <OutcomeHeader title="Session recovery" headingRef={headingRef} cameraOff
+        identity={sessionIdentity(record.startedAt, record.endedAt)}>
+        <p role="status">Private recovery is unavailable in this environment. The camera is off.</p>
+      </OutcomeHeader>
+      <div className="outcome-actions">{back}{deleteAction}</div>
+    </div>;
+    return <InterruptedRecovery record={record} accountId={accountId} request={request}
+      headingRef={headingRef} boundDeviceId={boundDeviceId} clips={clipRow} online={online}
+      actions={<>{back}{deleteAction}</>}
       onRecovered={() => {
         clock.current = { delay: initialDelay, dueAt: 0, retryAt: clock.current.retryAt };
         snapshot.current = { ...snapshot.current, interrupted: false };
+        // The recovery rows unmount, so continue from the page heading.
+        focusAfterUpdate.current = 'session';
         setRecoveryRevision((revision) => revision + 1);
-      }} />
-      <div className="session-actions">{back}{deleteAction}</div></>;
+      }} />;
   }
 
-  return <div className="session-summary">
-    <h1 ref={headingRef} tabIndex={-1}>{record?.finalizationKind === 'interrupted'
-      ? 'Session interrupted' : record?.state === 'ended' ? 'Session ended' : 'Session status'}</h1>
-    <p role="status" className="entry-status">{announcement}</p>
-    {!record && !failures.session && <p role="status">Loading session summary…</p>}
-    {failures.session && <div className="profile-actions">
-      <p role="alert">Couldn’t load session status.</p>
-      {retry('session')}
-    </div>}
-    {record && <>
-      {fixture && <p className="entry-notice">Synthetic session record. Local fixtures and queued records are not validated analytics or detection evidence.</p>}
-      {record.state === 'ended' && <p><strong>Camera off.</strong> Stopped before finalization.</p>}
-      <dl className="summary-grid">
-        <dt>Started</dt><dd>{displayTime(record.startedAt)}</dd>
-        <dt>Ended</dt><dd>{displayTime(record.endedAt)}</dd>
-        <dt>Time zone</dt><dd>{Intl.DateTimeFormat().resolvedOptions().timeZone}</dd>
-        <dt>Elapsed</dt><dd>{elapsed === null || !Number.isFinite(elapsed)
-          ? 'Not available' : `${Math.round(elapsed / 1000)} seconds`}</dd>
-        <dt>Last durable observation</dt><dd>{record.lastDurableObservationMs === null
-          ? 'Not available' : `${Math.round(record.lastDurableObservationMs / 1000)} seconds into the session`}</dd>
-      </dl>
-      {record.finalizationKind === 'interrupted' && <details>
-        <summary>How this session ended</summary>
-        <p>{record.lastDurableObservationMs === null ? 'This session was finalized as interrupted.'
-          : 'This session was finalized as interrupted at its last durable observation.'}</p>
-      </details>}
-      <section aria-label="Session status">
-        <ul className="readiness-list">
-          <li data-ready={record.state === 'ended'}>
-            <h2 ref={recordsHeading} tabIndex={-1}>Session records</h2>
-            <span data-state={record.state === 'ended' ? 'ready' : 'pending'}>
-              {record.state === 'ended' ? 'Session records synced.' : 'Syncing session records.'}
-              {durable > 0 ? ` ${durable} required record${durable === 1 ? '' : 's'} committed with durable receipts.` : ''}
-            </span>
-            {failures.records && <><span>Couldn’t check record receipts.</span>{retry('records')}</>}
-          </li>
-          <li data-ready={result !== null}>
-            <h2 ref={analyticsHeading} tabIndex={-1}>Analytics</h2>
-            <span data-state={record.state === 'ended' ? analytics?.state : 'pending'}>
-              {record.state !== 'ended' ? 'Waiting for session records.'
-                : analytics ? `${analyticsLabel(analytics.state)}. ${analytics.reason ?? ''}`
-                  : failures.analytics ? 'Analytics status unavailable.' : 'Checking analytics status…'}
-            </span>
-            {failures.analytics && <><span>Couldn’t check analytics status.</span>{retry('analytics')}</>}
-          </li>
-          <li>
-            <h2>Clip uploads (optional)</h2>
-            <span data-state={clipReadFailed ? 'unavailable'
-              : clips.some((clip) => clip.state === 'published') ? 'ready'
-              : clips.some((clip) => clip.state === 'unavailable') ? 'unavailable'
-                : clips.some(clipNeedsTransfer) ? 'pending' : 'unavailable'}>
-              {clipSummary}
-            </span>
-          </li>
-        </ul>
-      </section>
-    </>}
-    <div className="session-actions">
-      {result && <a href={historyDetailHref(sessionId)}>Open session details</a>}
+  const finalizedInterrupted = record?.finalizationKind === 'interrupted';
+  const records = record && recordsRow(record, sync, online);
+  const analysis = record && analyticsRow(record, analytics, Boolean(failures.analytics), checking === 'analytics');
+  const title = record ? finalizedInterrupted ? 'Session interrupted' : record.state === 'ended' ? 'Session ended' : 'Session status'
+    : checking === 'session' ? 'Checking…' : failures.session ? 'Couldn’t load session status' : 'Loading session status';
+  const working = !record ? failures.session && checking !== 'session' ? '' : 'Loading session status'
+    : failures.session ? '' : records?.busy ? 'Syncing session records' : analysis?.busy ? 'Processing analytics' : '';
+  const endpoint = record && record.lastDurableObservationMs !== null
+    ? Date.parse(record.startedAt) + record.lastDurableObservationMs : null;
+
+  return <div className="session-outcome">
+    <OutcomeHeader title={title} headingRef={headingRef} working={working} cameraOff={record?.state === 'ended'}
+      identity={record ? sessionIdentity(record.startedAt, record.endedAt) : undefined}>
+      {failures.session && <>
+        {record ? <p role="alert">Couldn’t load session status.</p>
+          : <p role="alert">The session status could not be read.</p>}
+        {retry('session')}
+      </>}
+      {finalizedInterrupted && <AnimatedDisclosure label="How this session ended" triggerClassName="outcome-disclosure"
+        chevron={<PenIcon name="chevron-down" />}>
+        <div className="outcome-explanation">
+          <p>Monitoring stopped when this session was interrupted.{' '}{endpoint !== null && Number.isFinite(endpoint)
+            ? `The last saved observation was at ${clockTime(endpoint)}.` : 'Saved records were recovered.'}</p>
+        </div>
+      </AnimatedDisclosure>}
+    </OutcomeHeader>
+    <p role="status" className="sr-only">{announcement}</p>
+    {record && records && analysis && <OutcomePanel>
+      <OutcomeStatus heading="Session records" headingRef={recordsHeading} row={checking === 'records'
+        ? { icon: 'refresh-cw', title: 'Checking…', reason: 'Requesting the latest status.', busy: true }
+        : failures.records ? { ...records, reason: [records.reason, 'Couldn’t check record receipts.'].filter(Boolean).join(' ') } : records}
+        action={retry('records')} />
+      <OutcomeStatus heading="Analytics" headingRef={analyticsHeading} row={analysis} action={retry('analytics')} />
+      <OutcomeStatus heading="Clip uploads" headingRef={clipsHeading} optional row={clipRow}
+        action={!clipReadFailed && record.state === 'ended' && ('canRetry' in clipRow && clipRow.canRetry || retryingClips)
+          && boundDeviceId && (fixture || liveRuntime) && <ClipRetry retryAt={clipRetryAt} busy={retryingClips}
+            onRetry={() => void retryClipUpload()} />} />
+    </OutcomePanel>}
+    <div className="outcome-actions">
+      {result && <a className="outcome-button" data-tone="primary" href={historyDetailHref(sessionId)}>
+        <PenIcon name="arrow-up-right" />Open session details</a>}
       {back}
-      {deleteAction}
     </div>
-    {result && <section id="session-details" className="analytics-result" tabIndex={-1}>
-      <h2>Session details</h2>
-      <p>Provenance: {result.provenance.inputRevision} ·
-        {result.provenance.methodVersion} ·
-        {result.provenance.analysisVersion}. Independent rerun verified with
-        absolute error {result.provenance.validation.maxAbsoluteError}.</p>
-      <table>
-        <caption>Validated metrics</caption>
-        <thead><tr><th scope="col">Metric</th><th scope="col">Value</th><th scope="col">Unit</th></tr></thead>
-        <tbody>{result.metrics.map((metric) => <tr key={metric.code}>
-          <td>{metric.code}</td><td>{metric.value}</td><td>{metric.unit}</td>
-        </tr>)}</tbody>
-      </table>
-    </section>}
-    {record && <>
+    {record && <div className="outcome-more">
+      {fixture && <Banner tone="neutral" role="note">Synthetic session record. Local fixtures and queued records are not validated analytics or detection evidence.</Banner>}
+      <dl className="outcome-facts">
+        <div><dt>Elapsed</dt><dd>{elapsed === null || !Number.isFinite(elapsed)
+          ? 'Not available' : `${Math.round(elapsed / 1000)} seconds`}</dd></div>
+        <div><dt>Last durable observation</dt><dd>{record.lastDurableObservationMs === null
+          ? 'Not available' : `${Math.round(record.lastDurableObservationMs / 1000)} seconds into the session`}</dd></div>
+      </dl>
+      {result && <section id="session-details" tabIndex={-1}>
+        <h2>Session details</h2>
+        <p>Provenance: {result.provenance.inputRevision} ·
+          {' '}{result.provenance.methodVersion} ·
+          {' '}{result.provenance.analysisVersion}. Independent rerun verified with
+          absolute error {result.provenance.validation.maxAbsoluteError}.</p>
+        <DataTable caption="Validated metrics" columns={['Metric', 'Value', 'Unit']}>
+          {result.metrics.map((metric) => <tr key={metric.code}>
+            <td>{metric.code}</td><td>{metric.value}</td><td>{metric.unit}</td>
+          </tr>)}
+        </DataTable>
+      </section>}
       <section aria-labelledby="reaching-heading">
         <h2 id="reaching-heading">Reaching disposition</h2>
-        <p data-state={disposition.state}>{dispositionLabel(disposition.state)} — {disposition.summary}</p>
+        <p>{dispositionLabel(disposition.state)} — {disposition.summary}</p>
         {fixture && <p>Criteria {disposition.criteriaVersion}. Fixture records cannot satisfy approval or held-out evidence gates.</p>}
-        <ul className="readiness-list">
+        {disposition.gates.length > 0 && <ul className="outcome-gates">
           {disposition.gates.map((gate) => <li key={gate.id} data-ready={gate.status === 'passed'}>
             <strong>{gate.label}</strong>
             <span>{dispositionLabel(gate.status)}{gate.evidenceRef ? ` · ${gate.evidenceRef}` : ''}</span>
           </li>)}
-        </ul>
+        </ul>}
       </section>
-    </>}
+      {deleteAction && <div>{deleteAction}</div>}
+    </div>}
   </div>;
+}
+
+function StatusRetry({ scope, checking, disabled, checkStatus }: {
+  scope: StatusScope;
+  checking: boolean;
+  disabled: boolean;
+  checkStatus: RefObject<((scope: StatusScope) => void) | null>;
+}) {
+  return <button className="outcome-button" type="button" data-summary-retry={scope} aria-disabled={disabled}
+    onClick={() => checkStatus.current?.(scope)}>
+    <PenIcon name="rotate-ccw" />{checking ? 'Checking…' : 'Check again'}</button>;
+}
+
+/** Holds the manual retry until the service window opens. */
+function ClipRetry({ retryAt, busy, onRetry }: { retryAt: number; busy: boolean; onRetry: () => void }) {
+  const [blocked, setBlocked] = useState(true);
+  useEffect(() => {
+    const open = window.setTimeout(() => setBlocked(false), Math.min(timerLimit, Math.max(0, retryAt - Date.now())));
+    return () => {
+      window.clearTimeout(open);
+      setBlocked(true);
+    };
+  }, [retryAt]);
+  return <button className="outcome-button" type="button" aria-disabled={busy || blocked}
+    onClick={() => { if (!busy && !blocked) onRetry(); }}>
+    <PenIcon name="rotate-ccw" />{busy ? 'Retrying…' : 'Retry clip upload'}</button>;
 }

@@ -1,16 +1,26 @@
 'use client';
 
 import Link from 'next/link';
-import { SafetyMotionGuard } from '../pen/safety';
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { Banner, PenIcon, RafiqLogo, SafetyMotionGuard } from '../pen';
+import {
+  useEffect, useEffectEvent, useLayoutEffect, useRef, useState,
+  type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject,
+} from 'react';
+import './settings.css';
+import './monitoring.css';
 import { CameraPreview, type CameraReadiness } from './camera-readiness';
-import { EmergencyDispatch, attemptLabel, attemptTime, attemptTimeoutMs, confirmationTimeoutMs, type DispatchStatus } from './emergency-dispatch';
+import { EmergencyDispatch, attemptTimeoutMs, confirmationTimeoutMs, type DispatchStatus } from './emergency-dispatch';
+import { EmergencyRegion } from './emergency-region';
 import { createEmergencyFixture, hasSupervisorAuthorization, type FixtureEmergency } from './emergency-fixture';
 import {
   DATASET_BEHAVIOR_LABELS, makeDatasetRecord, makeDetection, makeIncident, makeObservationInterval,
   makeWarning, makeWarningAcknowledgment, type DatasetAlertState, type DatasetBehaviorLabel,
   type DatasetHeadPose, type IntervalStatus, type LocalItem,
 } from './local-records';
+import {
+  behaviorLabels, observationView, partialViewNote, recordingView, sequenceView, syncView, unavailableBehaviors, warningView,
+  type SyncPhase,
+} from './monitoring-view';
 import {
   createIndexedDbPrivateStore, privateStoreCallbacks,
   type KeyHandle, type PrivateStore, type QueueCounts,
@@ -23,23 +33,14 @@ import { createWarningPolicy, LIVE_OBSERVATION_TIMING, type PolicyEvent, type Po
 import { observeCamera } from './vision-client';
 import { takeVisionHandoff, type VisionHandoff } from './vision-handoff';
 import bundlePin from './vision-bundle-pin.json';
-import { discardUnsentClips, enqueueEncryptedClip } from './clip-private-store';
+import { discardUnsentClips, enqueueEncryptedClip, queuedClips, type QueuedClip } from './clip-private-store';
 import { syncQueuedClips } from './clip-sync';
+import { clipOutcome } from './clip-outcome';
+import { useOnline } from './use-online';
 import { pendingRecordingWithdrawal, subscribeToRecordingWithdrawal } from './recording-consent';
 import {
   admittedClipPreferences, IncidentClipCapture, type ClipDescriptor, type ClipPreferences,
 } from './incident-clips';
-
-const behaviorLabels = {
-  drowsiness: 'Drowsiness', distraction: 'Distraction', phoneUse: 'Phone use',
-  eating: 'Eating', drinking: 'Drinking',
-};
-
-const cueLabels = {
-  drowsiness: 'sustained eye closure', distraction: 'off-task gaze',
-  phoneUse: 'phone context with handling', eating: 'hand-to-mouth with food',
-  drinking: 'hand-to-mouth with a drink container',
-};
 
 const fixtureScenarios: Array<{ name: SyntheticScenario; label: string }> = [
   { name: 'quiet', label: 'Quiet view' },
@@ -90,18 +91,16 @@ function storedClipCategories(sessionId: string): string[] {
   }
 }
 
-const emergencyStatus: Record<FixtureEmergency['state'], string> = {
-  waiting: 'Waiting for sustained qualifying drowsiness.',
-  countdown: 'Contact alert countdown started. Cancel contact alert is available.',
-  canceled: 'Contact alert canceled.',
-  cleared: 'Contact alert stopped. Continuous observation is unavailable.',
-  recovered: 'Contact alert stopped. Drowsiness was no longer observed.',
-  observationLost: 'Contact alert stopped. Observation was lost.',
-  paused: 'Contact alert stopped. Monitoring was paused.',
-  completed: 'Cancellation window elapsed. No contact alert was sent.',
-  revoked: 'Contact alerts withheld. Supervisor access revoked.',
-  ended: 'Contact alert stopped. The session ended.',
-};
+/** The same calm Pen shell for session states that cannot show live monitoring. */
+export function MonitoringNotice({ children }: { children: ReactNode }) {
+  return <SafetyMotionGuard className="session-workspace monitor">
+    <div className="monitor-topbar">
+      <Link href="/" prefetch={false} aria-label="RAFIQ home"><RafiqLogo variant="static" /></Link>
+      <p>Driver workspace</p>
+    </div>
+    {children}
+  </SafetyMotionGuard>;
+}
 
 export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = false, liveRuntime = false, supervised = false,
   syntheticDispatch = false, request, headingRef, onEndingChange, onEnded }: {
@@ -145,6 +144,16 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     pending: 0, retryable: 0, committed: 0, duplicate: 0, blocked: 0,
   });
   const [syncMessage, setSyncMessage] = useState('Private records are prepared locally.');
+  const [syncPhase, setSyncPhase] = useState<SyncPhase>('syncing');
+  const [localRecordsFailed, setLocalRecordsFailed] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [outcomeHeld, setOutcomeHeld] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  const [clips, setClips] = useState<QueuedClip[]>([]);
+  // Stop recording is limited to this session. Saved consent and clips already queued stay unchanged.
+  const [recordingStop, setRecordingStop] = useState<'on' | 'stopping' | 'stopped'>(
+    () => stored('rafiq-session-recording-stopped-' + sessionId) === 'true' ? 'stopped' : 'on');
+  const online = useOnline();
   const start = useRef(0);
   const monotonicOrigin = useRef(0);
   const inFlight = useRef(false);
@@ -157,6 +166,12 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const focusAfterDialog = useRef<'countdown' | 'outcome' | null>(null);
   const lastEmergencyState = useRef<FixtureEmergency['state']>('waiting');
   const endButton = useRef<HTMLButtonElement>(null);
+  const pauseButton = useRef<HTMLButtonElement>(null);
+  const resumeButton = useRef<HTMLButtonElement>(null);
+  const acknowledgedStatus = useRef<HTMLParagraphElement>(null);
+  const recordingTitle = useRef<HTMLParagraphElement>(null);
+  const leaveTrigger = useRef<HTMLElement | null>(null);
+  const recordingStopRef = useRef(recordingStop);
   const stayButton = useRef<HTMLButtonElement>(null);
   const confirmEndButton = useRef<HTMLButtonElement>(null);
   const policy = useRef(createWarningPolicy(undefined, effectiveFixture ? undefined : LIVE_OBSERVATION_TIMING));
@@ -283,6 +298,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const clipCompleted = useEffectEvent(async (descriptor: ClipDescriptor, blob: Blob, signal: AbortSignal) => {
     const incident = clipIncidents.current.get(descriptor.incidentId);
     clipIncidents.current.delete(descriptor.incidentId);
+    setCapturing(false);
     if (!key.current) return;
     await enqueueEncryptedClip(key.current, accountId, sessionId,
       { ...descriptor, incidentStartMs: incident?.startMs }, [...(incident?.behaviors ?? [])], blob, signal)
@@ -290,8 +306,10 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       .catch(() => { /* Required records and local warnings remain independent. */ });
   });
 
+  // Finishing the current segment must not tear down the capture that is writing it.
+  const captureStopped = recordingStop === 'stopped';
   useEffect(() => {
-    if (!video || clipChoice !== 'saved' || load !== 'ready'
+    if (!video || clipChoice !== 'saved' || captureStopped || load !== 'ready'
       || record?.state !== 'active' || camera.state !== 'ready' || snapshot.paused
       || cameraClosedForEnd || recordingWithdrawn || keyState !== 'ready') {
       clipBuffer.current?.discard();
@@ -310,8 +328,9 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       incidents.clear();
       if (clipBuffer.current === buffer) clipBuffer.current = null;
       if (clipCapture.current === buffer) clipCapture.current = null;
+      setCapturing(false);
     };
-  }, [camera.state, cameraClosedForEnd, clipChoice, keyState, load, record, recordingWithdrawn,
+  }, [camera.state, cameraClosedForEnd, clipChoice, captureStopped, keyState, load, record, recordingWithdrawn,
     sessionId, snapshot.paused, video]);
 
   useEffect(() => {
@@ -409,10 +428,14 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         if (dialogCancelButton.current && document.activeElement === dialogCancelButton.current) {
           focusAfterDialog.current = 'outcome';
           dialog.current?.close();
-        } else if (document.activeElement === cancelButton.current) {
+        } else if (document.activeElement && (document.activeElement === cancelButton.current
+          || document.activeElement === countdownHeading.current)) {
           emergencyOutcome.current?.focus();
         }
       }
+      // Keep a focused result where the countdown was instead of moving it under the reader.
+      setOutcomeHeld(focusAfterDialog.current === 'outcome'
+        || Boolean(emergencyOutcome.current && document.activeElement === emergencyOutcome.current));
     }
     lastEmergencyState.current = current.state;
     setEmergency(current);
@@ -455,6 +478,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     if (!instance || !key.current) return;
     const write = instance.enqueue(accountId, sessionId, key.current, item).catch((error) => {
       localWriteFailed.current = true;
+      setLocalRecordsFailed(true);
       setSyncMessage('Local record storage failed.');
       throw error;
     });
@@ -542,7 +566,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }
 
   function prepareClipCapture(incidentId: string, behaviors: string[], incidentStartMs?: number) {
-    if (clipChoice !== 'saved' || recordingWithdrawn || !key.current) return;
+    if (clipChoice !== 'saved' || recordingWithdrawn || recordingStopRef.current !== 'on' || !key.current) return;
     const prior = clipIncidents.current.get(incidentId);
     if (prior) {
       for (const behavior of behaviors) prior.behaviors.add(behavior);
@@ -557,6 +581,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     const buffer = clipBuffer.current;
     if (!clipCapture.current && buffer?.capture(incidentId, consentRevision.current)) {
       clipCapture.current = buffer;
+      setCapturing(true);
       return;
     }
     const signal = clipUploadScope.current?.signal;
@@ -576,6 +601,11 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     void syncQueuedClips({
       accountId, sessionId, deviceId: handle.deviceId, request, signal, unlock: async () => handle,
     }).catch(() => { /* The encrypted item remains queued for retry. */ })
+      .then(async () => {
+        if (clipChoice !== 'saved' || signal.aborted) return;
+        const current = await queuedClips(accountId, sessionId);
+        if (!signal.aborted) setClips(current);
+      }).catch(() => { /* Clip storage is optional. Its last known state stays visible. */ })
       .finally(() => { clipUploadInFlight.current = false; });
   }
 
@@ -586,6 +616,8 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
       try { audibleWarning(warning); } catch { /* The visual warning remains available. */ }
     }
     for (const event of events) {
+      if (event.type === 'acknowledged') setAcknowledged(true);
+      else if (event.type !== 'detection' && event.type !== 'recovery') setAcknowledged(false);
       if (event.type === 'loss') {
         if (supervised) showEmergency(emergencyFixture.current.clear('observationLost'), event.atMs);
         stopTone();
@@ -822,9 +854,10 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   }
 
   async function refreshCounts() {
-    if (!store.current) return;
+    if (!store.current) return null;
     const next = await store.current.counts(accountId, sessionId);
     if (!ending) setCounts(next);
+    return next;
   }
 
   async function syncNow(quiet = true, force = false) {
@@ -842,13 +875,15 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         const currentStore = store.current;
         if (!currentStore) return false;
         const result = await currentStore.flush(accountId, sessionId, deviceId.current, endingRef.current);
-        await refreshCounts();
-        const total = counts.committed + counts.duplicate + result.committed;
+        const current = await refreshCounts();
+        const total = current ? current.committed + current.duplicate : result.committed;
+        setSyncPhase(result.remaining === 0 ? 'current' : result.committed > 0 ? 'syncing' : 'waiting');
         setSyncMessage(result.remaining === 0
           ? `${total} required record${total === 1 ? '' : 's'} committed with durable receipts.`
           : `${result.remaining} required record${result.remaining === 1 ? '' : 's'} waiting for sync.`);
         return result.remaining === 0;
       } catch {
+        setSyncPhase('delayed');
         if (!quiet) setSyncMessage('Sync failed. The encrypted records remain queued for retry.');
         return false;
       }
@@ -885,10 +920,19 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     }
   }
 
-  function openEndDialog() {
+  function openEndDialog(event: ReactMouseEvent<HTMLElement>) {
     if (simulatedMotion.current) return;
+    leaveTrigger.current = event.currentTarget;
     dialog.current?.showModal();
     stayButton.current?.focus();
+  }
+
+  /** Leaving the tab's live session needs the same explicit choice as End session. */
+  function confirmLeave(event: ReactMouseEvent<HTMLAnchorElement>) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (load !== 'ready' || !monitoringSupported || endingBlocked || simulatedMotion.current) return;
+    event.preventDefault();
+    if (!endingRef.current) openEndDialog(event);
   }
 
   function trapDialogFocus(event: ReactKeyboardEvent<HTMLDialogElement>) {
@@ -933,6 +977,21 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     if (endIntent.current || (simulatedMotion.current && !emergencyFixture.current.isAuthorized())) return;
     const incident = snapshot.activeIncident;
     if (incident) applyEvents(policy.current.acknowledge(incident.id, clock()));
+  }
+
+  async function stopRecording() {
+    if (simulatedMotion.current || recordingStopRef.current !== 'on') return;
+    recordingStopRef.current = 'stopping';
+    setRecordingStop('stopping');
+    try { sessionStorage.setItem('rafiq-session-recording-stopped-' + sessionId, 'true'); } catch { /* optional storage */ }
+    recordingTitle.current?.focus();
+    // Keep the consented segment captured so far, then release the pre-event buffer.
+    try {
+      await clipBuffer.current?.finishAtEnd();
+    } finally {
+      recordingStopRef.current = 'stopped';
+      setRecordingStop('stopped');
+    }
   }
 
   async function end() {
@@ -1015,25 +1074,29 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     try { sessionStorage.setItem('rafiq-session-audio-' + sessionId, String(next)); } catch { /* storage may be unavailable */ }
     if (!next) stopTone();
   }
-  const warningClasses = snapshot.classes.filter((entry) => entry.level > 0);
-  const unavailableClasses = snapshot.classes.filter((entry) => !entry.available)
-    .map((entry) => behaviorLabels[entry.behavior]);
-  const warningText = warningClasses.map((entry) =>
-    `${behaviorLabels[entry.behavior]} (${cueLabels[entry.behavior]} for ${(entry.dwellMs / 1000).toFixed(1)} s)`).join('; ');
-  const statusText = snapshot.paused
+  const warning = warningView(snapshot);
+  const unavailableClasses = unavailableBehaviors(snapshot);
+  const observation = observationView(snapshot, camera, supervised);
+  const observationText = snapshot.paused
     ? snapshot.pauseReason === 'observationLoss'
       ? 'Observation-loss pause. No stale warning is shown; monitoring stays paused until you resume.'
       : 'Deliberate pause. Monitoring is stopped; End remains available.'
-    : warningClasses.length > 0
-      ? `Warning: ${warningText}.`
+    : !snapshot.viewUsable ? ''
       : unavailableClasses.length > 0
         ? `Quiet in observable classes. Unavailable: ${unavailableClasses.join(', ')}.`
         : 'Quiet. No qualifying behavior in observable classes.';
-  const warningLevel = warningClasses.some((entry) => entry.level === 2) ? 2 : warningClasses.length ? 1 : 0;
-  const warningCue = warningLevel === 2 ? 'STRONG WARNING' : warningLevel === 1 ? 'WARNING' : '';
   const delegated = hasSupervisorAuthorization(emergency.state);
   const canInteract = !passive || delegated;
   const countdownActive = emergency.state === 'countdown';
+  const recording = recordingView({
+    saved: clipChoice === 'saved', withdrawn: recordingWithdrawn, stopped: recordingStop !== 'on' || cameraClosedForEnd,
+    capturing, paused: snapshot.paused, supported: monitoringSupported,
+  });
+  const clipStatus = clipChoice === 'saved' && clips.length > 0 ? clipOutcome(clips, { choice: clipChoice, online }) : null;
+  const sync = syncView(syncPhase, {
+    online, blocked: counts.blocked, keyFailed: keyState === 'failed' || !monitoringSupported, localFailed: localRecordsFailed,
+  });
+  const urgentEmergency = supervised && (countdownActive || outcomeHeld);
 
   useLayoutEffect(() => {
     const endDialog = dialog.current;
@@ -1043,6 +1106,22 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     endDialog.close();
     countdownHeading.current?.focus();
   }, [countdownActive]);
+
+  useLayoutEffect(() => {
+    // A used control can disappear or disable with its state. Continue from the control or status that replaces it.
+    const active = document.activeElement;
+    if (!active || (active !== pauseButton.current && active !== resumeButton.current)
+      || !(active as HTMLButtonElement).disabled) return;
+    const next = snapshot.paused ? resumeButton.current : pauseButton.current;
+    if (next && !next.disabled) next.focus();
+    else headingRef.current?.focus();
+  }, [headingRef, snapshot.paused]);
+
+  useLayoutEffect(() => {
+    if (acknowledged && (!document.activeElement || document.activeElement === document.body)) {
+      acknowledgedStatus.current?.focus({ preventScroll: true });
+    }
+  }, [acknowledged]);
 
   function cancelContactAlert() {
     if (endIntent.current || !emergencyFixture.current.isAuthorized()) return;
@@ -1062,156 +1141,182 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     showEmergency(control.isAuthorized() ? control.revoke() : control.authorize(), performance.now());
   }
 
-  return <SafetyMotionGuard className="session-workspace" data-passive={passive || undefined}>
-    <h1 ref={headingRef} tabIndex={-1}>Monitoring session</h1>
+  const emergencyRegion = supervised && <EmergencyRegion countdown={countdownActive} seconds={countdownSeconds}
+    sequence={sequenceView(emergency.state, dispatchStatus, { dispatch: syntheticDispatch, online })}
+    message={syntheticDispatch && emergency.state !== 'waiting' ? dispatchStatus.message : undefined}
+    attempts={syntheticDispatch ? dispatchStatus.attempts : []}
+    headingRef={countdownHeading} outcomeRef={emergencyOutcome} cancelRef={cancelButton} onCancel={cancelContactAlert} />;
+
+  return <SafetyMotionGuard className="session-workspace monitor" data-passive={passive || undefined}>
+    {passive ? <div className="monitor-topbar">
+      <p className="monitor-context">Supervised session</p>
+      <p>Passive supervised presentation. {delegated
+        ? 'Only the designated supervisor may use the available controls.'
+        : 'Interactive controls are withheld until stationary.'}</p>
+    </div> : <div className="monitor-topbar">
+      <Link href="/" prefetch={false} aria-label="RAFIQ home" onClick={confirmLeave}><RafiqLogo variant="static" /></Link>
+      <p>Driver workspace</p>
+    </div>}
+    <div className="monitor-heading">
+      {!passive && <p className="monitor-kind">{supervised ? 'Supervised session · Stationary' : 'Stationary session'}
+        {load === 'ready' && <span className="monitor-elapsed"> · Session time {elapsedLabel(elapsed)}</span>}</p>}
+      <h1 ref={headingRef} tabIndex={-1}>{passive ? observation.monitoring
+        : <>Monitoring<span className="sr-only"> session</span></>}</h1>
+      {load === 'ready' && record && <p className="monitor-observation" data-paused={snapshot.paused || undefined}>
+        {!passive && <PenIcon name={cameraClosedForEnd ? 'video-off' : snapshot.paused ? observation.icon : 'activity'} size={18} />}
+        {cameraClosedForEnd ? 'Observation stopped · Camera off'
+          : passive ? observation.view : observation.monitoring + ' · ' + observation.view}</p>}
+    </div>
     {load === 'loading' && <p role="status">Loading session…</p>}
-    {load === 'failed' && <div className="profile-actions">
+    {load === 'failed' && <div className="monitor-card">
       <p role="alert">This session is unavailable.</p>
-      {!passive && <button className="entry-action entry-secondary" type="button" onClick={retry}>Retry</button>}
+      {!passive && <button className="monitor-button" type="button" onClick={retry}>Retry</button>}
     </div>}
     {load === 'ready' && record && <>
-      {!passive && <p className="session-timer" role="status">Session time {elapsedLabel(elapsed)}</p>}
-      {effectiveFixture && !passive && <p className="entry-notice">Synthetic cue fixture only. Camera frames are not analyzed by a model in this build.</p>}
-      {passive && <p className="entry-notice">Passive supervised presentation. {delegated
-        ? 'Only the designated supervisor may use the available controls.'
-        : 'Interactive controls are withheld until stationary.'}</p>}
-      {supervised && <section className="session-emergency" aria-labelledby="session-emergency-heading">
-        <h2 id="session-emergency-heading">Emergency Mode</h2>
-        <p className="visually-hidden" role="alert">{countdownActive ? emergencyStatus.countdown : ''}</p>
-        <p ref={emergencyOutcome} role="status" tabIndex={-1}>{countdownActive ? ''
-          : syntheticDispatch && emergency.state === 'completed' ? 'Cancellation window elapsed.'
-            : emergencyStatus[emergency.state]}</p>
-        {syntheticDispatch && <div aria-live="polite">
-          {dispatchStatus.message && <p>{dispatchStatus.message}</p>}
-          {dispatchStatus.attempts.length > 0 && <ul>{dispatchStatus.attempts.map((entry) => (
-            <li key={entry.attemptId}><span>{attemptLabel(entry)}</span>{' · '}
-              <time dateTime={entry.updatedAt}>{attemptTime(entry.updatedAt)}</time></li>
-          ))}</ul>}
-        </div>}
-        {countdownActive && <>
-          <h3 ref={countdownHeading} tabIndex={-1}>Contact alert countdown</h3>
-          <p role="timer" aria-live="off">{countdownSeconds} {countdownSeconds === 1 ? 'second' : 'seconds'} left to cancel</p>
-          <button ref={cancelButton} className="entry-action" type="button" onClick={cancelContactAlert}>Cancel contact alert</button>
+      {supervised && <p className="sr-only" role="alert">{countdownActive
+        ? 'Contact alert countdown started. Cancel contact alert is available.' : ''}</p>}
+      {urgentEmergency && emergencyRegion}
+      <section className="live-status" aria-label="Observation and warning" data-warning-level={warning.level}
+        data-visibility={visibility}>
+        {warning.level > 0 ? <>
+          <p className="warning-cue"><PenIcon name={warning.level === 2 ? 'octagon-alert' : 'triangle-alert'} size={24} />
+            {warning.severity}{acknowledged && ' · Acknowledged'}</p>
+          <h2><span className="sr-only">Warning: </span>{warning.heading}</h2>
+          <ul className="monitor-cues">{warning.lines.map((line) => <li key={line.behavior}>{line.text}</li>)}</ul>
+          {unavailableClasses.length > 0 && <p>{partialViewNote(unavailableClasses)}</p>}
+          {acknowledged
+            ? <p ref={acknowledgedStatus} tabIndex={-1}>Warning acknowledged.{supervised && ' The contact alert state is unchanged.'}</p>
+            : canInteract && snapshot.activeIncident && <button className="monitor-button"
+              data-tone={countdownActive ? 'outline' : 'primary'} type="button" onClick={acknowledge} disabled={cameraClosedForEnd}>
+              <PenIcon name={countdownActive ? 'message-square' : 'check'} />Acknowledge warning</button>}
+        </> : <>
+          <p className="monitor-panel-label"><PenIcon name={observation.icon} size={18} />{observation.label}</p>
+          <h2>{observation.title}</h2>
+          <p>{observation.detail}</p>
+          <p className="sr-only">{observationText}</p>
         </>}
-        {!passive && emergency.state !== 'ended' && <>
-          <p role="status">{delegated ? 'Supervisor authorized for this session.' : 'Supervisor access revoked.'}</p>
-          <button className="entry-action entry-secondary" type="button" disabled={Boolean(endIntent.current)}
-            onClick={changeDelegation}>{delegated ? 'Revoke supervisor access' : 'Authorize supervisor'}</button>
-        </>}
-      </section>}
-      <section className="live-status" data-warning-level={warningLevel} data-visibility={visibility}>
-        {warningCue && <p className="warning-cue"><span aria-hidden="true">⚠ </span>{warningCue}</p>}
-        <p>{statusText}</p>
-        {warningLevel > 0 && <ul className="readiness-list">
-          {warningClasses.map((entry) => <li key={entry.behavior} data-ready={entry.level === 2}>
-            <strong>{behaviorLabels[entry.behavior]}</strong>
-            <span>{cueLabels[entry.behavior]} for {(entry.dwellMs / 1000).toFixed(1)} s · level {entry.level}</span>
-          </li>)}
-        </ul>}
-        <p className="visually-hidden" role="status">{announcement}</p>
+        <p className="sr-only" role="status">{announcement}</p>
       </section>
-      {canInteract && <div className="session-actions">
-        <button className="entry-action entry-secondary" type="button" onClick={pauseMonitoring}
-          disabled={cameraClosedForEnd || snapshot.paused}>Pause monitoring</button>
-        {!passive && <button className="entry-action entry-secondary" type="button" onClick={resumeMonitoring}
-          disabled={cameraClosedForEnd || !snapshot.paused || !snapshot.viewUsable}>Resume monitoring</button>}
-        <button className="entry-action entry-secondary" type="button" onClick={acknowledge}
-          disabled={cameraClosedForEnd || !snapshot.activeIncident}>Acknowledge warning</button>
-        {!passive && <button className="entry-action entry-secondary" type="button" aria-pressed={audioEnabled}
+      {canInteract && <div className="monitor-controls">
+        {/* Only the applicable control is drawn. The other stays a disabled button for assistive technology. */}
+        <button ref={pauseButton} className={snapshot.paused ? 'sr-only' : 'monitor-button'} type="button" onClick={pauseMonitoring}
+          disabled={cameraClosedForEnd || snapshot.paused}><PenIcon name="pause" />Pause monitoring</button>
+        {!passive && <button ref={resumeButton} className={snapshot.paused ? 'monitor-button' : 'sr-only'}
+          data-tone={snapshot.viewUsable ? 'primary' : undefined} type="button" onClick={resumeMonitoring}
+          aria-describedby={snapshot.paused && !snapshot.viewUsable ? 'resume-requirement' : undefined}
+          disabled={cameraClosedForEnd || !snapshot.paused || !snapshot.viewUsable}><PenIcon name="play" />Resume monitoring</button>}
+        {!passive && snapshot.paused && !snapshot.viewUsable && <p id="resume-requirement">Resume when the view is usable.</p>}
+        {passive && <p>Authorized supervisor on this device</p>}
+        {!passive && <button ref={endButton} className="monitor-button" data-tone="end" type="button"
+          disabled={!monitoringSupported || endingBlocked} onClick={openEndDialog}><PenIcon name="square" />End session</button>}
+        {!passive && <button className="monitor-button" type="button" aria-pressed={audioEnabled}
           disabled={cameraClosedForEnd} onClick={toggleAudioAlerts}>
-          {audioEnabled ? 'Mute audio alerts' : 'Enable audio alerts'}
+          <PenIcon name={audioEnabled ? 'volume-2' : 'volume-x'} />{audioEnabled ? 'Mute audio alerts' : 'Enable audio alerts'}
         </button>}
-        {!passive && <button ref={endButton} className="entry-action" type="button" disabled={!monitoringSupported || endingBlocked} onClick={openEndDialog}>End session</button>}
       </div>}
-      {!passive && <section className="live-telemetry" aria-labelledby="live-telemetry-heading" data-driver-state={hud.driverState}>
-        <h2 id="live-telemetry-heading">Live driver telemetry</h2>
-        <dl className="live-telemetry-grid">
-          <div><dt>Driver state</dt><dd>{hud.driverState}</dd></div>
-          <div><dt>Eye Aspect Ratio (EAR)</dt><dd>{hud.earDisplay}</dd></div>
-          <div><dt>Blink rate</dt><dd>{hud.blinkRateDisplay}</dd></div>
-          <div><dt>Head Pose</dt><dd>{hud.headPoseDisplay}</dd></div>
-          <div><dt>Confidence</dt><dd>{hud.confidenceDisplay}</dd></div>
-          <div><dt>Object detector</dt><dd>{hud.detectorDisplay}</dd></div>
-        </dl>
-      </section>}
-      <div hidden={passive}>{cameraClosedForEnd
-        ? <p role="status">{ending ? 'Camera is off. Ending session…' : 'Camera is off.'}</p>
-        : effectiveFixture || handoff ? <CameraPreview preferredDeviceId={preferred || null} onChange={setCamera}
-          fixture={effectiveFixture} initialStream={handoff?.stream} registerVideo={setVideo}
-          registerStop={(stop) => { stopCamera.current = stop; }} />
-          : <p>Camera is off. <Link href={sessionHref('summary', sessionId)}>Open session recovery</Link></p>}</div>
-      {!passive && <section className="session-state" aria-labelledby="session-state-heading">
-        <h2 id="session-state-heading">Live state</h2>
-        <dl>
-          <dt>Observation</dt><dd>{snapshot.paused
-            ? snapshot.pauseReason === 'observationLoss' ? 'Unusable feed; monitoring paused' : 'Deliberate pause'
-            : effectiveFixture ? 'Synthetic cue injection at 10 Hz' : snapshot.viewUsable ? 'On-device camera analysis' : 'Waiting for observation'}</dd>
-          <dt>Observable classes</dt><dd>{unavailableClasses.length === 0
-            ? 'All five classes available'
-            : `Unavailable: ${unavailableClasses.join(', ')}`}</dd>
-          <dt>Camera</dt><dd>{cameraClosedForEnd ? 'Off' : camera.message}</dd>
-          <dt>Warning audio</dt><dd>{hud.audioDisplay}</dd>
-          <dt>Warning visibility</dt><dd>{visibility === 'enhanced'
-            ? 'Enhanced (larger border and text); non-color cue and text always shown'
-            : 'Default; non-color cue and text always shown'}</dd>
-          <dt>Incident</dt><dd>{snapshot.activeIncident
-            ? `${snapshot.activeIncident.behaviors.map((code) => behaviorLabels[code]).join(' + ')} · ${snapshot.activeIncident.id}`
-            : 'None'}</dd>
-          <dt>Recording</dt>
-          <dd>{clipChoice === 'saved' && !recordingWithdrawn && monitoringSupported
-            ? 'Recording armed by the saved choice. Eligible incidents keep video-only context on this device.'
-            : 'Recording off for this session'}</dd>
-          <dt>Private key</dt><dd>{!monitoringSupported ? 'Private record setup is unavailable in this environment.' : keyState === 'ready'
-            ? `Ready (${keyId.slice(0, 8)}…), memory-only; IndexedDB holds ciphertext and wrap.`
-            : keyState === 'failed' ? 'Unavailable for this driver. Reauthentication is required.'
-              : 'Checking driver-bound key custody…'}</dd>
-          <dt>Records</dt><dd>{counts.committed + counts.duplicate} committed, {counts.pending} pending,
-            {counts.retryable} retryable, {counts.blocked} blocked</dd>
-        </dl>
-      </section>}
-      {effectiveFixture && !supervised && <section className="session-emergency" aria-labelledby="session-emergency-heading">
-        <h2 id="session-emergency-heading">Emergency mode</h2>
-        <p data-state={snapshot.emergencyQualified ? 'pending' : 'unavailable'}>
-          Fixture drowsiness qualification: {snapshot.emergencyQualified
-            ? 'armed with no delivery. Observation loss, pause or end clears it immediately.'
-            : 'cleared or not met.'}
-        </p>
-        <p>This fixture simulates local controls only. It never sends a contact alert.</p>
-      </section>}
-      {!passive && <section className="session-records" aria-labelledby="session-records-heading">
-        <h2 id="session-records-heading">Session records</h2>
-        <p role="status" data-state={keyState}>{syncMessage}</p>
-        {effectiveFixture && <p>Encrypted local fixture records are for engineering tests.</p>}
-        <div className="session-actions">
-          <button className="entry-action entry-secondary" type="button"
-            disabled={keyState !== 'ready' || ending} onClick={() => void syncNow(false)}>Sync records now</button>
+      {error && <Banner warning>{error}</Banner>}
+      <div className="monitor-grid">
+        <div hidden={passive}>{cameraClosedForEnd
+          ? <div className="monitor-card"><p className="monitor-label" role="status"><PenIcon name="video-off" size={19} />
+            {ending ? 'Camera is off. Ending session…' : 'Camera is off.'}</p></div>
+          : effectiveFixture || handoff ? <CameraPreview preferredDeviceId={preferred || null} onChange={setCamera}
+            fixture={effectiveFixture} initialStream={handoff?.stream} registerVideo={setVideo}
+            registerStop={(stop) => { stopCamera.current = stop; }} />
+            : <div className="monitor-card"><p>Camera is off. <Link href={sessionHref('summary', sessionId)}>Open session recovery</Link></p></div>}</div>
+        <div className="monitor-statuses">
+          <section className="monitor-card" aria-labelledby="recording-heading">
+            <h2 id="recording-heading" className="monitor-label"><PenIcon name={recording.icon} size={19} />Recording</h2>
+            <p ref={recordingTitle} tabIndex={-1} className="monitor-status-title">{recording.title}</p>
+            {!passive && <p className="monitor-detail">{recording.detail}</p>}
+            {!passive && clipStatus && <p className="monitor-detail">
+              <PenIcon name={clipStatus.icon} />{clipStatus.title}</p>}
+            {!passive && recording.canStop && <button className="monitor-button" type="button"
+              onClick={() => void stopRecording()}><PenIcon name="square" />Stop recording</button>}
+          </section>
+          <section className="monitor-card session-records" aria-labelledby="session-records-heading">
+            <h2 id="session-records-heading" className="monitor-label"><PenIcon name={sync.icon} size={19} />Sync</h2>
+            <p className="monitor-status-title">{sync.title}</p>
+            {!passive && <>
+              <p role="status" className="monitor-detail">{syncMessage}</p>
+              <button className="monitor-button" type="button" disabled={keyState !== 'ready' || ending}
+                onClick={() => void syncNow(false)}><PenIcon name="refresh-cw" />Sync records now</button>
+            </>}
+          </section>
+          {supervised && <div aria-live="polite" className="monitor-emergency-slot">{!urgentEmergency && emergencyRegion}</div>}
+          {supervised && !passive && emergency.state !== 'ended' && <section className="monitor-card" data-compact aria-label="Supervisor access">
+            <p className="monitor-label" role="status"><PenIcon name={delegated ? 'user-check' : 'user-plus'} size={19} />
+              {delegated ? <span>Supervisor authorized<span className="sr-only"> for this session.</span></span>
+                : 'Supervisor access revoked.'}</p>
+            {!delegated && <p className="monitor-detail">Grant the approved on-device controls for supervised motion.</p>}
+            <button className="monitor-button" type="button" disabled={cameraClosedForEnd} onClick={changeDelegation}>
+              <PenIcon name={delegated ? 'user-x' : 'user-check'} />{delegated ? 'Revoke supervisor access' : 'Authorize supervisor'}</button>
+          </section>}
         </div>
-      </section>}
-      {effectiveFixture && !passive && <section className="synthetic-cues" aria-labelledby="synthetic-cues-heading">
-        <h2 id="synthetic-cues-heading">Synthetic cue injection</h2>
-        <p>Current fixture: {scenarioName}. These buttons inject labelled cues; they are not model results.</p>
-        <div className="session-actions">
-          {fixtureScenarios.map((item) => <button key={item.name} className="entry-action entry-secondary" type="button"
+      </div>
+      {!passive && <div className="monitor-grid monitor-diagnostics">
+        <section className="monitor-card live-telemetry" aria-labelledby="live-telemetry-heading" data-driver-state={hud.driverState}>
+          <h2 id="live-telemetry-heading" className="monitor-label">Live driver telemetry</h2>
+          <dl className="live-telemetry-grid">
+            <div><dt>Driver state</dt><dd>{hud.driverState}</dd></div>
+            <div><dt>Eye Aspect Ratio (EAR)</dt><dd>{hud.earDisplay}</dd></div>
+            <div><dt>Blink rate</dt><dd>{hud.blinkRateDisplay}</dd></div>
+            <div><dt>Head Pose</dt><dd>{hud.headPoseDisplay}</dd></div>
+            <div><dt>Confidence</dt><dd>{hud.confidenceDisplay}</dd></div>
+            <div><dt>Object detector</dt><dd>{hud.detectorDisplay}</dd></div>
+          </dl>
+        </section>
+        <section className="monitor-card session-state" aria-labelledby="session-state-heading">
+          <h2 id="session-state-heading" className="monitor-label">Live state</h2>
+          <dl>
+            <dt>Observation</dt><dd>{snapshot.paused
+              ? snapshot.pauseReason === 'observationLoss' ? 'Unusable feed; monitoring paused' : 'Deliberate pause'
+              : effectiveFixture ? 'Synthetic cue injection at 10 Hz' : snapshot.viewUsable ? 'On-device camera analysis' : 'Waiting for observation'}</dd>
+            <dt>Observable classes</dt><dd>{unavailableClasses.length === 0
+              ? 'All five classes available'
+              : `Unavailable: ${unavailableClasses.join(', ')}`}</dd>
+            <dt>Warning audio</dt><dd>{hud.audioDisplay}</dd>
+            <dt>Warning visibility</dt><dd>{visibility === 'enhanced'
+              ? 'Enhanced (larger border and text); non-color cue and text always shown'
+              : 'Default; non-color cue and text always shown'}</dd>
+            <dt>Incident</dt><dd>{snapshot.activeIncident
+              ? `${snapshot.activeIncident.behaviors.map((code) => behaviorLabels[code]).join(' + ')} · ${snapshot.activeIncident.id}`
+              : 'None'}</dd>
+            <dt>Private key</dt><dd>{!monitoringSupported ? 'Private record setup is unavailable in this environment.' : keyState === 'ready'
+              ? `Ready (${keyId.slice(0, 8)}…), memory-only; IndexedDB holds ciphertext and wrap.`
+              : keyState === 'failed' ? 'Unavailable for this driver. Reauthentication is required.'
+                : 'Checking driver-bound key custody…'}</dd>
+            <dt>Records</dt><dd>{counts.committed + counts.duplicate} committed, {counts.pending} pending,
+              {' '}{counts.retryable} retryable, {counts.blocked} blocked</dd>
+          </dl>
+        </section>
+      </div>}
+      {effectiveFixture && !passive && <section className="monitor-card synthetic-cues" aria-labelledby="synthetic-cues-heading">
+        <h2 id="synthetic-cues-heading" className="monitor-label">Synthetic cue injection</h2>
+        <p>Synthetic cue fixture only. Camera frames are not analyzed by a model in this build.</p>
+        <p className="monitor-detail">Current fixture: {scenarioName}. These buttons inject labelled cues; they are not model results.
+          {' '}Encrypted local fixture records are for engineering tests.{!supervised && ` Drowsiness qualification is ${snapshot.emergencyQualified
+            ? 'armed' : 'cleared or not met'}, and this fixture never sends a contact alert.`}</p>
+        <div className="monitor-actions">
+          {fixtureScenarios.map((item) => <button key={item.name} className="monitor-button" type="button"
             aria-pressed={scenarioName === item.name} onClick={() => changeScenario(item.name)}>{item.label}</button>)}
         </div>
       </section>}
-      {error && <p role="alert">{error}</p>}
-      <dialog ref={dialog} className="profile-dialog" onKeyDown={trapDialogFocus}
+      <dialog ref={dialog} className="monitor-leave" aria-labelledby="leave-heading" aria-describedby="leave-detail" onKeyDown={trapDialogFocus}
         onClose={() => {
           const destination = focusAfterDialog.current;
           focusAfterDialog.current = null;
           if (destination === 'outcome') emergencyOutcome.current?.focus();
-          else if (destination !== 'countdown' && !simulatedMotion.current) endButton.current?.focus();
+          else if (destination !== 'countdown' && !simulatedMotion.current) (leaveTrigger.current ?? endButton.current)?.focus();
         }}>
-        <h2>End this session?</h2>
-        <p>The session is parked. Ending stops the camera and closes the record window.</p>
-        <div className="session-actions">
-          <button ref={stayButton} className="entry-action" type="button"
-            onClick={() => dialog.current?.close()}>Stay in session</button>
-          {countdownActive && <button ref={dialogCancelButton} className="entry-action entry-secondary" type="button"
-            onClick={cancelContactAlert}>Cancel contact alert</button>}
-          <button ref={confirmEndButton} className="entry-action entry-secondary" type="button"
-            onClick={() => void end()}>End session</button>
+        <h2 id="leave-heading">Leave this session?</h2>
+        <p id="leave-detail">Ending stops observation, capture and unsent contact alerts, and releases supervisor access.</p>
+        <div className="monitor-actions">
+          <button ref={stayButton} className="monitor-button" data-tone="primary" type="button"
+            onClick={() => dialog.current?.close()}><PenIcon name="arrow-left" />Stay in session</button>
+          {countdownActive && <button ref={dialogCancelButton} className="monitor-button" type="button"
+            onClick={cancelContactAlert}><PenIcon name="x" />Cancel contact alert</button>}
+          <button ref={confirmEndButton} className="monitor-button" data-tone="end" type="button"
+            onClick={() => void end()}><PenIcon name="square" />End session</button>
         </div>
       </dialog>
     </>}
