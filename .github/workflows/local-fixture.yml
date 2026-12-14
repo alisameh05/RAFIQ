@@ -36,10 +36,20 @@ jobs:
           RAFIQ_LANDING_LOCAL: '1'
         run: |
           npm run build
-          npm run test:e2e -- landing.spec.ts driver-access.spec.ts controlled-use.spec.ts \
+          node --test scripts/pen-blueprint.test.mjs
+          npm run test:e2e -- pen-foundation.spec.ts landing.spec.ts driver-access.spec.ts controlled-use.spec.ts \
             mon-01.spec.ts mon-02.spec.ts mon-03.spec.ts mon-04.spec.ts mon-05.spec.ts \
             clips.spec.ts nanodet.spec.ts vision-bundle.spec.ts vision-upgrade.spec.ts benchmark.spec.ts what-if.spec.ts studio.spec.ts personal-overview.spec.ts chat-connections.spec.ts temporary-chat.spec.ts \
             dataset-confidence-csv.spec.ts mcp-gallery-live.spec.ts
+      - name: Save Pen preview at desktop and narrow widths
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pen-foundation
+          path: |
+            web/test-results/**/pen-1440.png
+            web/test-results/**/pen-390.png
+          if-no-files-found: error
+          retention-days: 14
       - name: Save synthetic DAT-01 browser evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

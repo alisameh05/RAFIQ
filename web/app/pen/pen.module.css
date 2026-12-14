@@ -1,0 +1,95 @@
+.action, .badge, .tabs button {
+  border: 1px solid transparent;
+  border-radius: var(--rafiq-radius-pill);
+  padding: var(--rafiq-spacing-base) var(--rafiq-spacing-md);
+  font: 600 1rem/1.25 var(--rafiq-font);
+  background: var(--rafiq-primary);
+  color: var(--rafiq-canvas);
+}
+.action, .tabs button { min-height: 44px; cursor: pointer; }
+.action:disabled { cursor: default; opacity: .65; }
+.word { display: inline-block; }
+.shimmer { position: relative; overflow: hidden; }
+.shimmer:not(:disabled)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(110deg, transparent 36%, color-mix(in srgb, var(--rafiq-cyan) 35%, transparent), transparent 64%);
+  animation: sheen 3s infinite;
+}
+@keyframes sheen { 0%, 50% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+
+.card, .banner {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--rafiq-spacing-md);
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface);
+  color: var(--rafiq-ink);
+}
+.card::backdrop { background: color-mix(in srgb, var(--rafiq-black) 65%, transparent); }
+.card[data-spotlight=true]:hover {
+  background-image: radial-gradient(200px at var(--spot-x) var(--spot-y), var(--rafiq-surface-info), transparent);
+}
+.beam {
+  position: absolute;
+  pointer-events: none;
+  inset: -1px;
+  padding: 1px;
+  border-radius: inherit;
+  overflow: hidden;
+  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  mask-composite: exclude;
+}
+.beam::before {
+  content: "";
+  position: absolute;
+  inset: -100%;
+  background: conic-gradient(transparent 300deg, var(--rafiq-cyan-soft), transparent 360deg);
+  animation: orbit 5s linear infinite;
+}
+@keyframes orbit { to { transform: rotate(360deg); } }
+
+.number { font-variant-numeric: tabular-nums; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.list { display: grid; gap: var(--rafiq-spacing-base); padding: 0; list-style: none; }
+.tabs { display: flex; flex-wrap: wrap; gap: var(--rafiq-spacing-sm); }
+.tabs button { position: relative; isolation: isolate; background: none; color: var(--rafiq-stone); }
+.tabs button[aria-selected=true] { color: var(--rafiq-ink); }
+.pill { position: absolute; inset: 0; z-index: -1; background: var(--rafiq-surface-active); border-radius: var(--rafiq-radius-nav); }
+.disclosure { overflow: clip; }
+.disclosure > button { margin: var(--rafiq-spacing-sm); }
+
+.badge { display: inline-block; padding: 4px 10px; background: var(--rafiq-surface-recessed); color: var(--rafiq-lime); font-size: .875rem; }
+.banner { background: var(--rafiq-surface-info); color: var(--rafiq-cyan-soft); border-radius: var(--rafiq-radius-control); }
+.banner[role=alert] { background: var(--rafiq-surface-warning); color: var(--rafiq-amber-bright); }
+.field { display: grid; gap: var(--rafiq-spacing-sm); margin: var(--rafiq-spacing-md) 0; }
+.input {
+  min-width: 0;
+  box-sizing: border-box;
+  padding: var(--rafiq-spacing-base);
+  border: 1px solid var(--rafiq-border-strong);
+  border-radius: var(--rafiq-radius-control);
+  background: var(--rafiq-surface-alt);
+  color: inherit;
+  font: inherit;
+}
+.code {
+  font: 600 clamp(14px, 4vw, 20px) var(--rafiq-mono);
+  letter-spacing: 1.15em;
+  padding-inline: .6em 0;
+  width: min(calc(10.5em + 2px), 100%);
+  background: repeating-linear-gradient(to right, var(--rafiq-surface-alt) 0 1.7em, var(--rafiq-border-strong) 1.7em 1.75em);
+}
+.scroll { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; text-align: start; }
+.table :is(caption, th, td) { text-align: left; padding: var(--rafiq-spacing-sm); border-bottom: 1px solid var(--rafiq-border); }
+.table th { color: var(--rafiq-stone); }
+.skeleton { display: block; height: 1em; background: var(--rafiq-surface-recessed); border-radius: var(--rafiq-radius-xs); }
+
+@media (prefers-reduced-motion: reduce) {
+  .shimmer::after, .beam::before { animation: none !important; }
+}
