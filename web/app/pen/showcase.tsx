@@ -74,9 +74,9 @@ export function MagneticButton(props: Action) {
   });
 }
 
-export function SpotlightCard({ children }: Content) {
+export function SpotlightCard({ children, className = '' }: Content & { className?: string }) {
   const calm = useCalmMotion();
-  return <div className={styles.card} data-spotlight={!calm} onPointerMove={event => {
+  return <div className={`${styles.card} ${className}`.trim()} data-spotlight={!calm} onPointerMove={event => {
     if (calm) return;
     const rect = event.currentTarget.getBoundingClientRect();
     event.currentTarget.style.setProperty('--spot-x', event.clientX - rect.left + 'px');

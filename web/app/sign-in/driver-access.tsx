@@ -4,7 +4,8 @@ import { useAuth, useSignIn } from '@clerk/nextjs';
 import { isClerkAPIResponseError } from '@clerk/nextjs/errors';
 import Link from 'next/link';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { SocialAction } from '../account-entry/social-action';
+import { EntryField, EntryHeading, HandoffScanner, PasswordField, PrimaryAction } from '../account-entry/pen-controls';
+import { SocialAction, SocialChoices } from '../account-entry/social-action';
 import type { SocialResult } from '../account-entry/social-return';
 import { clerkAction, useEntryRequest } from '../account-entry/request';
 import { RestrictedAccountMessage } from '../account-entry/restricted-account';
@@ -29,8 +30,10 @@ type Props = {
 export function DriverAccess({ entry, recover, comparison, ...props }: Props) {
   const { isLoaded, isSignedIn } = useAuth();
   const { signIn } = useSignIn();
-  if (!isLoaded || !signIn) return <p role="status">Loading secure account access…</p>;
-  if (isSignedIn) return <Link href={comparison ?? accountPath(entry)}>Check account status</Link>;
+  if (!isLoaded || !signIn) return <HandoffScanner><p role="status" className="entry-status">Loading secure account access…</p></HandoffScanner>;
+  if (isSignedIn) return <div className="pen-entry-actions">
+    <Link className="entry-action" href={comparison ?? accountPath(entry)}>Check account status</Link>
+  </div>;
   return recover ? <RecoverAccess signIn={signIn} entry={entry} />
     : <PasswordSignIn signIn={signIn} entry={entry} comparison={comparison} {...props} />;
 }
@@ -122,12 +125,14 @@ function PasswordSignIn({ signIn, entry, comparison, registrationOpen, supportCo
   }
 
   if (restricted) return <>
-    <h1 ref={restrictionHeading} tabIndex={-1}>Account restricted</h1>
-    <RestrictedAccountMessage supportContact={supportContact} />
-    <button className="entry-action" onClick={() => {
-      focusAddress.current = true;
-      setRestricted(false);
-    }}>Sign in</button>
+    <div className="pen-entry-intro"><EntryHeading ref={restrictionHeading}>Account restricted</EntryHeading></div>
+    <div className="pen-entry-guidance"><RestrictedAccountMessage supportContact={supportContact} /></div>
+    <div className="pen-entry-actions pen-entry-footer">
+      <button className="entry-action pen-entry-primary" onClick={() => {
+        focusAddress.current = true;
+        setRestricted(false);
+      }}>Sign in</button>
+    </div>
   </>;
 
   if (challenge) return <>
@@ -142,31 +147,36 @@ function PasswordSignIn({ signIn, entry, comparison, registrationOpen, supportCo
         focusAddress.current = true;
         setChallenge(null);
       }} />
-    <p><Link href={signInPath(entry, true)}>Recover access</Link></p>
+    <div className="pen-entry-footer"><p><Link href={signInPath(entry, true)}>Recover access</Link></p></div>
   </>;
 
   return <>
-    <h1>Sign in</h1>
-    <p>Use the email address and password for your RAFIQ account.</p>
+    <div className="pen-entry-intro">
+      <EntryHeading>Sign in</EntryHeading>
+      {entry && <p>Sign in to continue to your requested page.</p>}
+    </div>
     <p className="entry-status" role="status">{pending}</p>
     <form method="post" onSubmit={submit}>
-      <label htmlFor="sign-in-address">Email address</label>
-      <input id="sign-in-address" type="email" autoComplete="username" ref={address} required readOnly={busy}
-        value={email} onChange={(event) => setEmail(event.target.value)} />
-      <label htmlFor="sign-in-password">Password</label>
-      <input id="sign-in-password" type="password" autoComplete="current-password" ref={password}
-        readOnly={busy} required aria-describedby={feedback ? 'sign-in-error' : undefined} />
+      <EntryField label="Email address" id="sign-in-address" type="email" autoComplete="username" ref={address} required
+        readOnly={busy} value={email} onChange={(event) => setEmail(event.target.value)} />
+      <PasswordField label="Password" id="sign-in-password" autoComplete="current-password" ref={password}
+        readOnly={busy} required aria-invalid={feedback ? true : undefined}
+        aria-describedby={feedback ? 'sign-in-error' : undefined}
+        aside={<Link className="pen-entry-recovery-link" href={signInPath(entry, true)}>Recover access</Link>} />
       {feedback && <p id="sign-in-error" className="entry-error" role="alert">{feedback}</p>}
-      <div className="entry-actions">
-        <button className="entry-action" disabled={busy || throttled}>Sign in</button>
-        <Link className="entry-action entry-secondary" href={signInPath(entry, true)}>Recover access</Link>
+      <div className="entry-actions pen-entry-actions">
+        <PrimaryAction type="submit" disabled={busy || throttled} pending={pending} busyLabel="Signing in…">
+          Sign in
+        </PrimaryAction>
       </div>
     </form>
-    <SocialAction provider="google" origin={googleOrigin} entry={entry} busy={busy} onPending={setSocialPending}
-      result={googleReturn === 'verify' || googleReturn === 'restricted' ? 'failed' : googleReturn} />
-    <SocialAction provider="apple" origin={appleOrigin} entry={entry} busy={busy} onPending={setSocialPending}
-      result={appleReturn === 'verify' || appleReturn === 'restricted' ? 'failed' : appleReturn} />
-    {appleOrigin && <p>Already have a RAFIQ account? Sign in with your usual method, then connect Apple in Profile.</p>}
-    {registrationOpen && <p>New to RAFIQ? <Link href="/sign-up">Create account</Link></p>}
+    <SocialChoices offered={Boolean(googleOrigin || appleOrigin)}>
+      <SocialAction provider="google" origin={googleOrigin} entry={entry} busy={busy} onPending={setSocialPending}
+        result={googleReturn === 'verify' || googleReturn === 'restricted' ? 'failed' : googleReturn} />
+      <SocialAction provider="apple" origin={appleOrigin} entry={entry} busy={busy} onPending={setSocialPending}
+        result={appleReturn === 'verify' || appleReturn === 'restricted' ? 'failed' : appleReturn} />
+      {appleOrigin && <p className="entry-hint">Already have a RAFIQ account? Sign in with your usual method, then connect Apple in Profile.</p>}
+    </SocialChoices>
+    {registrationOpen && <div className="pen-entry-footer"><p>New to RAFIQ? <Link href="/sign-up">Create account</Link></p></div>}
   </>;
 }

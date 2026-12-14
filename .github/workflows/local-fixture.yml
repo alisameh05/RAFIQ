@@ -37,7 +37,7 @@ jobs:
         run: |
           npm run build
           node --test scripts/pen-blueprint.test.mjs
-          npm run test:e2e -- pen-foundation.spec.ts landing.spec.ts driver-access.spec.ts controlled-use.spec.ts \
+          npm run test:e2e -- pen-foundation.spec.ts landing.spec.ts pen-entry.spec.ts driver-access.spec.ts controlled-use.spec.ts \
             mon-01.spec.ts mon-02.spec.ts mon-03.spec.ts mon-04.spec.ts mon-05.spec.ts \
             clips.spec.ts nanodet.spec.ts vision-bundle.spec.ts vision-upgrade.spec.ts benchmark.spec.ts what-if.spec.ts studio.spec.ts personal-overview.spec.ts chat-connections.spec.ts temporary-chat.spec.ts \
             dataset-confidence-csv.spec.ts mcp-gallery-live.spec.ts
@@ -102,7 +102,7 @@ jobs:
           RAFIQ_LANDING_LOCAL: '1'
         run: |
           for mode in open held off; do
-            RAFIQ_GOOGLE_FIXTURE="$mode" npm run test:e2e -- google-entry.spec.ts --output="test-results/google-$mode" || exit $?
+            RAFIQ_GOOGLE_FIXTURE="$mode" npm run test:e2e -- google-entry.spec.ts pen-entry.spec.ts --output="test-results/google-$mode" || exit $?
           done
       - name: Upload synthetic Google entry browser evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -117,13 +117,24 @@ jobs:
           RAFIQ_LANDING_LOCAL: '1'
         run: |
           for mode in open held off; do
-            RAFIQ_APPLE_FIXTURE="$mode" npm run test:e2e -- apple-entry.spec.ts --output="test-results/apple-$mode" || exit $?
+            RAFIQ_APPLE_FIXTURE="$mode" npm run test:e2e -- apple-entry.spec.ts pen-entry.spec.ts --output="test-results/apple-$mode" || exit $?
           done
       - name: Upload synthetic Apple entry browser evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: synthetic-apple-entry-browser
           path: web/test-results/apple-*/**/apple-*.png
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload P02 to P05 Pen entry evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pen-entry-p02-p05
+          path: |
+            web/test-results/**/p02-*.png
+            web/test-results/**/p03-*.png
+            web/test-results/**/p04-*.png
+            web/test-results/**/p05-*.png
           if-no-files-found: error
           retention-days: 14
       - name: Upload synthetic monitoring settings evidence

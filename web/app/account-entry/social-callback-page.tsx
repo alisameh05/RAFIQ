@@ -21,7 +21,7 @@ export async function SocialCallbackPage({ searchParams, provider }: SocialCallb
     redirect(socialReturnPath(provider, entry, 'failed'));
   }
   return <EntryIdentity redirectOrigin={origin}>
-    <EntryShell artwork>
+    <EntryShell artwork flow="callback">
       <SocialCallback provider={provider} origin={origin} attempt={attempt} entry={entry} signupOpen={signupOpen()}
         cancelled={error === 'access_denied'} />
     </EntryShell>
