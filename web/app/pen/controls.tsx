@@ -8,9 +8,10 @@ import styles from './pen.module.css';
 
 type Tab = { label: string; content: ReactNode };
 
-type TabsProps = { label: string; tabs: Tab[] } | {
+type TabsProps = { label: string; tabs: Tab[]; className?: string } | {
   label: string;
-  links: { label: string; href: string; current?: 'page' | 'true' }[];
+  className?: string;
+  links: { label: string; href: string; current?: 'page' | 'true'; icon?: ReactNode }[];
 };
 
 export function AnimatedTabs(props: TabsProps) {
@@ -18,17 +19,18 @@ export function AnimatedTabs(props: TabsProps) {
   const [selected, setSelected] = useState(0);
   const id = useId();
   // Page destinations keep native link behavior, including opening in another tab.
-  if ('links' in props) return <div className={styles.tabs}>
+  if ('links' in props) return <div className={`${styles.tabs} ${props.className ?? ''}`.trim()}>
     {props.links.map(link => <Link key={link.href} href={link.href} prefetch={false} aria-current={link.current}>
       {link.current && <motion.span className={styles.pill} layoutId={calm ? undefined : props.label}
         transition={{ type: 'spring', stiffness: 420, damping: 36 }} />}
-      {link.label}
+      {link.icon}
+      <span>{link.label}</span>
     </Link>)}
   </div>;
-  const { label, tabs } = props;
+  const { label, tabs, className = '' } = props;
   const active = tabs[selected] ? selected : 0;
   return <>
-    <div className={styles.tabs} role="tablist" aria-label={label}>
+    <div className={`${styles.tabs} ${className}`.trim()} role="tablist" aria-label={label}>
       {tabs.map((tab, index) => (
         <button key={tab.label} type="button" role="tab" id={id + '-tab-' + index}
           aria-selected={active === index} aria-controls={id + '-panel-' + index}
@@ -62,20 +64,34 @@ export function AnimatedTabs(props: TabsProps) {
 
 type Panel = { children: ReactNode; label: string };
 
-export function AnimatedDisclosure({ label, children }: Panel) {
+type DisclosureProps = Panel & {
+  triggerClassName?: string;
+  panelClassName?: string;
+  chevron?: ReactNode;
+};
+
+export function AnimatedDisclosure({
+  label, triggerClassName = '', panelClassName = '', chevron, children,
+}: DisclosureProps) {
   const [expanded, setExpanded] = useState(false);
   const calm = useCalmMotion();
   const id = useId();
   return <>
-    <button type="button" className={styles.action} aria-expanded={expanded} aria-controls={id}
-      onClick={() => setExpanded(!expanded)}>{label}</button>
-    <motion.div id={id} initial={false} inert={!expanded} className={styles.disclosure}
+    <button type="button" className={`${triggerClassName ? '' : styles.action} ${triggerClassName}`.trim()}
+      aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(!expanded)}>
+      <span>{label}</span>
+      {chevron}
+    </button>
+    <motion.div id={id} initial={false} inert={!expanded}
+      className={`${styles.disclosure} ${panelClassName}`.trim()}
       animate={{ height: expanded ? 'auto' : 0, opacity: expanded ? 1 : 0 }}
       transition={{ duration: calm ? 0 : .2 }}>
       {children}
     </motion.div>
   </>;
 }
+
+const focusableSelector = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 type DialogProps = Panel & {
   trigger: string;
@@ -86,11 +102,19 @@ type DialogProps = Panel & {
   closeClassName?: string;
   closeFirst?: boolean;
   eyebrow?: string;
+  role?: 'dialog' | 'alertdialog';
+  describedBy?: string;
+  preventClose?: boolean;
+  canClose?: () => boolean;
+  onOpenChange?: (open: boolean) => void;
+  actions?: ReactNode;
+  footerClassName?: string;
 };
 
 export function AnimatedDialog({
   label, trigger, triggerSuffix, triggerClassName = '', dialogClassName = '',
-  closeLabel = 'Close', closeClassName = '', closeFirst = false, eyebrow, children,
+  closeLabel = 'Close', closeClassName = '', closeFirst = false, eyebrow,
+  role, describedBy, preventClose = false, canClose, onOpenChange, actions, footerClassName = '', children,
 }: DialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -98,27 +122,53 @@ export function AnimatedDialog({
   const [open, setOpen] = useState(false);
   const calm = useCalmMotion();
   const id = useId();
+  const blocked = () => preventClose || (canClose ? !canClose() : false);
   const closeButton = (
     <button ref={closeRef} type="button" className={`${styles.action} ${closeClassName}`.trim()}
-      onClick={() => dialog.current?.close()}>{closeLabel}</button>
+      disabled={preventClose} onClick={() => { if (!blocked()) dialog.current?.close(); }}>{closeLabel}</button>
   );
 
   return <>
     <button ref={triggerRef} type="button" className={`${styles.action} ${triggerClassName}`.trim()}
       aria-haspopup="dialog" onClick={() => {
+        onOpenChange?.(true);
         dialog.current?.showModal();
         setOpen(true);
-        if (closeFirst) closeRef.current?.focus();
+        if (closeFirst || actions) closeRef.current?.focus();
       }}>{trigger}{triggerSuffix ? <> {triggerSuffix}</> : null}</button>
-    <dialog ref={dialog} aria-labelledby={id} className={`${styles.card} ${dialogClassName}`.trim()}
-      onClose={() => { setOpen(false); triggerRef.current?.focus(); }}>
+    <dialog ref={dialog} role={role} aria-labelledby={id} aria-describedby={describedBy}
+      className={`${styles.card} ${dialogClassName}`.trim()}
+      onCancel={event => { if (blocked()) event.preventDefault(); }}
+      onClose={() => { setOpen(false); onOpenChange?.(false); triggerRef.current?.focus(); }}
+      onKeyDown={event => {
+        if (event.key !== 'Tab' || !dialog.current) return;
+        const nodes = [...dialog.current.querySelectorAll<HTMLElement>(focusableSelector)]
+          .filter(node => node.offsetParent !== null);
+        if (!nodes.length) return;
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          const beforeFirst = active instanceof Node && Boolean(active.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING);
+          if (!active || active === first || beforeFirst || !dialog.current.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else {
+          const afterLast = active instanceof Node && Boolean(active.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_PRECEDING);
+          if (!active || active === last || afterLast || !dialog.current.contains(active)) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
+      }}>
       <motion.div initial={false} animate={{ opacity: open ? 1 : 0, y: open ? 0 : 6 }}
         transition={{ duration: calm ? 0 : .16 }}>
-        {closeFirst && <div className={styles.dialogHead}>{closeButton}</div>}
+        {closeFirst && !actions && <div className={styles.dialogHead}>{closeButton}</div>}
         {eyebrow && <p className={styles.dialogEyebrow}>{eyebrow}</p>}
         <h2 id={id}>{label}</h2>
         {children}
-        {!closeFirst && closeButton}
+        {actions ? <div className={footerClassName}>{closeButton}{actions}</div> : !closeFirst && closeButton}
       </motion.div>
     </dialog>
   </>;

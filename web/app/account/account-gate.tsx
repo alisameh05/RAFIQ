@@ -12,7 +12,7 @@ import type { AppleLinkResult } from '../account-entry/apple-link-return';
 import { DriverProfile, type ProfileAccount } from './driver-profile';
 import { AnalysisNavigation, DriverNavigation, SettingsLayout } from './settings-layout';
 import { DashboardReview } from './dashboard-review';
-import { BlurText, ShimmerButton } from '../pen';
+import { Banner, BlurText, ShimmerButton } from '../pen';
 import { PersonalOverview } from './personal-overview';
 import { forgetOverviewReturn, pendingOverviewReturn } from './overview-contract';
 import { Benchmark } from './benchmark';
@@ -1192,7 +1192,7 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
           : settingsAccountId ? <SessionHistory accountId={settingsAccountId} authorityId={sessionId}
             request={requestSessionView} active={sessionReadsActive} />
             : <p>Session history is currently unavailable.</p>}
-        <Link href={privatePath('profile')} prefetch={false}>Return to Profile</Link>
+        <Link className="pen-return-link" href={privatePath('profile')} prefetch={false}>Return to Profile</Link>
       </SettingsLayout>
     </div>;
   }
@@ -1202,11 +1202,14 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
       <SettingsLayout current="profile" heading={heading}>
         {view === 'checking' ? <>
           <p role="status">Loading profile…</p>
-          <div className="profile-placeholders" aria-hidden="true"><span /><span /></div>
-        </> : <>
-          <p role="alert">Couldn’t load profile</p>
-          <button className="entry-action" type="button" onClick={retry}>Retry</button>
-        </>}
+          <div className="pen-profile-skeletons" aria-hidden="true">
+            <span className="pen-profile-skeleton-field" />
+            <span className="pen-profile-skeleton-line" />
+          </div>
+        </> : <div className="pen-alert-row">
+          <Banner warning>Couldn’t load profile</Banner>
+          <button className="pen-secondary-action" type="button" onClick={retry}>Retry</button>
+        </div>}
       </SettingsLayout>
     </div>;
   }
@@ -1238,9 +1241,11 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
         ? historyBackHref() : undefined} />
   </div>;
 
-  if (view === 'accountDeleted') return <div ref={panel}>
-    <h1 ref={heading} tabIndex={-1}>Account access removed</h1>
-    <p>Retained copies are due for purge within 30 days. <Link href="/">Return to RAFIQ</Link></p>
+  if (view === 'accountDeleted') return <div ref={panel} className="rafiq-theme pen-deleted-shell">
+    <div className="pen-deleted-card">
+      <h1 ref={heading} tabIndex={-1}>Account access removed</h1>
+      <p>Retained copies are due for purge within 30 days. <Link className="pen-arrow-link" href="/">Return to RAFIQ</Link></p>
+    </div>
   </div>;
 
   return (

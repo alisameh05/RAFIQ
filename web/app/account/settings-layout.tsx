@@ -1,13 +1,55 @@
 import Link from 'next/link';
 import type { ReactNode, Ref } from 'react';
 import { privatePath, privateTitles } from '../account-entry/return';
-import { AnimatedTabs, RafiqLogo } from '../pen';
+import { AnimatedTabs, BlurText, RafiqLogo } from '../pen';
+import {
+  ActivityIcon, ChevronDownIcon, ContactRoundIcon, Link2Icon, Settings2Icon, ShieldIcon, UserRoundIcon,
+} from './pen-settings-icons';
 import './settings.css';
 import './driver-workspace.css';
+import './pen-settings.css';
 
 type WorkspaceSection = 'sessions' | 'clips' | 'analysis' | 'overview' | 'reports' | 'report';
 type Section = 'profile' | 'monitoring' | 'emergency-contacts' | 'privacy' | 'connections' | 'chat-connection' | 'chat' | 'mcp-authorize' | WorkspaceSection;
+type SettingsSection = Exclude<Section, WorkspaceSection | 'mcp-authorize'>;
 type AnalysisDestination = 'analysis' | 'what-if' | 'studio' | 'benchmark';
+
+const penSettingsSections = new Set<Section>(['profile', 'monitoring', 'emergency-contacts', 'privacy']);
+
+function settingsItems(current: SettingsSection) {
+  return [
+    {
+      label: 'Profile',
+      href: privatePath('profile'),
+      current: current === 'profile' ? 'page' as const : undefined,
+      icon: <UserRoundIcon className="pen-settings-nav-icon" />,
+    },
+    {
+      label: 'Monitoring',
+      href: privatePath('monitoring'),
+      current: current === 'monitoring' ? 'page' as const : undefined,
+      icon: <ActivityIcon className="pen-settings-nav-icon" />,
+    },
+    {
+      label: 'Emergency contacts',
+      href: privatePath('emergency-contacts'),
+      current: current === 'emergency-contacts' ? 'page' as const : undefined,
+      icon: <ContactRoundIcon className="pen-settings-nav-icon" />,
+    },
+    {
+      label: 'Privacy',
+      href: privatePath('privacy'),
+      current: current === 'privacy' ? 'page' as const : undefined,
+      icon: <ShieldIcon className="pen-settings-nav-icon" />,
+    },
+    {
+      label: 'Connections',
+      href: privatePath('connections'),
+      current: current === 'connections' || current === 'chat-connection' || current === 'chat' ? 'page' as const : undefined,
+      icon: <Link2Icon className="pen-settings-nav-icon" />,
+    },
+  ];
+}
 
 export function AnalysisNavigation({ current }: { current: AnalysisDestination }) {
   return <nav className="analysis-navigation" aria-label="Analysis">
@@ -35,19 +77,34 @@ export function DriverNavigation({ current }: { current: 'dashboard' | Workspace
   </nav>;
 }
 
-function SettingsLinks({ current }: { current: Exclude<Section, WorkspaceSection> }) {
-  return <nav aria-label="Settings">
-    <Link href={privatePath('profile')} prefetch={false}
-      aria-current={current === 'profile' ? 'page' : undefined}>Profile</Link>
-    <Link href={privatePath('monitoring')} prefetch={false}
-      aria-current={current === 'monitoring' ? 'page' : undefined}>Monitoring</Link>
-    <Link href={privatePath('emergency-contacts')} prefetch={false}
-      aria-current={current === 'emergency-contacts' ? 'page' : undefined}>Emergency contacts</Link>
-    <Link href={privatePath('privacy')} prefetch={false}
-      aria-current={current === 'privacy' ? 'page' : undefined}>Privacy</Link>
-    <Link href={privatePath('connections')} prefetch={false}
-      aria-current={current === 'connections' || current === 'chat-connection' || current === 'chat' ? 'page' : undefined}>Connections</Link>
-  </nav>;
+function SettingsSidebar({ current }: { current: SettingsSection }) {
+  return <div className="settings-navigation">
+    <span className="pen-settings-rail-title" aria-hidden="true">Settings</span>
+    <nav aria-label="Settings">
+      <AnimatedTabs label="Settings destinations" className="pen-settings-tabs" links={settingsItems(current)} />
+    </nav>
+  </div>;
+}
+
+function SettingsMobileSelector({ current, label }: { current: SettingsSection; label: string }) {
+  return <details className="settings-selector">
+    <summary className="pen-settings-selector-summary">
+      <Settings2Icon className="pen-settings-nav-icon" />
+      <span className="pen-settings-selector-label">Settings</span>
+      <span className="pen-settings-selector-current">{label}</span>
+      <ChevronDownIcon className="pen-settings-selector-chevron" />
+    </summary>
+    <div className="pen-settings-selector-panel">
+      <nav aria-label="Settings">
+        {settingsItems(current).map(item => (
+          <Link key={item.href} href={item.href} prefetch={false} aria-current={item.current}>
+            {item.icon}
+            <span>{item.label}</span>
+          </Link>
+        ))}
+      </nav>
+    </div>
+  </details>;
 }
 
 // D24 opens from an external client, so it carries only the compact identity header from sign-in.
@@ -68,25 +125,27 @@ export function SettingsLayout({ current, heading, children, title = privateTitl
 }) {
   const workspace = current === 'sessions' || current === 'clips' || current === 'analysis' || current === 'overview'
     || current === 'reports' || current === 'report' || current === 'mcp-authorize';
-  const selectorLabel = privateTitles[current === 'chat-connection' || current === 'chat' ? 'connections' : current];
+  const selectorLabel = current === 'monitoring' ? 'Monitoring'
+    : privateTitles[current === 'chat-connection' || current === 'chat' ? 'connections' : current];
   const compact = current === 'mcp-authorize';
+  const penSettings = penSettingsSections.has(current);
+  const layoutClass = current === 'overview' ? 'driver-layout driver-layout-overview'
+    : current === 'analysis' ? 'driver-layout driver-layout-analysis'
+      : !workspace ? `driver-layout pen-settings-layout${penSettings ? ' pen-settings-page rafiq-theme' : ''}`
+        : 'driver-layout';
   return <>
     {compact ? <CompactIdentityHeader accountEmail={accountEmail} /> : <>
       <a className="driver-skip" href="#driver-content">Skip to content</a>
       <DriverNavigation current={workspace ? current : 'settings'} />
     </>}
-    <div className={current === 'overview' ? 'driver-layout driver-layout-overview'
-      : current === 'analysis' ? 'driver-layout driver-layout-analysis' : 'driver-layout'}>
+    <div className={layoutClass} data-pen-section={!workspace ? current : undefined}>
       {!workspace && <>
-        <div className="settings-navigation"><SettingsLinks current={current} /></div>
-        <details className="settings-selector">
-          <summary>Settings · {selectorLabel}</summary>
-          <SettingsLinks current={current} />
-        </details>
+        <SettingsSidebar current={current} />
+        <SettingsMobileSelector current={current} label={selectorLabel} />
       </>}
       <div className="settings-content">
         {beforeHeading}
-        <h1 id="driver-content" ref={heading} tabIndex={-1}>{title}</h1>
+        <h1 id="driver-content" ref={heading} tabIndex={-1}>{penSettings ? <BlurText>{title}</BlurText> : title}</h1>
         {children}
       </div>
     </div>
