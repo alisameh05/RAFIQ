@@ -8,6 +8,7 @@ import httpx
 import pytest
 from sqlalchemy import text
 
+from fixture.database import engine_for
 from test_accounts import ACCOUNT, CALLBACK, accounts, published_conditions, sign_delivery
 from test_clips import CLIPS, admitted_session, clip_registration, enable_recording, padded_webm, register_incident
 from test_sessions import SESSIONS, admitted_driver, start_body
@@ -51,6 +52,40 @@ def test_delete_scopes_are_durable_and_owner_bound(accounts, published_condition
     assert client.get(ACCOUNT + "/deletion", headers=driver).json() == first.json()
     assert client.delete(ACCOUNT, headers=driver).json() == first.json()
     assert client.get(f"{SESSIONS}/{survivor}", headers=other).status_code == 200
+
+
+def test_account_deletion_withdraws_the_registered_email_from_staff_lookup(accounts, published_conditions):
+    """A returning driver reuses an email while the deleted account still awaits its purge."""
+    from fixture.lifecycle_operator import begin_recovery, reopen_reads, replay_batch
+
+    client, identity, _ = accounts
+    operator = published_conditions
+    email = f"returning-{uuid4().hex}@example.net"
+    _, deleted_headers = identity(email=email)
+    deleted = client.get(ACCOUNT, headers=deleted_headers).json()["accountId"]
+    assert client.delete(ACCOUNT, headers=deleted_headers).status_code == 202
+    _, returning_headers = identity(email=email)
+    returning = client.get(ACCOUNT, headers=returning_headers).json()["accountId"]
+
+    def staff_matches():
+        with engine_for("admin_support").connect() as connection:
+            return [str(account) for account in connection.execute(text("""
+                SELECT account_id FROM rafiq_fixture.m01_support_accounts WHERE lower(registered_email) = :email
+            """), {"email": email}).scalars()]
+
+    assert staff_matches() == [returning]
+
+    # A snapshot taken before the deletion brings the email back until the journal replays.
+    with operator.begin() as connection:
+        connection.execute(text("""
+            UPDATE rafiq_fixture.driver_accounts SET registered_email = :email, email_verified = true WHERE id = :id
+        """), {"email": email, "id": deleted})
+    begin_recovery(operator)
+    while replay_batch(operator):
+        pass
+    reopen_reads(operator)
+    assert staff_matches() == [returning]
+
 
 def test_restore_replays_after_interruption_and_retries_active_purge(accounts, published_conditions, tmp_path):
     """A separate synthetic snapshot restores actual clip bytes while the journal stays current."""

@@ -296,3 +296,28 @@ def read_analysis(connection: Connection, owner: UUID, session_id: UUID):
     if legacy:
         return scoped_response(legacy, session)
     return {"state": "unavailable", "reason": "Stored analytics do not match this session.", "result": None}
+
+
+def resolve_analytics_states(connection: Connection, owner: UUID, session_rows) -> list[str]:
+    """Effective analyticsState per row from durable jobs, keeping the stored state of sessions without one.
+
+    One query covers the page because callers hold the driver's identity lock. A ready job wins
+    over a newer one, since an upgrade keeps showing the earlier result until it completes.
+    """
+    ended = [row for row in session_rows if row["state"] == "ended" and row["finalization_fingerprint"]]
+    jobs = {}
+    if ended:
+        jobs = {job["session_id"]: job for job in connection.execute(text(f"""
+            SELECT DISTINCT ON (session_id) {JOB_FIELDS} FROM rafiq_fixture.session_analysis_jobs
+            WHERE driver_id = :owner AND authority_revision = :authority
+              AND (session_id, source_finalization) IN (
+                  SELECT * FROM unnest(CAST(:sessions AS uuid[]), CAST(:finalizations AS text[]))
+              )
+            ORDER BY session_id, (state = 'ready') DESC, updated_at DESC, id DESC
+        """), {"owner": owner, "authority": authority_revision(connection),
+               "sessions": [row["id"] for row in ended],
+               "finalizations": [row["finalization_fingerprint"] for row in ended]}).mappings()}
+    return [
+        scoped_response(jobs[row["id"]], row)["state"] if row["id"] in jobs else row["analytics_state"]
+        for row in session_rows
+    ]

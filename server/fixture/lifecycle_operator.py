@@ -14,9 +14,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from fixture.admin_audit import purge_expired_admin_audit, scrub_admin_audit_driver
 from fixture.adoption import scrub_adoption_driver, scrub_adoption_session
 from fixture.chat_connections import clear_owner_chat_records
-from fixture.data_lifecycle import RECOVERY_LOCK, SESSION_RETENTION
+from fixture.data_lifecycle import RECOVERY_LOCK, SESSION_RETENTION, withdraw_registered_email
 from fixture.database import (
     ADMIN_AUDIT_SCHEMA_REVISIONS,
+    ADMIN_SUPPORT_SCHEMA_REVISIONS,
     ADOPTION_SCHEMA_REVISIONS,
     CHAT_CONNECTIONS_SCHEMA_REVISIONS,
     DATA_LIFECYCLE_SCHEMA_REVISIONS, EMAIL_ONLY_EMERGENCY_SCHEMA_REVISIONS,
@@ -87,6 +88,8 @@ def replay_event(connection, event):
             WHERE id = CAST(:reference AS uuid) AND driver_id = :owner_id
         """), params)
     elif kind == "account":
+        if schema_revision(connection, "migrate") in ADMIN_SUPPORT_SCHEMA_REVISIONS:
+            withdraw_registered_email(connection, event["owner_id"])
         if schema_revision(connection, "migrate") in CHAT_CONNECTIONS_SCHEMA_REVISIONS:
             clear_owner_chat_records(connection, event["owner_id"])
         if schema_revision(connection, "migrate") in ADOPTION_SCHEMA_REVISIONS:
