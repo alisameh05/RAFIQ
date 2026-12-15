@@ -1,7 +1,6 @@
 """Request-scoped authority and ordered synthetic contact attempts."""
 
 import json
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -15,6 +14,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import text
 
 from fixture.clips import register_incident
+from fixture.data_lifecycle import session_eligibility
 from fixture.database import EMERGENCY_REVIEW_SCHEMA_REVISIONS, schema_revision
 from fixture.emergency_contacts import Channel, active_contacts, contact_response, location_sharing_allowed, qualification
 from fixture.resend_alert import LOCATION_UNAVAILABLE, ResendAlert, ResendRejected, alert_message
@@ -24,10 +24,6 @@ CANCELLATION_WINDOW = timedelta(seconds=15)
 SEQUENCE_LIFETIME = timedelta(seconds=120)
 CHALLENGE_LIFETIME = timedelta(seconds=2)
 OBSERVATION_AGE = timedelta(seconds=1)
-# local-live only: cloud Supabase and Clerk add seconds per request, so the approved local-live
-# windows may widen these limits up to the caps. Every other mode keeps the protocol limits above.
-LOCAL_LIVE_CHALLENGE_CAP = timedelta(seconds=15)
-LOCAL_LIVE_OBSERVATION_CAP = timedelta(seconds=10)
 LOCATION_LIFETIME = timedelta(hours=24)
 CHANNEL_UPDATE_LOCK = 57044090
 
@@ -39,32 +35,24 @@ class SyntheticRecipient(Protocol):
     def send(self, *, attempt_id: UUID, session_id: UUID, channel: Channel, destination: str, message: str) -> None: ...
 
 
-def _window(env: Mapping[str, str], name: str, floor: timedelta, cap: timedelta) -> timedelta:
-    raw = (env.get(name) or "").strip()
-    if not raw:
-        return floor
-    try:
-        seconds = float(raw)
-    except ValueError:
-        raise ValueError(f"{name} must be a number of seconds") from None
-    if not math.isfinite(seconds) or not floor.total_seconds() <= seconds <= cap.total_seconds():
-        raise ValueError(f"{name} must be between {floor.total_seconds():g} and {cap.total_seconds():g} seconds")
-    return timedelta(seconds=seconds)
-
-
-def dispatch_windows(recipient: SyntheticRecipient) -> tuple[timedelta, timedelta]:
-    """Challenge lifetime and observation age; only the local-live recipient can widen them."""
+def dispatch_windows(recipient: SyntheticRecipient) -> tuple[timedelta, timedelta | None]:
+    """Challenge lifetime and observation age; local-live bounds dispatch by sequence lifetime instead."""
     return (getattr(recipient, "challenge_lifetime", CHALLENGE_LIFETIME),
             getattr(recipient, "observation_age", OBSERVATION_AGE))
 
 
 @dataclass(frozen=True)
 class LiveEmergencyRecipient:
-    """Real-clock recipient policy that restricts live Resend sends to approved test addresses."""
+    """Real-clock recipient policy that restricts live Resend sends to approved test addresses.
+
+    In local-live, once the 15-second cancellation window elapses, cloud latency must not block an
+    eligible emergency email: challenges remain valid for the sequence lifetime and the 8-second
+    observation-age cutoff is not enforced. Non-local-live modes keep the 2-second / 1-second limits.
+    """
 
     allowed_recipients: frozenset[str]
-    challenge_lifetime: timedelta = CHALLENGE_LIFETIME
-    observation_age: timedelta = OBSERVATION_AGE
+    challenge_lifetime: timedelta = SEQUENCE_LIFETIME
+    observation_age: timedelta | None = None
 
     @classmethod
     def from_environment(cls, env: Mapping[str, str]) -> "LiveEmergencyRecipient":
@@ -72,10 +60,8 @@ class LiveEmergencyRecipient:
         allowed = frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
         return cls(
             allowed_recipients=allowed,
-            challenge_lifetime=_window(env, "RAFIQ_EMERGENCY_CHALLENGE_SECONDS", CHALLENGE_LIFETIME,
-                                       LOCAL_LIVE_CHALLENGE_CAP),
-            observation_age=_window(env, "RAFIQ_EMERGENCY_OBSERVATION_SECONDS", OBSERVATION_AGE,
-                                    LOCAL_LIVE_OBSERVATION_CAP),
+            challenge_lifetime=SEQUENCE_LIFETIME,
+            observation_age=None,
         )
 
     def allows_driver(self, owner: UUID) -> bool:
@@ -164,15 +150,21 @@ def admit_dispatch(connection, session_id: UUID, clerk_session: str) -> None:
 
 
 def require_active_tab(connection, owner: UUID, session_id: UUID, clerk_session: str, tab_id: UUID):
-    session = owned_session(connection, owner, session_id, for_write=True)
-    if (session["state"] != "active" or session["monitoring_tab_id"] != tab_id
-            or session["readiness"].get("operatingMode") != "supervised"
-            or session["readiness"].get("supervisorDelegated") is not True):
-        raise withheld()
-    admission = connection.execute(text("""
-        SELECT clerk_session_digest FROM rafiq_fixture.emergency_admissions WHERE session_id = :session
-    """), {"session": session_id}).scalar_one_or_none()
-    if admission != digest(clerk_session):
+    row = connection.execute(text(f"""
+        SELECT sessions.state, sessions.monitoring_tab_id, sessions.readiness,
+               admissions.clerk_session_digest
+        FROM rafiq_fixture.sessions AS sessions
+        LEFT JOIN rafiq_fixture.emergency_admissions AS admissions
+            ON admissions.session_id = sessions.id
+        WHERE sessions.id = :id AND sessions.driver_id = :owner AND {session_eligibility("sessions")}
+        FOR NO KEY UPDATE OF sessions
+    """), {"id": session_id, "owner": owner}).mappings().one_or_none()
+    if row is None:
+        raise SessionProblem(404, "resource_unavailable", "Session unavailable")
+    if (row["state"] != "active" or row["monitoring_tab_id"] != tab_id
+            or row["readiness"].get("operatingMode") != "supervised"
+            or row["readiness"].get("supervisorDelegated") is not True
+            or row["clerk_session_digest"] != digest(clerk_session)):
         raise withheld()
 
 
@@ -211,11 +203,81 @@ def sequence_attempts(connection, params):
     """), params).mappings().all()
 
 
+def _parse_datetime(value):
+    if value is None or isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(value)
+
+
+def _parse_uuid(value):
+    if value is None or isinstance(value, UUID):
+        return value
+    return UUID(value)
+
+
+def _sequence_snapshot(connection, owner: UUID, params):
+    """Acquire CHANNEL_UPDATE_LOCK and read sequence, channel qualification (with xmin),
+    active contacts and attempts in a single round trip."""
+    return connection.execute(text("""
+        WITH _ch_lock AS MATERIALIZED (
+            SELECT pg_advisory_xact_lock_shared(:channel_lock) AS _lock
+        )
+        SELECT
+            (SELECT row_to_json(s) FROM (
+                SELECT id, started_at, invalidated_at, closed_at, targets
+                FROM rafiq_fixture.emergency_sequences
+                WHERE session_id = :session AND id = :sequence
+            ) s) AS seq,
+            (SELECT json_agg(q) FROM (
+                SELECT channel, status, xmin::text AS stamp
+                FROM rafiq_fixture.emergency_channel_qualification
+            ) q) AS qual,
+            (SELECT json_agg(c ORDER BY c.position) FROM (
+                SELECT id, position, name, email, destination_version
+                FROM rafiq_fixture.emergency_contacts
+                WHERE driver_id = :owner AND position IS NOT NULL
+            ) c) AS contacts,
+            (SELECT json_agg(row_to_json(a) ORDER BY a.contact_order, a.channel)
+             FROM rafiq_fixture.emergency_attempts a
+             WHERE a.session_id = :session AND a.sequence_id = :sequence) AS attempts
+        FROM _ch_lock
+    """), {**params, "owner": owner, "channel_lock": CHANNEL_UPDATE_LOCK}).mappings().one()
+
+
+def _normalize_attempt(row: dict) -> dict:
+    return {
+        **row,
+        "id": _parse_uuid(row["id"]),
+        "claimed_at": _parse_datetime(row.get("claimed_at")),
+        "accepted_at": _parse_datetime(row.get("accepted_at")),
+        "resend_rejected_at": _parse_datetime(row.get("resend_rejected_at")),
+        "terminal_at": _parse_datetime(row.get("terminal_at")),
+    }
+
+
+def _live_channels(snapshot, recipient: SyntheticRecipient) -> tuple[list[EligibleChannel], list[dict]]:
+    qual_rows = snapshot["qual"] or []
+    statuses = {"email": next((row["status"] for row in qual_rows if row["channel"] == "email"), "unavailable")}
+    live = []
+    for raw in snapshot["contacts"] or []:
+        contact = contact_response(raw, statuses)
+        for channel in contact.channels:
+            destination = contact.email
+            if channel.status == "eligible" and destination and recipient.accepts(channel.channel, destination):
+                live.append(EligibleChannel(contact.contactId, contact.destinationVersion,
+                                            channel.channel, raw["position"], destination))
+    return live, qual_rows
+
+
 def sequence_status(connection, owner: UUID, params, recipient: SyntheticRecipient) -> dict:
     now = recipient.now()
-    sequence = sequence_row(connection, params)
-    deadline = sequence["started_at"] + SEQUENCE_LIFETIME
-    rows = sequence_attempts(connection, params)
+    snapshot = _sequence_snapshot(connection, owner, params)
+    sequence = snapshot["seq"]
+    if sequence is None:
+        raise missing()
+    started_at = _parse_datetime(sequence["started_at"])
+    deadline = started_at + SEQUENCE_LIFETIME
+    rows = [_normalize_attempt(row) for row in (snapshot["attempts"] or [])]
     state = "active"
     next_target = None
     if now >= deadline:
@@ -224,8 +286,8 @@ def sequence_status(connection, owner: UUID, params, recipient: SyntheticRecipie
         state = "canceled"
     elif sequence["closed_at"] is not None:
         state = "closed"
-    elif now >= sequence["started_at"] + CANCELLATION_WINDOW:
-        live = eligible_channels(connection, owner, recipient)
+    elif now >= started_at + CANCELLATION_WINDOW:
+        live, _ = _live_channels(snapshot, recipient)
         plan = sequence["targets"] if sequence["targets"] is not None else [entry.reference() for entry in live]
         outstanding, waiting = current_contact(plan, rows)
         live_targets = [entry.reference() for entry in live]
@@ -233,7 +295,7 @@ def sequence_status(connection, owner: UUID, params, recipient: SyntheticRecipie
         if not waiting and next_target is None:
             state = "closed"
     return {
-        "sequenceId": sequence["id"], "countdownStartedAt": sequence["started_at"],
+        "sequenceId": _parse_uuid(sequence["id"]), "countdownStartedAt": started_at,
         "deadline": deadline, "checkedAt": now, "state": state, "nextTarget": next_target,
         "attempts": [attempt_status(attempt, deadline, now) for attempt in rows],
     }
@@ -368,14 +430,17 @@ def current_contact(plan, rows):
 
 def check_target(connection, owner: UUID, params, target: Target, recipient: SyntheticRecipient,
                  claimed_attempt: UUID | None = None):
-    seq = sequence_row(connection, params)
-    start = seq["started_at"]
+    snapshot = _sequence_snapshot(connection, owner, params)
+    seq = snapshot["seq"]
+    if seq is None:
+        raise missing()
+    start = _parse_datetime(seq["started_at"])
     if (target.countdownStartedAt != start or seq["invalidated_at"] is not None or seq["closed_at"] is not None
             or not start + CANCELLATION_WINDOW <= recipient.now() < start + SEQUENCE_LIFETIME):
         raise withheld()
-    live = eligible_channels(connection, owner, recipient)
+    live, qual_rows = _live_channels(snapshot, recipient)
     plan = seq["targets"] if seq["targets"] is not None else [entry.reference() for entry in live]
-    rows = sequence_attempts(connection, params)
+    rows = [_normalize_attempt(row) for row in (snapshot["attempts"] or [])]
     if claimed_attempt is not None:
         own_claim = next((row for row in rows if row["id"] == claimed_attempt), None)
         if (own_claim is None or own_claim["accepted_at"] is not None or own_claim["terminal_state"] is not None
@@ -389,11 +454,9 @@ def check_target(connection, owner: UUID, params, target: Target, recipient: Syn
     if choice is None:
         raise withheld()
     # Row transaction IDs change even when eligibility is withdrawn and then granted again.
-    stamp = connection.execute(text("""
-        SELECT q.xmin::text
-        FROM rafiq_fixture.emergency_channel_qualification q
-        WHERE q.channel = :channel
-    """), {"channel": target.channel}).scalar_one()
+    stamp = next((row["stamp"] for row in qual_rows if row["channel"] == target.channel), None)
+    if stamp is None:
+        raise withheld()
     return choice, start, stamp, plan
 
 
@@ -420,9 +483,11 @@ def prepare(connection, owner: UUID, params, target: Target, recipient: Syntheti
 
 def check_observation(confirmation: Confirmation, now: datetime, recipient: SyntheticRecipient) -> None:
     _, observation_age = dispatch_windows(recipient)
+    age = now - confirmation.observedAt
     if (not (confirmation.usableCamera and confirmation.qualifyingDrowsiness
              and confirmation.supervisorAuthorized and confirmation.uncanceled)
-            or not timedelta(0) <= now - confirmation.observedAt <= observation_age):
+            or age < timedelta(0)
+            or (observation_age is not None and age > observation_age)):
         raise withheld()
 
 
@@ -443,22 +508,30 @@ def claim(connection, owner: UUID, params, confirmation: Confirmation, recipient
            "stamp": stamp, "now": now}).scalar_one_or_none()
     if expires is None:
         raise withheld()
-    connection.execute(text("""
-        UPDATE rafiq_fixture.emergency_sequences SET targets = CAST(:plan AS jsonb)
-        WHERE session_id = :session AND id = :sequence AND targets IS NULL
-    """), {**params, "plan": json.dumps(plan)})
     attempt_id = uuid4()
-    connection.execute(text("""
-        INSERT INTO rafiq_fixture.emergency_attempts
-            (id, session_id, sequence_id, contact_id, channel, contact_order, claimed_at)
-        VALUES (:id, :session, :sequence, :contact, :channel, :position, :now)
-    """), {**params, "id": attempt_id, "contact": target.contactId, "channel": target.channel,
-           "position": choice.order, "now": now})
     if uses_resend:
         connection.execute(text("""
-            UPDATE rafiq_fixture.emergency_attempts SET uses_resend = true WHERE id = :id
-        """), {"id": attempt_id})
-    return attempt_id, expires, stamp
+            WITH _plan AS (
+                UPDATE rafiq_fixture.emergency_sequences SET targets = CAST(:plan AS jsonb)
+                WHERE session_id = :session AND id = :sequence AND targets IS NULL
+            )
+            INSERT INTO rafiq_fixture.emergency_attempts
+                (id, session_id, sequence_id, contact_id, channel, contact_order, claimed_at, uses_resend)
+            VALUES (:id, :session, :sequence, :contact, :channel, :position, :now, true)
+        """), {**params, "plan": json.dumps(plan), "id": attempt_id, "contact": target.contactId,
+               "channel": target.channel, "position": choice.order, "now": now})
+    else:
+        connection.execute(text("""
+            WITH _plan AS (
+                UPDATE rafiq_fixture.emergency_sequences SET targets = CAST(:plan AS jsonb)
+                WHERE session_id = :session AND id = :sequence AND targets IS NULL
+            )
+            INSERT INTO rafiq_fixture.emergency_attempts
+                (id, session_id, sequence_id, contact_id, channel, contact_order, claimed_at)
+            VALUES (:id, :session, :sequence, :contact, :channel, :position, :now)
+        """), {**params, "plan": json.dumps(plan), "id": attempt_id, "contact": target.contactId,
+               "channel": target.channel, "position": choice.order, "now": now})
+    return attempt_id, expires, stamp, now
 
 
 def dispatch(connection, owner: UUID, params, confirmation: Confirmation, attempt_id: UUID,
@@ -505,12 +578,14 @@ def dispatch(connection, owner: UUID, params, confirmation: Confirmation, attemp
         # The transport outcome is unknown. Leave the durable claim in place.
         raise SessionProblem(503, "emergency_outcome_unconfirmed", "Check the saved contact attempt") from None
     if message_id is not None:
-        connection.execute(text("""
-            UPDATE rafiq_fixture.emergency_attempts SET resend_message_id = :message
-            WHERE id = :id
-        """), {"id": attempt_id, "message": message_id})
-    attempt = connection.execute(text("""
-        UPDATE rafiq_fixture.emergency_attempts SET accepted_at = LEAST(accepted_at, :now)
-        WHERE id = :id RETURNING *
-    """), {"id": attempt_id, "now": recipient.now()}).mappings().one()
+        attempt = connection.execute(text("""
+            UPDATE rafiq_fixture.emergency_attempts
+            SET resend_message_id = :message, accepted_at = LEAST(accepted_at, :now)
+            WHERE id = :id RETURNING *
+        """), {"id": attempt_id, "message": message_id, "now": recipient.now()}).mappings().one()
+    else:
+        attempt = connection.execute(text("""
+            UPDATE rafiq_fixture.emergency_attempts SET accepted_at = LEAST(accepted_at, :now)
+            WHERE id = :id RETURNING *
+        """), {"id": attempt_id, "now": recipient.now()}).mappings().one()
     return attempt_status(attempt, started + SEQUENCE_LIFETIME, recipient.now())

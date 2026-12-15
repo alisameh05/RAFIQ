@@ -203,9 +203,7 @@ function SignupForm({ signUp, googleOrigin, appleOrigin }: SocialOrigins & { sig
             moveFocus('heading');
             return;
           }
-          const url = decorateUrl('/account?verified=1');
-          if (url.startsWith('http')) window.location.assign(url);
-          else router.replace(url);
+          window.location.assign(decorateUrl('/account?verified=1'));
         },
       }).catch(() => ({ error: true }));
       if (activationError) {

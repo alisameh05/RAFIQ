@@ -18,7 +18,7 @@ from sqlalchemy import text
 from fixture.accounts import AccountSettings, create_account_app, from_environment
 from fixture.database import database_role, engine_for
 from fixture.emergency_dispatch import (
-    CHALLENGE_LIFETIME, OBSERVATION_AGE, Confirmation, LiveEmergencyRecipient, check_observation,
+    CHALLENGE_LIFETIME, OBSERVATION_AGE, SEQUENCE_LIFETIME, Confirmation, LiveEmergencyRecipient, check_observation,
 )
 from fixture.sessions import SessionProblem
 from fixture.emergency_receipts import ResendChannel
@@ -159,33 +159,20 @@ def test_live_emergency_recipient_enforces_approved_test_allowlist():
     assert recipient.accepts("email", "unapproved@example.net") is False
 
 
-def test_live_emergency_windows_default_to_the_protocol_limits():
+def test_live_emergency_windows_ignore_the_8s_observation_limit_and_use_sequence_lifetime():
+    assert CHALLENGE_LIFETIME == timedelta(seconds=2)
+    assert OBSERVATION_AGE == timedelta(seconds=1)
     recipient = LiveEmergencyRecipient.from_environment({})
-    assert recipient.challenge_lifetime == CHALLENGE_LIFETIME == timedelta(seconds=2)
-    assert recipient.observation_age == OBSERVATION_AGE == timedelta(seconds=1)
+    assert recipient.challenge_lifetime == SEQUENCE_LIFETIME == timedelta(seconds=120)
+    assert recipient.observation_age is None
 
-
-def test_live_emergency_windows_accept_bounded_local_live_values():
-    recipient = LiveEmergencyRecipient.from_environment({
+    # Legacy env vars in .env.local must not re-impose the old 8s/10s cutoff in local-live.
+    legacy_env = LiveEmergencyRecipient.from_environment({
         "RAFIQ_EMERGENCY_CHALLENGE_SECONDS": "10",
         "RAFIQ_EMERGENCY_OBSERVATION_SECONDS": "8",
     })
-    assert recipient.challenge_lifetime == timedelta(seconds=10)
-    assert recipient.observation_age == timedelta(seconds=8)
-
-
-@pytest.mark.parametrize("name, value", [
-    ("RAFIQ_EMERGENCY_CHALLENGE_SECONDS", "1"),
-    ("RAFIQ_EMERGENCY_CHALLENGE_SECONDS", "16"),
-    ("RAFIQ_EMERGENCY_CHALLENGE_SECONDS", "ten"),
-    ("RAFIQ_EMERGENCY_OBSERVATION_SECONDS", "0.5"),
-    ("RAFIQ_EMERGENCY_OBSERVATION_SECONDS", "11"),
-    ("RAFIQ_EMERGENCY_OBSERVATION_SECONDS", "nan"),
-    ("RAFIQ_EMERGENCY_OBSERVATION_SECONDS", "inf"),
-])
-def test_live_emergency_windows_fail_closed_outside_bounds(name, value):
-    with pytest.raises(ValueError):
-        LiveEmergencyRecipient.from_environment({name: value})
+    assert legacy_env.challenge_lifetime == SEQUENCE_LIFETIME
+    assert legacy_env.observation_age is None
 
 
 def _confirmation(observed_at: datetime) -> Confirmation:
@@ -197,15 +184,25 @@ def _confirmation(observed_at: datetime) -> Confirmation:
     )
 
 
-def test_observation_age_uses_the_recipient_window():
+def test_observation_age_does_not_block_local_live_but_non_local_keeps_1s_limit():
+    class ProtocolRecipient:
+        pass
+
     now = datetime.now(timezone.utc)
-    stale = _confirmation(now - timedelta(seconds=3))
+    aged = _confirmation(now - timedelta(seconds=25))
+    # Non-local-live recipients keep the strict 1-second protocol observation limit.
     with pytest.raises(SessionProblem):
-        check_observation(stale, now, LiveEmergencyRecipient.from_environment({}))
-    widened = LiveEmergencyRecipient.from_environment({"RAFIQ_EMERGENCY_OBSERVATION_SECONDS": "8"})
-    check_observation(stale, now, widened)
+        check_observation(aged, now, ProtocolRecipient())  # type: ignore[arg-type]
+
+    # local-live does not withhold an eligible alert on observation age after slow cloud round trips.
+    live = LiveEmergencyRecipient.from_environment({"RAFIQ_RESEND_ALLOWED_RECIPIENTS": "supervisor@example.net"})
+    check_observation(aged, now, live)
+    # Future timestamps and false qualification flags are still refused.
     with pytest.raises(SessionProblem):
-        check_observation(_confirmation(now + timedelta(seconds=1)), now, widened)
+        check_observation(_confirmation(now + timedelta(seconds=1)), now, live)
+    canceled = _confirmation(now - timedelta(seconds=2)).model_copy(update={"uncanceled": False})
+    with pytest.raises(SessionProblem):
+        check_observation(canceled, now, live)
 
 
 def test_from_environment_rejects_incomplete_local_live_storage_or_resend_config(monkeypatch):
@@ -767,3 +764,68 @@ def test_local_live_ends_an_abandoned_transaction_that_holds_a_drivers_lock(monk
     finally:
         abandoned.dispose()
         waiting.dispose()
+
+
+def test_verified_identity_fetches_clerk_session_and_user_in_parallel():
+    from threading import Barrier
+    from fixture.accounts import verified_identity
+
+    private_key, public_pem = _rsa_pair()
+    settings = AccountSettings.from_environment({
+        "RAFIQ_MODE": "local-live",
+        "RAFIQ_WEB_ORIGIN": LOCAL_WEB,
+        "CLERK_ISSUER": CLERK_DEV_ISSUER,
+        "CLERK_JWT_KEY": public_pem,
+        "CLERK_SECRET_KEY": "sk_test_parallel_check",
+        "RAFIQ_CONTROLLED_USE_VERSION": "controlled-use-1",
+    })
+    subject = f"user_{uuid4().hex}"
+    sid = f"sess_{uuid4().hex}"
+    now = int(time())
+    token = jwt.encode({
+        "iss": CLERK_DEV_ISSUER, "azp": LOCAL_WEB, "sub": subject, "sid": sid,
+        "iat": now, "nbf": now - 1, "exp": now + 60,
+    }, private_key, algorithm="RS256")
+    # Both requests must be in flight together or the barrier times out.
+    both_in_flight = Barrier(2, timeout=2.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        both_in_flight.wait()
+        if request.url.path.endswith(f"/sessions/{sid}"):
+            return httpx.Response(200, json={"id": sid, "user_id": subject, "status": "active", "created_at": now * 1000})
+        if request.url.path.endswith(f"/users/{subject}"):
+            return httpx.Response(200, json={
+                "id": subject, "banned": False, "locked": False, "primary_email_address_id": "idn_1",
+                "email_addresses": [{"id": "idn_1", "email_address": "driver@example.net",
+                                     "verification": {"status": "verified"}}],
+            })
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="https://api.clerk.com/v1/") as clerk:
+        identity = verified_identity(f"Bearer {token}", settings, clerk)
+    assert identity.subject == subject
+    assert identity.email == "driver@example.net"
+
+
+def test_account_access_stays_within_round_trip_budget(accounts, published_conditions):
+    from sqlalchemy import event
+    from test_sessions import admitted_driver
+
+    client, identity, engine = accounts
+    driver, _ = admitted_driver(client, identity)
+    # Warm up driver account so this measures the steady-state path.
+    assert client.get("/api/v1/account", headers=driver).status_code == 200
+
+    statements = []
+
+    def count(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        statements.clear()
+        assert client.get("/api/v1/account", headers=driver).status_code == 200
+        # Existing driver account check must stay at <= 3 SQL round trips (was 13).
+        assert len(statements) <= 3, f"Expected <= 3 statements for GET /account, got {len(statements)}"
+    finally:
+        event.remove(engine, "before_cursor_execute", count)

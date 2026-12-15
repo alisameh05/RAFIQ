@@ -50,9 +50,9 @@ test('local-live sends the other loopback name to the origin that the API accept
 
 test('emergency confirmation keeps the 2-second protocol timeout except in local-live', () => {
   expect(confirmationTimeoutMs(false)).toBe(2_000);
-  expect(confirmationTimeoutMs(true)).toBe(10_000);
+  expect(confirmationTimeoutMs(true)).toBe(20_000);
   expect(attemptTimeoutMs(false)).toBe(7_000);
-  expect(attemptTimeoutMs(true)).toBe(15_000);
+  expect(attemptTimeoutMs(true)).toBe(45_000);
 });
 
 test('a slow live emergency attempt keeps its own deadline instead of the default one', async () => {

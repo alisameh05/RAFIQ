@@ -1,5 +1,6 @@
 """Authenticated HTTP entry points for the isolated emergency fixture."""
 
+from datetime import datetime
 import logging
 from typing import Annotated
 from uuid import UUID
@@ -18,11 +19,25 @@ from fixture.resend_alert import ResendAlert
 from fixture.sessions import SessionProblem
 
 
-def project_attempt(connection, attempt_id: UUID) -> None:
+def project_attempt(connection, attempt_id: UUID, *, claimed_at: datetime | None = None,
+                    outcome: tuple[str, datetime] | None = None) -> None:
     """Project a live Resend attempt's recorded transitions into A04 delivery counts.
 
     Stable event IDs make repeat projections no-ops. Projection never fails the dispatch.
     """
+    if claimed_at is not None:
+        if outcome is not None:
+            state, occurred_at = outcome
+            project_emergency_delivery(
+                connection, "api", event_id=f"dispatch:{attempt_id}:{state}", attempt_id=attempt_id,
+                created_at=claimed_at, state=state, occurred_at=occurred_at,
+            )
+        else:
+            project_emergency_delivery(
+                connection, "api", event_id=f"dispatch:{attempt_id}:pending", attempt_id=attempt_id,
+                created_at=claimed_at, state="pending", occurred_at=claimed_at,
+            )
+        return
     try:
         with connection.begin_nested():
             attempt = connection.execute(text("""
@@ -89,17 +104,18 @@ def register(app, access, recipient: dispatch.SyntheticRecipient, receipts: Synt
             if disconnected():
                 raise dispatch.withheld()
             params = dispatch.sequence_parameters(ref, proof.target.sequenceId)
-            attempt_id, expires, stamp = dispatch.claim(
+            attempt_id, expires, stamp, claimed_at = dispatch.claim(
                 connection, owner["id"], params, proof, recipient, uses_resend=email is not None,
             )
             if email is not None:
-                project_attempt(connection, attempt_id)
+                project_attempt(connection, attempt_id, claimed_at=claimed_at)
 
         with access(request, authorization, session_id, tab_id) as (connection, owner, _):
             result = dispatch.dispatch(connection, owner["id"], params, proof, attempt_id, expires, stamp,
                                        owner["display_name"], recipient, disconnected, email)
-            if email is not None:
-                project_attempt(connection, attempt_id)
+            if email is not None and result["state"] in ("accepted", "failed"):
+                project_attempt(connection, attempt_id, claimed_at=claimed_at,
+                                outcome=(result["state"], result["updatedAt"]))
             return result
 
     @router.get("/sequences/{sequence_id}", operation_id="getEmergencySequence")

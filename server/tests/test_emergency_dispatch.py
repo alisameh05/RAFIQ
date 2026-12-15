@@ -544,3 +544,25 @@ def test_confirmed_delivery_closes_progression_even_if_a_later_bounce_replaces_i
         **target, "contactId": fallback["contactId"], "destinationVersion": fallback["destinationVersion"],
     }).status_code == 409
     assert len(synthetic_recipient.deliveries) == 1
+
+
+def test_emergency_attempt_stays_within_sql_round_trip_budget(accounts, monitoring, synthetic_recipient):
+    from sqlalchemy import event
+
+    _, _, engine = accounts
+    client, driver, _, path, _, _ = monitoring
+    target = begin(monitoring, synthetic_recipient)
+    proof = confirm_request(monitoring, synthetic_recipient, target)
+    statements = []
+
+    def count(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        sent = client.post(path + "/attempts", headers=driver, json=proof)
+        assert sent.status_code == 202, sent.json()
+        # Claim + dispatch transactions must stay well below the old 45+ sequential round trips.
+        assert len(statements) <= 16, f"Expected <= 16 statements for POST /attempts, got {len(statements)}"
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
