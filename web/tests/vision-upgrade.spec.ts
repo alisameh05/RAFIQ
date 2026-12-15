@@ -605,6 +605,29 @@ test('D03 HUD renders live telemetry, audio alert toggle, and observation-loss r
   await expect(telemetry).toContainText('Normal');
 
   const audioButton = main.getByRole('button', { name: 'Enable audio alerts' });
+  // Sample the actual signal reaching the speakers, even in headless Chromium.
+  const signal = await page.evaluateHandle(() => {
+    const result = { peaks: 0 };
+    const connect = GainNode.prototype.connect;
+    GainNode.prototype.connect = function (this: GainNode, target: AudioNode) {
+      if (target === this.context.destination) {
+        const analyser = this.context.createAnalyser();
+        analyser.fftSize = 16384;
+        Reflect.apply(connect, this, [analyser]);
+        const samples = new Float32Array(analyser.fftSize);
+        const timer = setInterval(() => {
+          analyser.getFloatTimeDomainData(samples);
+          if (samples.some(value => Math.abs(value) > 0.005)) {
+            result.peaks++;
+            clearInterval(timer);
+          }
+        }, 20);
+        setTimeout(() => clearInterval(timer), 1500);
+      }
+      return Reflect.apply(connect, this, [target]);
+    } as typeof connect;
+    return result;
+  });
   await expect(audioButton).toHaveAttribute('aria-pressed', 'false');
   await audioButton.click();
   await expect(main.getByRole('button', { name: 'Mute audio alerts' })).toHaveAttribute('aria-pressed', 'true');
@@ -612,6 +635,13 @@ test('D03 HUD renders live telemetry, audio alert toggle, and observation-loss r
   await main.getByRole('button', { name: 'Synthetic drowsiness', exact: true }).click();
   await expect(telemetry).toHaveAttribute('data-driver-state', 'Drowsy', { timeout: 6_000 });
   await expect(main.locator('.live-status')).toContainText(/Warning: Drowsiness/);
+  await expect.poll(() => signal.evaluate(s => s.peaks)).toBeGreaterThan(0);
+  await main.getByRole('button', { name: 'Mute audio alerts' }).click();
+  await expect(main.locator('.live-status')).toContainText('Stronger warning', { timeout: 6000 });
+  expect(await signal.evaluate(s => s.peaks)).toBe(1);
+  const before = await signal.evaluate(s => s.peaks);
+  await audioButton.click();
+  await expect.poll(() => signal.evaluate(s => s.peaks), { timeout: 1000 }).toBeGreaterThan(before);
 
   await main.getByRole('button', { name: 'Synthetic feed loss', exact: true }).click();
   await expect(telemetry).toHaveAttribute('data-driver-state', 'Observation Lost');
