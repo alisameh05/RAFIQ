@@ -18,7 +18,7 @@ type ChoiceProps = {
 type TabsProps = ChoiceProps | { label: string; tabs: Tab[]; className?: string } | {
   label: string;
   className?: string;
-  links: { label: string; href: string; current?: 'page' | 'true'; icon?: ReactNode }[];
+  links: { label: string; href: string; accessibleName?: string; current?: 'page' | 'true'; icon?: ReactNode }[];
 };
 
 export function AnimatedTabs(props: TabsProps) {
@@ -36,7 +36,7 @@ export function AnimatedTabs(props: TabsProps) {
   </div>;
   // Page destinations keep native link behavior, including opening in another tab.
   if ('links' in props) return <div className={`${styles.tabs} ${props.className ?? ''}`.trim()}>
-    {props.links.map(link => <Link key={link.href} href={link.href} prefetch={false} aria-current={link.current}>
+    {props.links.map(link => <Link key={link.href} href={link.href} prefetch={false} aria-current={link.current} aria-label={link.accessibleName}>
       {link.current && <motion.span className={styles.pill} layoutId={calm ? undefined : props.label}
         transition={{ type: 'spring', stiffness: 420, damping: 36 }} />}
       {link.icon}
@@ -96,7 +96,17 @@ type DisclosureProps = {
   duration?: number;
 };
 
-export function AnimatedDisclosure({
+export function AnimatedDisclosure(props: DisclosureProps | { panelOnly: true; children: ReactNode; className?: string }) {
+  const calm = useCalmMotion();
+  // The parent table owns the trigger, focus and authorization of a detail row.
+  if ('panelOnly' in props) return <motion.div className={props.className}
+    initial={calm ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: calm ? 0 : .12 }}>
+    {props.children}
+  </motion.div>;
+  return <DisclosureWithTrigger {...props} />;
+}
+
+function DisclosureWithTrigger({
   label, expandedLabel, children, chevron = false, native = false, className, triggerClassName = '', panelClassName = '', duration = .2,
 }: DisclosureProps) {
   const [expanded, setExpanded] = useState(false);

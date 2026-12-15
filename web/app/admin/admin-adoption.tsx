@@ -1,5 +1,7 @@
 'use client';
 
+import { Skeleton, NumberTicker, SpotlightCard, StaggerList } from '../pen';
+
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   type Adoption,
@@ -358,6 +360,19 @@ export function AdminAdoptionPanel({
     setTimeout(() => customBtnRef.current?.focus(), 0);
   };
 
+  // The server publishes daily buckets up to 30 days and weekly buckets beyond.
+  // Preview the nearest compatible range and require Apply before changing scope.
+  const dayMs = 86_400_000;
+  const weekly = data?.from && data.through && Date.parse(data.through) - Date.parse(data.from) >= 30 * dayMs;
+  const previewGrouping = (group: string) => {
+    if (!data?.through) return;
+    const start = Date.parse(data.through) - (group === 'Week' ? 30 : 29) * dayMs;
+    setDraftFrom(new Date(start).toISOString().slice(0, 10));
+    setDraftThrough(data.through);
+    setCustomError(null);
+    setCustomOpen(true);
+    requestAnimationFrame(() => fromInputRef.current?.focus());
+  };
   const inspectedPoint =
     data && inspectedIndex !== null && inspectedIndex >= 0 && inspectedIndex < data.trend.length
       ? data.trend[inspectedIndex]
@@ -434,6 +449,7 @@ export function AdminAdoptionPanel({
             }}
             noValidate
           >
+            <p className="admin-muted">Ranges up to 30 days show daily trends. Longer ranges show weekly trends.</p>
             <div className="admin-adoption-custom-fields">
               <div className="admin-field">
                 <label htmlFor="adoption-custom-from">From</label>
@@ -494,6 +510,7 @@ export function AdminAdoptionPanel({
 
       {loading && !data && (
         <section className="admin-panel" aria-label="Loading adoption metrics">
+          <Skeleton />
           <p className="entry-status">Loading adoption metrics…</p>
         </section>
       )}
@@ -509,34 +526,17 @@ export function AdminAdoptionPanel({
                 )}
               </div>
               <div className="admin-adoption-cards">
-                <article className="admin-metric-card">
-                  <h3>Signups</h3>
-                  <p className="admin-metric-value">{formatMetricText(data.cards.signups)}</p>
-                </article>
-                <article className="admin-metric-card">
-                  <h3>Verified accounts</h3>
-                  <p className="admin-metric-value">{formatMetricText(data.cards.verified)}</p>
-                </article>
-                <article className="admin-metric-card">
-                  <h3>Drivers completing a first session</h3>
-                  <p className="admin-metric-value">{formatMetricText(data.cards.firstSession)}</p>
-                </article>
+                <AdoptionCard title="Signups" metric={data.cards.signups} />
+                <AdoptionCard title="Verified accounts" metric={data.cards.verified} />
+                <AdoptionCard title="Drivers completing a first session" metric={data.cards.firstSession} />
               </div>
             </section>
 
             <section className="admin-panel" aria-labelledby="adoption-usage-heading">
               <h2 id="adoption-usage-heading">Usage</h2>
               <div className="admin-adoption-cards">
-                <article className="admin-metric-card">
-                  <h3>Active drivers</h3>
-                  <p className="admin-metric-value">
-                    {formatMetricText(data.cards.activeDrivers, { isActiveTotal: true })}
-                  </p>
-                </article>
-                <article className="admin-metric-card">
-                  <h3>Completed sessions</h3>
-                  <p className="admin-metric-value">{formatMetricText(data.cards.completedSessions)}</p>
-                </article>
+                <AdoptionCard title="Active drivers" metric={data.cards.activeDrivers} activeTotal />
+                <AdoptionCard title="Completed sessions" metric={data.cards.completedSessions} />
               </div>
             </section>
           </div>
@@ -553,12 +553,14 @@ export function AdminAdoptionPanel({
                     <span className="admin-funnel-label">Signups</span>
                     <span className="admin-funnel-value">{formatMetricText(data.cards.signups)}</span>
                   </div>
+                  <FunnelBar metric={data.cards.signups} total={data.cards.signups} />
                 </li>
                 <li className="admin-funnel-row">
                   <div className="admin-funnel-row-head">
                     <span className="admin-funnel-label">Verified accounts</span>
                     <span className="admin-funnel-value">{formatMetricText(data.cards.verified)}</span>
                   </div>
+                  <FunnelBar metric={data.cards.verified} total={data.cards.signups} rate={data.funnel.verificationConversion} />
                   <p className="admin-funnel-conv">
                     {formatConversion(data.funnel.verificationConversion, 'signups')}
                   </p>
@@ -568,6 +570,7 @@ export function AdminAdoptionPanel({
                     <span className="admin-funnel-label">Drivers completing a first session</span>
                     <span className="admin-funnel-value">{formatMetricText(data.cards.firstSession)}</span>
                   </div>
+                  <FunnelBar metric={data.cards.firstSession} total={data.cards.signups} rate={data.funnel.firstSessionConversion} />
                   <p className="admin-funnel-conv">
                     {formatConversion(data.funnel.firstSessionConversion, 'verified accounts')}
                   </p>
@@ -578,6 +581,18 @@ export function AdminAdoptionPanel({
             <section className="admin-panel" aria-labelledby="adoption-trends-heading">
               <div className="admin-adoption-group-header">
                 <h2 id="adoption-trends-heading">Usage trends</h2>
+                <div className="admin-grouping" role="group" aria-label="Published grouping">
+                  {['Day', 'Week'].map(group => {
+                    const selected = group === (weekly ? 'Week' : 'Day');
+                    return (
+                      <button type="button" key={group} aria-pressed={selected} disabled={selected || loading || !data.through}
+                        className={selected ? 'admin-btn' : 'admin-btn admin-btn-secondary'}
+                        onClick={() => previewGrouping(group)}>
+                        {group}
+                      </button>
+                    );
+                  })}
+                </div>
                 <button
                   type="button"
                   className="admin-btn admin-btn-secondary"
@@ -635,7 +650,7 @@ export function AdminAdoptionPanel({
                         <th scope="col">Completed sessions</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <StaggerList table>
                       {data.trend.map((point) => (
                         <tr key={`${point.from}-${point.through}`}>
                           <td data-label="Date">{bucketLabel(point)}</td>
@@ -643,7 +658,7 @@ export function AdminAdoptionPanel({
                           <td data-label="Completed sessions">{formatMetricText(point.completedSessions)}</td>
                         </tr>
                       ))}
-                    </tbody>
+                    </StaggerList>
                   </table>
                 </div>
               )}
@@ -653,4 +668,34 @@ export function AdminAdoptionPanel({
       )}
     </div>
   );
+}
+
+function AdoptionCard({ title, metric, activeTotal }: {
+  title: string;
+  metric: AdoptionMetric;
+  activeTotal?: boolean;
+}) {
+  return (
+    <SpotlightCard className="admin-metric-card">
+      <article>
+        <h3>{title}</h3>
+        <p className="admin-metric-value">
+          {metric.status === 'available' && metric.value !== null
+            ? <NumberTicker exact value={metric.value} />
+            : <span className="admin-badge">{formatMetricText(metric, { isActiveTotal: activeTotal })}</span>}
+        </p>
+      </article>
+    </SpotlightCard>
+  );
+}
+
+function FunnelBar({ metric, total, rate }: {
+  metric: AdoptionMetric;
+  total: AdoptionMetric;
+  rate?: AdoptionMetric;
+}) {
+  if (metric.status !== 'available' || total.status !== 'available' ||
+      metric.value === null || total.value === null || total.value <= 0 ||
+      (rate && rate.status !== 'available')) return null;
+  return <progress aria-hidden="true" max={total.value} value={metric.value} />;
 }

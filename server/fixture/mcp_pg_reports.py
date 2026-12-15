@@ -96,7 +96,7 @@ def _display_scope(rows: list, request: dict) -> dict:
 
 
 def _freeze_plan(connection: Connection, owner: UUID, rows: list, request: dict, now: datetime,
-                 *, local_fixture: bool, registry_path: str | None) -> dict:
+                 *, local_mode: bool, registry_path: str | None) -> dict:
     kind = request["kind"]
     if kind == "session":
         selected = [row for row in rows if str(row["id"]) == str(request["sessionId"])]
@@ -141,7 +141,7 @@ def _freeze_plan(connection: Connection, owner: UUID, rows: list, request: dict,
         req_behaviors = set(request["scope"]["behaviors"])
         if not req_behaviors <= CANONICAL_BEHAVIORS:
             raise ReadProblem("notReady")
-        benchmark = report_benchmark(local_fixture=local_fixture, registry_path=registry_path)
+        benchmark = report_benchmark(local_mode=local_mode, registry_path=registry_path)
         if benchmark is None:
             raise ReadProblem("notReady")
         source_coverage = [source["analysis"]["coverage"] for source in sources]
@@ -191,7 +191,7 @@ def _eligible_job(connection: Connection, job, authority: tuple[UUID, str, UUID]
 
 
 def report_operation(connection: Connection, authority: tuple[UUID, str, UUID], name: str, args: dict,
-                     *, local_fixture: bool, registry_path: str | None) -> dict:
+                     *, local_mode: bool, registry_path: str | None) -> dict:
     owner, client_id, grant_id = authority
     now = datetime.now(UTC)
     if not _has_authority(connection, authority):
@@ -208,7 +208,7 @@ def report_operation(connection: Connection, authority: tuple[UUID, str, UUID], 
             rows = _eligible_sources(connection, owner)
             plan = _freeze_plan(
                 connection, owner, rows, args, now,
-                local_fixture=local_fixture, registry_path=registry_path,
+                local_mode=local_mode, registry_path=registry_path,
             )
             source_ids = [UUID(source["id"]) for source in plan["sources"]]
             src_ok, min_exp = _sources_status(connection, owner, source_ids)
@@ -323,7 +323,7 @@ def _submit_draft(connection: Connection, job, authority: tuple[UUID, str, UUID]
 
 
 def call_report(connection: Connection, authority: tuple[UUID, str, UUID], name: str, arguments,
-                *, local_fixture: bool, registry_path: str | None) -> dict:
+                *, local_mode: bool, registry_path: str | None) -> dict:
     tool = REPORT_TOOLS[name]
     if name == "submit_report_draft":
         tool = ReadTool(tool.description, DRAFT_ARGUMENTS, tool.output)
@@ -334,7 +334,7 @@ def call_report(connection: Connection, authority: tuple[UUID, str, UUID], name:
         arguments,
         lambda args: report_operation(
             connection, authority, name, args,
-            local_fixture=local_fixture, registry_path=registry_path,
+            local_mode=local_mode, registry_path=registry_path,
         ),
     )
 
@@ -385,10 +385,10 @@ def build_inputs(job_id: UUID, plan: dict) -> str:
 
 def build_snapshot(draft: dict, inputs: dict, plan: dict, *, report_id: UUID,
                    created_at: datetime, report_expires: datetime,
-                   local_fixture: bool, registry_path: str | None) -> tuple[dict, str]:
+                   local_mode: bool, registry_path: str | None) -> tuple[dict, str]:
     snapshot = checked_snapshot(draft, inputs, plan)
     if snapshot["kind"] == "personalTrend" and not complete_benchmark(
-        snapshot.get("benchmark"), local_fixture=local_fixture, registry_path=registry_path,
+        snapshot.get("benchmark"), local_mode=local_mode, registry_path=registry_path,
     ):
         raise ValueError("Approved benchmark is unavailable")
     snapshot |= {
@@ -409,7 +409,7 @@ _OWNER_JOBS_SQL = """
 """
 
 
-def _intact_snapshot(row, *, local_fixture: bool, registry_path: str | None) -> bool:
+def _intact_snapshot(row, *, local_mode: bool, registry_path: str | None) -> bool:
     snapshot = row["snapshot"]
     fingerprint = row["fingerprint"]
     if not isinstance(snapshot, dict) or not isinstance(fingerprint, str):
@@ -418,7 +418,7 @@ def _intact_snapshot(row, *, local_fixture: bool, registry_path: str | None) -> 
         return False
     benchmark = snapshot.get("benchmark")
     if snapshot.get("kind") == "personalTrend" and not complete_benchmark(
-        benchmark, local_fixture=local_fixture, registry_path=registry_path,
+        benchmark, local_mode=local_mode, registry_path=registry_path,
     ):
         return False
     return benchmark == (row["plan"] or {}).get("benchmark")
@@ -450,7 +450,7 @@ def _visible_history(row, now: datetime) -> bool:
     return now < deadline + timedelta(seconds=REPORT_RETENTION)
 
 
-def _owner_summary(connection: Connection, row, now: datetime, *, local_fixture: bool, registry_path: str | None) -> dict:
+def _owner_summary(connection: Connection, row, now: datetime, *, local_mode: bool, registry_path: str | None) -> dict:
     status = _job_status(row)
     reason = None
     report_id = None
@@ -459,7 +459,7 @@ def _owner_summary(connection: Connection, row, now: datetime, *, local_fixture:
     if loss:
         status["state"], reason = loss
     elif row["report_id"]:
-        if _intact_snapshot(row, local_fixture=local_fixture, registry_path=registry_path) and row["state"] == "ready":
+        if _intact_snapshot(row, local_mode=local_mode, registry_path=registry_path) and row["state"] == "ready":
             report_id = str(row["report_id"])
             expiry = _iso_utc(_report_deadline(row))
         else:
@@ -482,31 +482,31 @@ def _owner_summary(connection: Connection, row, now: datetime, *, local_fixture:
 
 
 def owner_reports(connection: Connection, owner: UUID, cursor_key: bytes, args: dict,
-                  *, local_fixture: bool, registry_path: str | None) -> dict:
+                  *, local_mode: bool, registry_path: str | None) -> dict:
     now = datetime.now(UTC)
     rows = connection.execute(text(_OWNER_JOBS_SQL + " ORDER BY j.created_at DESC, j.id DESC"),
                               {"owner": owner}).mappings().all()
     visible = [row for row in rows if _visible_history(row, now)]
     paged = page(visible, "id", args, cursor_key, ("ownerReports", str(owner)))
     paged["items"] = [
-        _owner_summary(connection, row, now, local_fixture=local_fixture, registry_path=registry_path)
+        _owner_summary(connection, row, now, local_mode=local_mode, registry_path=registry_path)
         for row in paged["items"]
     ]
     return paged
 
 
 def owner_job(connection: Connection, owner: UUID, job_id: UUID,
-              *, local_fixture: bool, registry_path: str | None) -> dict | None:
+              *, local_mode: bool, registry_path: str | None) -> dict | None:
     now = datetime.now(UTC)
     row = connection.execute(text(_OWNER_JOBS_SQL + " AND j.id = :job"),
                              {"owner": owner, "job": job_id}).mappings().one_or_none()
     if row and _visible_history(row, now):
-        return _owner_summary(connection, row, now, local_fixture=local_fixture, registry_path=registry_path)
+        return _owner_summary(connection, row, now, local_mode=local_mode, registry_path=registry_path)
     return None
 
 
 def owner_snapshot(connection: Connection, owner: UUID, report_id: UUID,
-                   *, local_fixture: bool, registry_path: str | None) -> tuple[int, dict | None, str | None, datetime | None]:
+                   *, local_mode: bool, registry_path: str | None) -> tuple[int, dict | None, str | None, datetime | None]:
     now = datetime.now(UTC)
     row = connection.execute(text(_OWNER_JOBS_SQL + " AND s.id = :report"),
                              {"owner": owner, "report": report_id}).mappings().one_or_none()
@@ -515,6 +515,6 @@ def owner_snapshot(connection: Connection, owner: UUID, report_id: UUID,
     loss = _report_loss(connection, row, now)
     if loss:
         return 404, None, loss[0], None
-    if row["state"] != "ready" or not _intact_snapshot(row, local_fixture=local_fixture, registry_path=registry_path):
+    if row["state"] != "ready" or not _intact_snapshot(row, local_mode=local_mode, registry_path=registry_path):
         return 503, None, None, None
     return 200, dict(row["snapshot"]), None, _report_deadline(row)

@@ -16,6 +16,7 @@ def schedule(client, headers, dataset, order=("baseline", "comparison"), *, key=
     })
 
 
+@pytest.mark.parametrize("accounts", ["local-fixture", "local-live"], indirect=True)
 def test_studio_accepts_safe_ordered_inputs_and_private_reopening(accounts, published_conditions):
     client, sessions, _ = accounts
     driver, _ = admitted_driver(client, sessions)
@@ -180,6 +181,7 @@ def test_variable_paired_differences_produce_a_non_degenerate_bootstrap_interval
     assert answer["interval"]["upper"] == pytest.approx(2.9, abs=1e-6)
 
 
+@pytest.mark.parametrize("accounts", ["local-fixture", "local-live"], indirect=True)
 def test_retry_preserves_original_inputs_and_withdrawn_source_is_unavailable(
     accounts, published_conditions, study_worker, monkeypatch,
 ):
@@ -215,3 +217,12 @@ def test_retry_preserves_original_inputs_and_withdrawn_source_is_unavailable(
     assert client.get(path, headers=driver).status_code == 404
     assert client.post(path + "/retry", headers=driver).status_code == 404
     assert client.get(f"{STUDIO}/runs", headers=driver).json() == {"items": [], "nextCursor": None}
+
+
+@pytest.mark.parametrize("accounts", ["hosted-validation", None], indirect=True)
+def test_hosted_mode_does_not_mount_the_synthetic_studio(accounts, published_conditions):
+    client, sessions, _ = accounts
+    driver, _ = admitted_driver(client, sessions)
+    assert client.get(f"{STUDIO}/datasets", headers=driver).status_code == 404
+    assert client.get(f"{STUDIO}/runs", headers=driver).status_code == 404
+    assert schedule(client, driver, "synthetic-paired").status_code == 404

@@ -862,7 +862,6 @@ function AdminSignedInGate({
       ? requestedSection
       : (firstPermittedAdminSection(entry) ?? 'health');
 
-  const navCurrent: AdminSection = activeRouteSection === 'release-readiness' ? 'health' : activeRouteSection;
   const pageTitle =
     activeRouteSection === 'release-readiness' ? 'Release Readiness' : adminSectionTitles[activeRouteSection];
 
@@ -874,7 +873,7 @@ function AdminSignedInGate({
   return (
     <AdminWorkspaceShell
       entry={entry}
-      current={navCurrent}
+      current={activeRouteSection}
       headingRef={headingRef}
       title={pageTitle}
       beforeTitle={

@@ -12,7 +12,7 @@ import {
   type StaffPage,
   type StaffPrincipal,
 } from './admin-contract';
-import { AnimatedDialog } from '../pen';
+import { AnimatedDialog, CompactArcLoader, FaceScannerLoader, StaggerList } from '../pen';
 import { AdminStepUpForm } from './admin-mfa';
 
 const ALL_PERMS: AdminPermission[] = ['viewMetrics', 'accountSupport', 'suspension'];
@@ -635,6 +635,7 @@ export function AdminStaffAccessPanel({
   return (
     <section aria-label="Staff Access management">
       <div className="admin-staff-toolbar">
+        <h2>Administrators</h2>
         <button
           type="button"
           className="admin-btn"
@@ -655,7 +656,7 @@ export function AdminStaffAccessPanel({
       </div>
 
       <p className="admin-status" role="status">
-        {announcement || (loading ? 'Loading administrators…' : '')}
+        {loading ? <FaceScannerLoader label="Loading administrators…" /> : announcement}
       </p>
 
       {readError && (
@@ -694,7 +695,7 @@ export function AdminStaffAccessPanel({
                   <th scope="col">Manage</th>
                 </tr>
               </thead>
-              <tbody>
+              <StaggerList table>
                 {items.map((principal) => {
                   const isOpen = editingId === principal.adminId;
                   const permText =
@@ -734,7 +735,7 @@ export function AdminStaffAccessPanel({
                     </Fragment>
                   );
                 })}
-              </tbody>
+              </StaggerList>
             </table>
           </div>
 
@@ -746,6 +747,7 @@ export function AdminStaffAccessPanel({
                 disabled={loadingMore}
                 onClick={() => void loadRoster(nextCursor)}
               >
+                {loadingMore && <CompactArcLoader decorative />}
                 {loadingMore ? 'Loading more…' : 'Load more'}
               </button>
             </div>
@@ -872,6 +874,7 @@ export function AdminStaffAccessPanel({
                     disabled={inviteCommitting}
                     onClick={() => void commitInvite()}
                   >
+                    {inviteCommitting && <CompactArcLoader decorative />}
                     {inviteCommitting ? 'Creating invitation…' : 'Create invitation'}
                   </button>
                   <button
@@ -1018,23 +1021,7 @@ export function AdminStaffAccessPanel({
                   <strong>Target:</strong> {confirmOp.target.adminId}
                 </p>
                 {confirmOp.kind === 'permissions' && (
-                  <>
-                    <p className="admin-muted">
-                      Added:{' '}
-                      {formatPermissionsList(
-                        confirmOp.draftPerms.filter((p) => !confirmOp.target.permissions.includes(p)),
-                      )}
-                    </p>
-                    <p className="admin-muted">
-                      Removed:{' '}
-                      {formatPermissionsList(
-                        confirmOp.target.permissions.filter((p) => !confirmOp.draftPerms.includes(p)),
-                      )}
-                    </p>
-                    {confirmOp.target.permissions.some((p) => !confirmOp.draftPerms.includes(p)) && (
-                      <p className="admin-muted">Removed permissions end access immediately.</p>
-                    )}
-                  </>
+                  <PermissionChangeSummary current={confirmOp.target.permissions} draft={confirmOp.draftPerms} />
                 )}
                 {confirmOp.kind === 'revoke' && (
                   <p className="admin-muted">
@@ -1085,6 +1072,7 @@ export function AdminStaffAccessPanel({
                         disabled={confirmCommitting}
                         onClick={() => void commitOperation()}
                       >
+                        {confirmCommitting && <CompactArcLoader decorative />}
                         {confirmCommitting
                           ? 'Saving…'
                           : confirmOp.kind === 'permissions'
@@ -1113,6 +1101,18 @@ export function AdminStaffAccessPanel({
           </AnimatedDialog>
         </div>
       )}
+    </section>
+  );
+}
+
+function PermissionChangeSummary({ current, draft }: { current: AdminPermission[]; draft: AdminPermission[] }) {
+  const added = draft.filter(permission => !current.includes(permission));
+  const removed = current.filter(permission => !draft.includes(permission));
+  return (
+    <section className="admin-panel" aria-label="Permission change summary">
+      <p className="admin-tone-ok">Added: {formatPermissionsList(added)}</p>
+      <p className="admin-tone-error">Removed: {formatPermissionsList(removed)}</p>
+      {removed.length > 0 && <p className="admin-muted">Removed permissions end access immediately.</p>}
     </section>
   );
 }

@@ -92,14 +92,19 @@ export function BorderBeamCard({ children, className = '' }: Content & { classNa
   </div>;
 }
 
-export function NumberTicker({ value, decimals = 0 }: { value: number; decimals?: number }) {
+export function NumberTicker({ value, decimals = 0, exact = false }: { value: number; decimals?: number; exact?: boolean }) {
   const calm = useCalmMotion();
   const number = useSpring(0, { stiffness: 115, damping: 24 });
   const display = useTransform(number, n => n.toFixed(decimals));
   useEffect(() => {
-    if (!calm) number.set(value);
+    if (!calm && !exact) number.set(value);
     else number.stop();
-  }, [calm, number, value]);
+  }, [calm, exact, number, value]);
+  // Published counts and telemetry must never display interpolated readings.
+  if (exact) return <motion.span className={styles.number} key={value}
+    initial={calm ? false : { y: 2 }} animate={{ y: 0 }} transition={{ duration: calm ? 0 : .15 }}>
+    {value.toFixed(decimals)}
+  </motion.span>;
   return <span className={styles.number}>
     {calm ? value.toFixed(decimals) : <>
       <span className={styles.srOnly}>{value.toFixed(decimals)}</span>
@@ -116,7 +121,17 @@ export function StaggerRow({ children, index = 0 }: Content & { index?: number }
   </motion.li>;
 }
 
-export function StaggerList({ children, className = '', label }: Content & { className?: string; label?: string }) {
+export function StaggerList({ children, className = '', label, table = false }: Content & {
+  className?: string; label?: string; table?: boolean;
+}) {
+  const calm = useCalmMotion();
+  // Keep rows directly inside semantic row groups, including paired detail rows.
+  if (table) return <>{Children.map(children, (child, index) => (
+    <motion.tbody initial={false} animate={{ opacity: calm ? 1 : [0, 1] }}
+      transition={{ duration: calm ? 0 : .2, delay: calm ? 0 : Math.min(index, 8) * .04 }}>
+      {child}
+    </motion.tbody>
+  ))}</>;
   return <ul className={`${styles.list} ${className}`.trim()} aria-label={label}>{Children.map(children, (child, index) => (
     <StaggerRow index={index}>{child}</StaggerRow>
   ))}</ul>;

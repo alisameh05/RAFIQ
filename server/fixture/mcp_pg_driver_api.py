@@ -69,7 +69,7 @@ def _serialize_consent_row(connection, row) -> dict:
 def register_driver_api_routes(app: FastAPI, *, engine: Engine, settings, verify_driver,
                                account_access, require_conditions, unavailable_problem, problem_factory,
                                cursor_key: bytes) -> None:
-    local_fixture = settings.local_fixture
+    local_mode = settings.monitoring_enabled
     registry_path = settings.benchmark_registry
 
     @contextmanager
@@ -257,7 +257,7 @@ def register_driver_api_routes(app: FastAPI, *, engine: Engine, settings, verify
             try:
                 return owner_reports(
                     connection, owner, cursor_key, args,
-                    local_fixture=local_fixture, registry_path=registry_path,
+                    local_mode=local_mode, registry_path=registry_path,
                 )
             except ReadProblem:
                 raise problem_factory(400, "invalid_cursor", "Report page unavailable") from None
@@ -271,7 +271,7 @@ def register_driver_api_routes(app: FastAPI, *, engine: Engine, settings, verify
         with driver_mcp_access(request, authorization) as (_, connection, owner):
             result = owner_job(
                 connection, owner, job_uuid,
-                local_fixture=local_fixture, registry_path=registry_path,
+                local_mode=local_mode, registry_path=registry_path,
             )
             if result is None:
                 raise problem_factory(404, "resource_unavailable", "Report job unavailable")
@@ -286,7 +286,7 @@ def register_driver_api_routes(app: FastAPI, *, engine: Engine, settings, verify
         with driver_mcp_access(request, authorization) as (identity, connection, owner):
             status, snapshot, terminal_state, expires = owner_snapshot(
                 connection, owner, report_uuid,
-                local_fixture=local_fixture, registry_path=registry_path,
+                local_mode=local_mode, registry_path=registry_path,
             )
             if status != 200 or snapshot is None or expires is None:
                 if status == 503:
@@ -313,7 +313,7 @@ def register_driver_api_routes(app: FastAPI, *, engine: Engine, settings, verify
                 raise problem_factory(404, "resource_unavailable", "Report unavailable")
             status, payload = request_export(
                 connection, owner, identity.session_id, report_uuid, selection.format, idempotency_key,
-                local_fixture=local_fixture, registry_path=registry_path,
+                local_mode=local_mode, registry_path=registry_path,
             )
             return JSONResponse(payload, status_code=status, headers={"Retry-After": "1"} if status == 202 else None)
 
@@ -329,7 +329,7 @@ def register_driver_api_routes(app: FastAPI, *, engine: Engine, settings, verify
         with driver_mcp_access(request, authorization) as (identity, connection, owner):
             result = read_export(
                 connection, owner, identity.session_id, report_uuid, export_uuid, request_key,
-                local_fixture=local_fixture, registry_path=registry_path,
+                local_mode=local_mode, registry_path=registry_path,
             )
             return JSONResponse(
                 result,
@@ -349,5 +349,5 @@ def register_driver_api_routes(app: FastAPI, *, engine: Engine, settings, verify
             return download_export(
                 connection, owner, identity.session_id, report_uuid, export_uuid, download_id,
                 request.headers.getlist("range"),
-                local_fixture=local_fixture, registry_path=registry_path,
+                local_mode=local_mode, registry_path=registry_path,
             )

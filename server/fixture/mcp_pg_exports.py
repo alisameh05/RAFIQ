@@ -41,9 +41,9 @@ def _download_deadline(report_expiry: datetime, now: datetime) -> datetime:
 
 
 def _approved_snapshot(connection: Connection, owner: UUID, report_id: UUID,
-                       *, local_fixture: bool, registry_path: str | None) -> tuple[dict, datetime]:
+                       *, local_mode: bool, registry_path: str | None) -> tuple[dict, datetime]:
     status, snapshot, _, expires = owner_snapshot(
-        connection, owner, report_id, local_fixture=local_fixture, registry_path=registry_path,
+        connection, owner, report_id, local_mode=local_mode, registry_path=registry_path,
     )
     if status != 200 or snapshot is None or expires is None:
         raise HTTPException(status)
@@ -75,10 +75,10 @@ def _export_status(row, now: datetime, report_expiry: datetime) -> dict:
 
 def request_export(connection: Connection, owner: UUID, clerk_session_id: str,
                    report_id: UUID, format_name: str, request_key: UUID,
-                   *, local_fixture: bool, registry_path: str | None) -> tuple[int, dict]:
+                   *, local_mode: bool, registry_path: str | None) -> tuple[int, dict]:
     now = datetime.now(UTC)
     snapshot, report_expiry = _approved_snapshot(
-        connection, owner, report_id, local_fixture=local_fixture, registry_path=registry_path,
+        connection, owner, report_id, local_mode=local_mode, registry_path=registry_path,
     )
     fingerprint = revision(snapshot)
     params = {"owner": owner, "session": clerk_session_id, "key": request_key}
@@ -130,10 +130,10 @@ def request_export(connection: Connection, owner: UUID, clerk_session_id: str,
 
 def read_export(connection: Connection, owner: UUID, clerk_session_id: str,
                 report_id: UUID, export_id: UUID, request_key: UUID | None,
-                *, local_fixture: bool, registry_path: str | None) -> dict:
+                *, local_mode: bool, registry_path: str | None) -> dict:
     now = datetime.now(UTC)
     snapshot, report_expiry = _approved_snapshot(
-        connection, owner, report_id, local_fixture=local_fixture, registry_path=registry_path,
+        connection, owner, report_id, local_mode=local_mode, registry_path=registry_path,
     )
     fingerprint = revision(snapshot)
     row = connection.execute(text(_SELECT_RECEIPT + """
@@ -151,9 +151,9 @@ def read_export(connection: Connection, owner: UUID, clerk_session_id: str,
 
 def download_export(connection: Connection, owner: UUID, clerk_session_id: str,
                     report_id: UUID, export_id: UUID, download_id: str, ranges: list[str],
-                    *, local_fixture: bool, registry_path: str | None) -> Response:
+                    *, local_mode: bool, registry_path: str | None) -> Response:
     snapshot, report_expiry = _approved_snapshot(
-        connection, owner, report_id, local_fixture=local_fixture, registry_path=registry_path,
+        connection, owner, report_id, local_mode=local_mode, registry_path=registry_path,
     )
     fingerprint = revision(snapshot)
     row = connection.execute(text("""
@@ -194,7 +194,7 @@ def download_export(connection: Connection, owner: UUID, clerk_session_id: str,
     if datetime.now(UTC) >= deadline:
         return Response(status_code=404)
     _approved_snapshot(
-        connection, owner, report_id, local_fixture=local_fixture, registry_path=registry_path,
+        connection, owner, report_id, local_mode=local_mode, registry_path=registry_path,
     )
     media_type, _ = FORMATS[row["format"]]
     headers["Content-Disposition"] = f'attachment; filename="rafiq-report.{row["format"]}"'

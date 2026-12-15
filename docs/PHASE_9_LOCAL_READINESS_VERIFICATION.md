@@ -64,4 +64,4 @@ These sign-offs remain human-owned and are not covered by the automated evidence
 
 1. Stationary session with a physical built-in front-facing webcam in Windows 11 Chrome ([PRD §8.2](PRD.md#82-device-and-supervisor-qualification)).
 2. Interactive test with an installed desktop MCP client (Claude Desktop, Cursor, VS Code or the MCP Inspector UI), optionally through an HTTPS dev tunnel set in `RAFIQ_MCP_PUBLIC_ORIGIN`.
-3. Live Admin `A01–A09` verification once `RAFIQ_ADMIN_*_DATABASE_URL` and `RAFIQ_ADMIN_MFA_KEY` are provisioned in `.env.local` and the first Owner is bootstrapped ([Admin console setup](LOCAL_LIVE.md#8-admin-console-a01a09)).
+3. Live Admin `A01–A09` verification once `RAFIQ_ADMIN_*_DATABASE_URL` and `RAFIQ_ADMIN_MFA_KEY` are provisioned in `.env.local` and the first Owner is bootstrapped ([Admin console setup](LOCAL_LIVE.md#9-admin-console-a01a09)).

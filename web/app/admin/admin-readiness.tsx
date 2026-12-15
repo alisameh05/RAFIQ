@@ -1,5 +1,7 @@
 'use client';
 
+import { FaceScannerLoader, StaggerList } from '../pen';
+
 import { motion, useReducedMotion } from 'motion/react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -196,7 +198,7 @@ export function AdminReleaseReadinessPanel({
 
       {loading && gates === null && (
         <p className="admin-status" role="status">
-          Loading release gates…
+          <FaceScannerLoader label="Loading release gates…" />
         </p>
       )}
 
@@ -223,17 +225,7 @@ export function AdminReleaseReadinessPanel({
             </p>
           )}
 
-          <div className="admin-readiness-counts" aria-label="Gate status counts">
-            <span className="admin-count-pill admin-tone-ok">
-              Passed: <strong>{counts.passed}</strong>
-            </span>
-            <span className="admin-count-pill admin-tone-error">
-              Failed: <strong>{counts.failed}</strong>
-            </span>
-            <span className="admin-count-pill admin-tone-warn">
-              Pending: <strong>{counts.pending}</strong>
-            </span>
-          </div>
+          <GateStatusCounts counts={counts} />
 
           {gates.length === 0 ? (
             <p className="admin-muted">No release gates are available</p>
@@ -249,7 +241,7 @@ export function AdminReleaseReadinessPanel({
                     <th scope="col">Approved evidence</th>
                   </tr>
                 </thead>
-                <tbody>
+                <StaggerList table>
                   {gates.map((gate) => {
                     const badge = gateStatusBadge(gate.status);
                     const isOpen = Boolean(expanded[gate.gateId]);
@@ -308,12 +300,28 @@ export function AdminReleaseReadinessPanel({
                       </Fragment>
                     );
                   })}
-                </tbody>
+                </StaggerList>
               </table>
             </div>
           )}
         </>
       )}
     </div>
+  );
+}
+
+function GateStatusCounts({ counts }: { counts: { passed: number; failed: number; pending: number } }) {
+  return (
+    <div className="admin-readiness-counts" aria-label="Gate status counts">
+      <span className="admin-count-pill admin-tone-ok">
+        Passed: <strong>{counts.passed}</strong>
+      </span>
+      <span className="admin-count-pill admin-tone-error">
+        Failed: <strong>{counts.failed}</strong>
+      </span>
+      <span className="admin-count-pill admin-muted">
+        Pending: <strong>{counts.pending}</strong>
+      </span>
+            </div>
   );
 }

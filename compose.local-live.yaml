@@ -41,6 +41,8 @@ services:
       RAFIQ_EMERGENCY_OBSERVATION_SECONDS: ${RAFIQ_EMERGENCY_OBSERVATION_SECONDS:-8}
       RESEND_WEBHOOK_SIGNING_SECRET: ${RESEND_WEBHOOK_SIGNING_SECRET:-}
       RAFIQ_MCP_PUBLIC_ORIGIN: ${RAFIQ_MCP_PUBLIC_ORIGIN:-}
+      RAFIQ_STUDY_EXPORT_APPROVED_FORMAT: ${RAFIQ_STUDY_EXPORT_APPROVED_FORMAT:-rafiq-studio-aggregate-json-v1}
+      RAFIQ_BENCHMARK_REGISTRY: ${RAFIQ_BENCHMARK_REGISTRY:-}
     ports: ["127.0.0.1:8000:8000"]
     init: true
     read_only: true
@@ -86,6 +88,7 @@ services:
     environment:
       RAFIQ_MODE: local-live
       RAFIQ_WORKER_DATABASE_URL: ${RAFIQ_WORKER_DATABASE_URL:?configure .env.local from .env.local.example}
+      RAFIQ_BENCHMARK_REGISTRY: ${RAFIQ_BENCHMARK_REGISTRY:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
     healthcheck:

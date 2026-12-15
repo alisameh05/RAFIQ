@@ -1,6 +1,6 @@
 'use client';
 
-import { motion, useReducedMotion } from 'motion/react';
+import { AnimatedDisclosure, FaceScannerLoader, StaggerList } from '../pen';
 import { Fragment, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   APPROVED_AUDIT_REASON_LABELS,
@@ -160,7 +160,7 @@ function detectDisplayTimeZone(): string {
 }
 
 function AuditDetailContent({ item }: { item: AuditEvent }) {
-  const reducedMotion = useReducedMotion();
+
   const content = (
     <dl className="admin-audit-detail-list">
       {item.reasonCode ? (
@@ -180,18 +180,10 @@ function AuditDetailContent({ item }: { item: AuditEvent }) {
     </dl>
   );
 
-  if (reducedMotion) {
-    return <div className="admin-audit-detail-panel">{content}</div>;
-  }
   return (
-    <motion.div
-      className="admin-audit-detail-panel"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.12, ease: 'easeOut' }}
-    >
+    <AnimatedDisclosure panelOnly className="admin-audit-detail-panel">
       {content}
-    </motion.div>
+    </AnimatedDisclosure>
   );
 }
 
@@ -789,7 +781,7 @@ export function AdminAuditPanel({
         </div>
 
         <p className="admin-status" role="status" aria-live="polite">
-          {loading ? 'Loading audit records…' : announcement}
+          {loading ? <><span aria-hidden><FaceScannerLoader /></span>Loading audit records…</> : announcement}
         </p>
 
         {readError ? (
@@ -875,7 +867,7 @@ export function AdminAuditPanel({
                   <th scope="col">Details</th>
                 </tr>
               </thead>
-              <tbody>
+              <StaggerList table>
                 {items.map((item, idx) => {
                   const rowKey = `${item.at}:${item.actorId}:${item.action}:${item.requestId}:${idx}`;
                   const detailId = `audit-detail-${idx}`;
@@ -937,7 +929,7 @@ export function AdminAuditPanel({
                     </Fragment>
                   );
                 })}
-              </tbody>
+              </StaggerList>
             </table>
           </div>
         ) : null}

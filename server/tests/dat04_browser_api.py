@@ -1412,9 +1412,9 @@ def test_serve_dat04_browser(accounts, published_conditions, synthetic_recipient
                 query = parse_qs(urlsplit(self.path).query)
                 release_id = query.get("releaseId", [None])[0]
                 if benchmark_mode == "pending":
-                    payload = read_benchmark(local_fixture=False, release_id=release_id)
+                    payload = read_benchmark(local_mode=False, release_id=release_id)
                 else:
-                    payload = read_benchmark(local_fixture=True, registry_path=withheld_registry,
+                    payload = read_benchmark(local_mode=True, registry_path=withheld_registry,
                                              release_id=release_id)
                 self.send_content(200, json.dumps(payload).encode(), {"Cache-Control": "private, no-store"})
                 return
