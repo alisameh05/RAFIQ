@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import type { ReactNode, Ref } from 'react';
+import { useState, type ReactNode, type Ref } from 'react';
 import { canAccessAdminSection, type AdminEntry, type AdminSection } from './admin-contract';
 import { AnimatedTabs, RafiqLogo } from '../pen';
 import './admin.css';
@@ -36,6 +36,7 @@ export function AdminWorkspaceShell({
   onSignOut: () => void;
   children: ReactNode;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const candidates: Array<{ section: AdminSection | 'release-readiness'; label: string; href: string }> = [
     { section: 'health', label: 'Service Health', href: '/admin/health' },
     { section: 'release-readiness', label: 'Release Readiness', href: '/admin/release-readiness' },
@@ -56,7 +57,11 @@ export function AdminWorkspaceShell({
           <RafiqLogo variant="static" />
           Admin
         </Link>
-        <nav className="admin-nav" aria-label="Administration">
+        <button className="admin-sections" type="button" aria-controls="admin-navigation"
+          aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Close sections' : 'Admin sections'}
+        </button>
+        <nav className="admin-nav" aria-label="Administration" id="admin-navigation" data-expanded={expanded}>
           <AnimatedTabs label="Administration" className="admin-destinations"
             links={navItems.map(({ section, label, href }) => ({
               href, label,

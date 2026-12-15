@@ -635,6 +635,7 @@ export function AdminStaffAccessPanel({
   return (
     <section aria-label="Staff Access management">
       <div className="admin-staff-toolbar">
+        <h2>Administrators</h2>
         <button
           type="button"
           className="admin-btn"

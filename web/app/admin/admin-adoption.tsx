@@ -553,12 +553,14 @@ export function AdminAdoptionPanel({
                     <span className="admin-funnel-label">Signups</span>
                     <span className="admin-funnel-value">{formatMetricText(data.cards.signups)}</span>
                   </div>
+                  <FunnelBar metric={data.cards.signups} total={data.cards.signups} />
                 </li>
                 <li className="admin-funnel-row">
                   <div className="admin-funnel-row-head">
                     <span className="admin-funnel-label">Verified accounts</span>
                     <span className="admin-funnel-value">{formatMetricText(data.cards.verified)}</span>
                   </div>
+                  <FunnelBar metric={data.cards.verified} total={data.cards.signups} rate={data.funnel.verificationConversion} />
                   <p className="admin-funnel-conv">
                     {formatConversion(data.funnel.verificationConversion, 'signups')}
                   </p>
@@ -568,6 +570,7 @@ export function AdminAdoptionPanel({
                     <span className="admin-funnel-label">Drivers completing a first session</span>
                     <span className="admin-funnel-value">{formatMetricText(data.cards.firstSession)}</span>
                   </div>
+                  <FunnelBar metric={data.cards.firstSession} total={data.cards.signups} rate={data.funnel.firstSessionConversion} />
                   <p className="admin-funnel-conv">
                     {formatConversion(data.funnel.firstSessionConversion, 'verified accounts')}
                   </p>
@@ -684,4 +687,15 @@ function AdoptionCard({ title, metric, activeTotal }: {
       </article>
     </SpotlightCard>
   );
+}
+
+function FunnelBar({ metric, total, rate }: {
+  metric: AdoptionMetric;
+  total: AdoptionMetric;
+  rate?: AdoptionMetric;
+}) {
+  if (metric.status !== 'available' || total.status !== 'available' ||
+      metric.value === null || total.value === null || total.value <= 0 ||
+      (rate && rate.status !== 'available')) return null;
+  return <progress aria-hidden="true" max={total.value} value={metric.value} />;
 }

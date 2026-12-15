@@ -313,15 +313,15 @@ export function AdminReleaseReadinessPanel({
 function GateStatusCounts({ counts }: { counts: { passed: number; failed: number; pending: number } }) {
   return (
     <div className="admin-readiness-counts" aria-label="Gate status counts">
-    <span className="admin-count-pill admin-tone-ok">
-      Passed: <strong>{counts.passed}</strong>
-    </span>
-    <span className="admin-count-pill admin-tone-error">
-      Failed: <strong>{counts.failed}</strong>
-    </span>
-    <span className="admin-count-pill admin-muted">
-      Pending: <strong>{counts.pending}</strong>
-    </span>
-          </div>
+      <span className="admin-count-pill admin-tone-ok">
+        Passed: <strong>{counts.passed}</strong>
+      </span>
+      <span className="admin-count-pill admin-tone-error">
+        Failed: <strong>{counts.failed}</strong>
+      </span>
+      <span className="admin-count-pill admin-muted">
+        Pending: <strong>{counts.pending}</strong>
+      </span>
+            </div>
   );
 }
