@@ -2,7 +2,6 @@
 
 import json
 import logging
-import os
 from pathlib import Path
 import signal
 import sys
@@ -13,6 +12,7 @@ from uuid import uuid4
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from fixture.benchmark_publication import runtime_benchmark_source
 from fixture.database import MCP_LIVE_SCHEMA_REVISIONS, engine_for, schema_revision
 from fixture.mcp_pg_exports import FORMATS, MAX_EXPORT_BYTES
 from fixture.mcp_pg_reports import build_inputs, build_snapshot
@@ -34,7 +34,7 @@ def _render_export(format_name: str, snapshot: dict) -> bytes:
     return render_report_docx(snapshot)
 
 
-def process_report_job(engine, *, local_fixture: bool, registry_path: str | None) -> bool:
+def process_report_job(engine, *, local_mode: bool, registry_path: str | None) -> bool:
     with engine.begin() as connection:
         claim = connection.execute(text("SELECT * FROM rafiq_fixture.mcp_claim_report_job()")).mappings().one_or_none()
     if claim is None:
@@ -64,7 +64,7 @@ def process_report_job(engine, *, local_fixture: bool, registry_path: str | None
                 report_id=snapshot_id,
                 created_at=claim["created_at"],
                 report_expires=report_expires,
-                local_fixture=local_fixture,
+                local_mode=local_mode,
                 registry_path=registry_path,
             )
             snapshot_json = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -128,12 +128,13 @@ def process_report_export(engine) -> bool:
         }).scalar_one())
 
 
-def process_once(engine, *, local_fixture: bool | None = None, registry_path: str | None = None) -> bool:
-    if local_fixture is None:
-        local_fixture = os.environ.get("RAFIQ_MODE", "local-fixture") == "local-fixture"
+def process_once(engine, *, local_mode: bool | None = None, registry_path: str | None = None) -> bool:
+    source = runtime_benchmark_source()
+    if local_mode is None:
+        local_mode = source.local_mode
     if registry_path is None:
-        registry_path = os.environ.get("RAFIQ_BENCHMARK_REGISTRY") or None
-    did_job = process_report_job(engine, local_fixture=local_fixture, registry_path=registry_path)
+        registry_path = source.registry_path
+    did_job = process_report_job(engine, local_mode=local_mode, registry_path=registry_path)
     did_export = process_report_export(engine)
     return did_job or did_export
 
@@ -158,8 +159,7 @@ def run_worker():
     HEARTBEAT.unlink(missing_ok=True)
     engine = engine_for("worker")
     logging.basicConfig(level=logging.INFO)
-    local_fixture = os.environ.get("RAFIQ_MODE", "local-fixture") == "local-fixture"
-    registry_path = os.environ.get("RAFIQ_BENCHMARK_REGISTRY") or None
+    source = runtime_benchmark_source()
     next_purge = 0.0
     backoff = 0
     try:
@@ -174,7 +174,7 @@ def run_worker():
                     with engine.begin() as connection:
                         connection.execute(text("SELECT rafiq_fixture.mcp_purge_expired_reports()"))
                     next_purge = monotonic() + PURGE_INTERVAL_SECONDS
-                worked = process_once(engine, local_fixture=local_fixture, registry_path=registry_path)
+                worked = process_once(engine, local_mode=source.local_mode, registry_path=source.registry_path)
                 if not worked and not stopping:
                     sleep(IDLE_POLL_SECONDS)
             except (SQLAlchemyError, RuntimeError):

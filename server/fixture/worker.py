@@ -88,16 +88,15 @@ def claim_loop(engine, is_stopping: Callable[[], bool]):
                     last_audit_purge = time.monotonic()
                 job = connection.execute(CLAIM, {"lease_seconds": LEASE_SECONDS}).mappings().first()
                 analytics_claim = study_claim = overview_claim = replay_claim = None
-                rafiq_mode = os.environ.get("RAFIQ_MODE")
                 if (job is None and revision in ANALYTICS_SCHEMA_REVISIONS
-                        and rafiq_mode in ("local-fixture", "local-live") and not is_stopping()):
+                        and os.environ.get("RAFIQ_MODE") in ("local-fixture", "local-live") and not is_stopping()):
                     analytics_claim = claim_analysis(connection)
-                    if analytics_claim is None and rafiq_mode == "local-fixture" and revision in STUDY_SCHEMA_REVISIONS:
+                    if analytics_claim is None and revision in STUDY_SCHEMA_REVISIONS:
                         study_claim = claim_study(connection)
                     if analytics_claim is None and study_claim is None and revision in OVERVIEW_SCHEMA_REVISIONS:
                         overview_claim = claim_overview(connection)
                     if (analytics_claim is None and study_claim is None and overview_claim is None
-                            and rafiq_mode == "local-fixture" and revision in WHAT_IF_SCHEMA_REVISIONS):
+                            and revision in WHAT_IF_SCHEMA_REVISIONS):
                         replay_claim = claim_replay(connection)
             if backoff:
                 logging.info("Synthetic worker claim loop recovered")

@@ -31,7 +31,7 @@ def _rpc_error(identifier, code: int, message: str, status: int, *, headers=None
 def register_mcp_routes(app: FastAPI, *, engine: Engine, settings, verify_driver,
                         account_access, require_conditions, unavailable_problem, problem_factory):
     cursor_key = cursor_secret_bytes(settings.secret_key)
-    local_fixture = settings.local_fixture
+    local_mode = settings.monitoring_enabled
     registry_path = settings.benchmark_registry
 
     def _apply_mcp_cors(request: Request, response: Response) -> Response:
@@ -199,7 +199,7 @@ def register_mcp_routes(app: FastAPI, *, engine: Engine, settings, verify_driver
                     if required == AUTHOR:
                         result = call_report(
                             connection, authority, tool_name, arguments,
-                            local_fixture=local_fixture, registry_path=registry_path,
+                            local_mode=local_mode, registry_path=registry_path,
                         )
                     else:
                         result = call_read(connection, cursor_key, authority, tool_name, arguments)

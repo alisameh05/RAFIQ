@@ -14,7 +14,7 @@ This record tracks qualification and publication of the exact held-out benchmark
 | Independent reviewer reproduction, class dispositions and Ali Sameh release approval | **Pending** | No held-out aggregate exists to reproduce, no independent reviewer is assigned (STF-01 / STF-11), and Ali Sameh has not approved a release candidate or partial-class release. Reaching remains separately gated. | Independent reviewer and Ali Sameh |
 | Exact approved revision verified in D16 and applicable reports (including withheld and withdrawn states) and REL-03 / REL-04 evidence | **Pending** | Hosted D16 and hosted reports stay in `pending` until an approved non-synthetic release index is published via `RAFIQ_BENCHMARK_REGISTRY`. | Analytics, MCP/Reports and Release |
 
-**Held-out benchmark stays pending.** Hosted accounts return `{"state": "pending"}` on `GET /api/v1/analysis/benchmark` (and `{"state": "missing"}` for explicit unknown or synthetic references) until `RAFIQ_BENCHMARK_REGISTRY` points to an approved, non-synthetic release index. Synthetic fixtures (`synthetic-controlled-release-v1`) are scoped strictly to local and CI verification and cannot satisfy any row above.
+**Held-out benchmark stays pending.** Hosted accounts return `{"state": "pending"}` on `GET /api/v1/analysis/benchmark` (and `{"state": "missing"}` for explicit unknown or synthetic references) until `RAFIQ_BENCHMARK_REGISTRY` points to an approved, non-synthetic release index. Synthetic fixtures (`synthetic-controlled-release-v1`) are scoped strictly to CI and the local `local-fixture` and `local-live` profiles and cannot satisfy any row above.
 
 ## Engineering and synthetic evidence available
 

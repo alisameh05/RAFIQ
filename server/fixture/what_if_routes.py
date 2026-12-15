@@ -1,4 +1,4 @@
-"""Fixture-only What-If HTTP boundary."""
+"""What-If HTTP boundary for the local runtime modes."""
 
 from decimal import Decimal
 from hashlib import sha256
@@ -46,7 +46,7 @@ def with_polling(response, run, *, write=False):
     return run
 
 
-def register(app, access, *, local_fixture, cursor_secret):
+def register(app, access, *, local_mode, cursor_secret):
     router = APIRouter(prefix="/api/v1/analysis/what-if/sources")
     cursor_key = hmac.digest(cursor_secret.encode(), b"rafiq/what-if/source-page/v1", sha256)
 
@@ -54,7 +54,7 @@ def register(app, access, *, local_fixture, cursor_secret):
     def sources(request: Request, authorization: Annotated[str | None, Header()] = None,
                 cursor: str | None = None, limit: int = Query(25, ge=1, le=50)):
         with access(request, authorization) as (connection, owner):
-            if not local_fixture:
+            if not local_mode:
                 if cursor is not None:
                     raise source_unavailable()
                 return {"items": [], "nextCursor": None}
@@ -63,13 +63,13 @@ def register(app, access, *, local_fixture, cursor_secret):
     @router.get("/{session_id}", operation_id="getReplaySource")
     def source(session_id: str, request: Request, authorization: Annotated[str | None, Header()] = None):
         with access(request, authorization) as (connection, owner):
-            if not local_fixture:
+            if not local_mode:
                 raise source_unavailable()
             return read_source(connection, owner, session_id)
 
     def validate(selection, request, authorization, body):
         with access(request, authorization) as (connection, owner):
-            if not local_fixture:
+            if not local_mode:
                 raise source_unavailable()
             source = read_source(connection, owner, selection)
             validate_thresholds(source, parse_body(body))
@@ -84,7 +84,7 @@ def register(app, access, *, local_fixture, cursor_secret):
     run_cursor = hmac.digest(cursor_secret.encode(), b"rafiq/what-if/run-page/v1", sha256)
 
     def enabled(connection):
-        if not local_fixture:
+        if not local_mode:
             return False
         if schema_revision(connection, "api") not in WHAT_IF_SCHEMA_REVISIONS:
             raise SessionProblem(503, "temporarily_unavailable", "Saved comparisons are temporarily unavailable")

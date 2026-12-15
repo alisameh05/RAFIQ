@@ -29,7 +29,7 @@
 ## Separately tracked gates and pending approvals
 
 - **Hosted What-If replay sources:** Hosted replay remains gated behind its separate measurement qualification ([API What-If contract](API.md#saved-what-if-comparison-fixture)).
-- **Studio aggregate export approval:** `RAFIQ_STUDY_EXPORT_APPROVED_FORMAT` remains unset by default outside synthetic fixtures pending owning-contributor approval of `rafiq-studio-aggregate-json-v1` on [#132](https://github.com/alisameh05/RAFIQ/issues/132).
+- **Studio aggregate export approval:** `RAFIQ_STUDY_EXPORT_APPROVED_FORMAT` remains unset by default outside synthetic fixtures and the `local-live` profile pending owning-contributor approval of `rafiq-studio-aggregate-json-v1` on [#132](https://github.com/alisameh05/RAFIQ/issues/132).
 - **Held-out benchmark approval:** Hosted `GET /api/v1/analysis/benchmark` remains `pending` (`synthetic-controlled-release-v1` excluded) until institutional approval, reference device runs, independent reproduction and Ali Sameh sign-off are recorded in [the held-out benchmark qualification record](PHASE_5_BENCHMARK_QUALIFICATION.md) ([#134](https://github.com/alisameh05/RAFIQ/issues/134)).
 - **Hosted J6 and release gates:** Applicable hosted J6 report/MCP evidence remains tracked under [#110](https://github.com/alisameh05/RAFIQ/issues/110) / [#101](https://github.com/alisameh05/RAFIQ/issues/101) and [the local J6 record](PHASE_6_J6_EVIDENCE.md); NFR-02 load/capacity (`20/100` concurrent users) remains tracked under `REL-02`.
 

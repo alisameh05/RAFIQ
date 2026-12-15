@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
 import os
-from time import time
+from time import monotonic, time
 from uuid import uuid4
 
 import httpx
@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from fixture.accounts import AccountSettings, create_account_app, from_environment
-from fixture.database import engine_for
+from fixture.database import database_role, engine_for
 from fixture.emergency_dispatch import (
     CHALLENGE_LIFETIME, OBSERVATION_AGE, Confirmation, LiveEmergencyRecipient, check_observation,
 )
@@ -24,6 +24,7 @@ from fixture.sessions import SessionProblem
 from fixture.emergency_receipts import ResendChannel
 from fixture.resend_alert import ResendAlert
 from fixture.storage import StorageDenied, StorageUnavailable, SupabaseClipStorage
+from test_accounts import accounts, published_conditions  # noqa: F401
 
 
 @dataclass(frozen=True)
@@ -475,3 +476,77 @@ def test_local_live_clips_use_private_supabase_storage_and_resend_dispatch(monke
         migrate.dispose()
         api_engine.dispose()
         callback_engine.dispose()
+
+
+def _queued_replay_and_study(client, session):
+    """Queue one What-If replay and one Studio run and return their status paths."""
+    from test_paired_study import schedule
+    from test_sessions import admitted_driver
+    from test_what_if_runs import draft, submit
+    from test_what_if_sources import retained_session
+
+    headers, owner = admitted_driver(client, session)
+    replay = submit(client, headers, draft(client, headers, retained_session(client, headers, owner)))
+    study = schedule(client, headers, "synthetic-paired")
+    assert (replay.status_code, study.status_code) == (202, 202), (replay.text, study.text)
+    return headers, (replay.json()["statusPath"], study.json()["statusPath"])
+
+
+def _run_worker_loop(monkeypatch, mode, finished):
+    """Run the real claim loop in `mode`, keeping the login names of the database under test."""
+    from fixture.worker import claim_loop
+
+    worker = engine_for("worker")
+    database_mode = os.environ.get("RAFIQ_MODE")
+    deadline = monotonic() + 60
+    try:
+        with monkeypatch.context() as live:
+            live.setenv("RAFIQ_MODE", mode)
+            live.setattr("fixture.database.database_role", lambda _mode, role: database_role(database_mode, role))
+            claim_loop(worker, lambda: finished() or monotonic() > deadline)
+    finally:
+        worker.dispose()
+
+
+@pytest.mark.skipif(not os.environ.get("RAFIQ_WORKER_DATABASE_URL"), reason="Requires PostgreSQL database")
+@pytest.mark.parametrize("accounts", ["local-live"], indirect=True)
+def test_worker_completes_replays_and_studies_in_local_live_but_not_hosted_mode(accounts, published_conditions, monkeypatch):
+    client, session, _ = accounts
+    headers, paths = _queued_replay_and_study(client, session)
+
+    def states():
+        return [client.get(path, headers=headers).json()["job"]["state"] for path in paths]
+
+    stop_at = monotonic() + 2
+    _run_worker_loop(monkeypatch, "hosted-validation", lambda: monotonic() > stop_at)
+    assert states() == ["queued", "queued"]
+
+    _run_worker_loop(monkeypatch, "local-live", lambda: not {"queued", "processing"} & set(states()))
+    assert states() == ["ready", "ready"]
+    replay = client.get(paths[0], headers=headers).json()["result"]
+    assert replay["reproduced"] is True and replay["comparison"][0]["simulated"]["episodes"] == 1
+    study = client.get(paths[1], headers=headers).json()["result"]
+    assert study["inference"]["pValue"] == 0.001953125
+
+
+@pytest.mark.skipif(not os.environ.get("RAFIQ_API_DATABASE_URL"), reason="Requires PostgreSQL database")
+@pytest.mark.parametrize("accounts", ["local-live"], indirect=True)
+def test_local_live_benchmark_defaults_to_the_controlled_release_and_accepts_a_registry(
+    accounts, published_conditions, tmp_path,
+):
+    from test_benchmark_publication import held_out_registry
+    from test_sessions import admitted_driver
+
+    client, session, _ = accounts
+    headers, _ = admitted_driver(client, session)
+    path = "/api/v1/analysis/benchmark"
+    current = client.get(path, headers=headers).json()
+    assert current["state"] == "approved"
+    assert current["result"]["releaseId"] == "synthetic-controlled-release-v1"
+    assert client.get(path).status_code == 401
+
+    registry, artifact = held_out_registry(tmp_path)
+    with client.app.state.fresh_account_app(benchmark_registry=str(registry)) as (overridden, _):
+        assert overridden.get(path, headers=headers).json() == {"state": "approved", "result": artifact}
+    with client.app.state.fresh_account_app(local_live=False) as (hosted, _):
+        assert hosted.get(path, headers=headers).json() == {"state": "pending"}

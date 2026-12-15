@@ -43,6 +43,7 @@ def claim(worker, target):
         process_replay_claim(worker, lease)
 
 
+@pytest.mark.parametrize("accounts", ["local-fixture", "local-live"], indirect=True)
 def test_saved_replay_is_reproducible_and_private(accounts, published_conditions, worker):
     client, session, _ = accounts
     headers, owner = admitted_driver(client, session)
@@ -97,6 +98,7 @@ def test_saved_replay_is_reproducible_and_private(accounts, published_conditions
     assert client.post(path + "/retry", headers=headers).status_code == 404
 
 
+@pytest.mark.parametrize("accounts", ["local-fixture", "local-live"], indirect=True)
 def test_replay_recovers_same_run_and_withholds_expired_publication(accounts, published_conditions, worker):
     client, session, _ = accounts
     headers, owner = admitted_driver(client, session)

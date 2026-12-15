@@ -916,9 +916,9 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
             require_account_conditions(row, conditions)
             yield connection, row["id"]
 
-    benchmark_publication.register(app, playback_access, local_fixture=settings.local_fixture,
+    benchmark_publication.register(app, playback_access, local_mode=settings.monitoring_enabled,
                                    registry_path=settings.benchmark_registry)
-    what_if_routes.register(app, playback_access, local_fixture=settings.local_fixture, cursor_secret=settings.secret_key)
+    what_if_routes.register(app, playback_access, local_mode=settings.monitoring_enabled, cursor_secret=settings.secret_key)
 
     @app.get("/api/v1/clips", operation_id="listClips")
     def list_owned_clips(request: Request, authorization: Annotated[str | None, Header()] = None,
@@ -1117,7 +1117,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 return analytics_response(read_analysis(connection, row["id"], reference))
             return analytics_status(connection, row["id"], reference)
 
-    if settings.local_fixture:
+    if settings.monitoring_enabled:
         @contextmanager
         def study_access(request, authorization, *, exclusive=False):
             identity = verified_identity(authorization, settings, request.app.state.clerk)
@@ -1127,8 +1127,6 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 yield connection, row["id"]
 
         register_study_routes(app, study_access)
-
-    if settings.monitoring_enabled:
 
         def accept_analysis(request, authorization, session_id, key):
             identity = verified_identity(authorization, settings, request.app.state.clerk)
