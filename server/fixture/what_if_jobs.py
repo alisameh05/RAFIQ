@@ -11,11 +11,13 @@ from fixture.data_lifecycle import session_eligibility
 from fixture.sessions import SessionProblem, timestamp
 from fixture.sync import FIXTURE_WRAP_KEY, encode_token
 from fixture.what_if_sources import (
-    CADENCE_MS, RECORDED_SCORE_POLICIES, page_cursor, parse_cursor, read_evidence, source_unavailable,
+    LOCAL_LIVE_SERIES_VERSION, RECORDED_SCORE_POLICIES, page_cursor, parse_cursor, read_evidence, source_unavailable,
     validate_thresholds,
 )
 
 METHOD_VERSION = "fixture-score-replay-v1"
+LOCAL_LIVE_METHOD_VERSION = "local-live-score-replay-v1"
+SUPPORTED_METHOD_VERSIONS = frozenset((METHOD_VERSION, LOCAL_LIVE_METHOD_VERSION))
 RESULT_VERSION = "what-if-result-v1"
 PATH = "/api/v1/analysis/what-if/runs"
 RUN_FIELDS = "j.id, j.session_id, j.source_finalization, j.input_revision, j.input, j.state, j.created_at, j.updated_at"
@@ -71,7 +73,7 @@ def read_run(connection, owner, reference, *, retry=False):
         if job.state == "invalid":
             raise SessionProblem(409, "invalid_replay", "Choose eligible inputs for a new simulation")
         if job.state == "retryable":
-            source, _, _ = read_evidence(connection, owner, str(job.session_id), lock=True)
+            source, _, _, _ = read_evidence(connection, owner, str(job.session_id), lock=True)
             if source["sourceRevision"] != job.input["source"]["sourceRevision"]:
                 raise run_unavailable()
             connection.execute(text("""
@@ -123,7 +125,7 @@ def start_run(connection, owner, body, key):
     # in the same direction as retry and worker publication (session, then run).
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:owner, 129))"),
                        {"owner": str(owner)})
-    source, evidence, finalization = read_evidence(connection, owner, body["sessionId"], lock=True)
+    source, evidence, finalization, cadence_ms = read_evidence(connection, owner, body["sessionId"], lock=True)
     validate_thresholds(source, {key: body[key] for key in ("sourceRevision", "thresholds")})
     proposed = {item["behavior"]: float(item["score"]) or 0.0 for item in body["thresholds"]}
     scope = []
@@ -134,15 +136,18 @@ def start_run(connection, owner, body, key):
             scope.append({"behavior": behavior, "baseline": float(recorded[behavior]), "proposed": proposed[behavior],
                           **evidence[behavior]})
     source["hasReferenceLabels"] = any(sample["label"] is not None for row in scope for sample in row["samples"])
+    method_version = (
+        LOCAL_LIVE_METHOD_VERSION if source["seriesVersion"] == LOCAL_LIVE_SERIES_VERSION else METHOD_VERSION
+    )
     accepted = {
-        "source": source, "methodVersion": METHOD_VERSION, "analysisVersion": RESULT_VERSION,
+        "source": source, "methodVersion": method_version, "analysisVersion": RESULT_VERSION,
         "baseline": [{"behavior": row["behavior"], "score": row["baseline"]} for row in scope],
         "thresholds": [{"behavior": row["behavior"], "score": row["proposed"]} for row in scope],
         "scope": [{"behavior": row["behavior"], "sampleSize": len(row["samples"]),
                    "observableMs": row["observableMs"]} for row in scope],
-        "cadenceMs": CADENCE_MS,
+        "cadenceMs": cadence_ms,
     }
-    inputs = {"cadenceMs": CADENCE_MS, "scope": scope}
+    inputs = {"cadenceMs": cadence_ms, "scope": scope}
     revision = replay_revision(accepted, inputs)
     params = {"owner": owner, "session": UUID(source["sessionId"]), "authority": authority_revision(connection),
               "revision": revision, "key": key, "finalization": finalization}

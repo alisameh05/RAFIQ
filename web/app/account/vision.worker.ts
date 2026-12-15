@@ -148,7 +148,10 @@ class BrowserVision {
 
     const cues = noObservation(this.detector.backend);
     const behaviorConfidence: NonNullable<VisionObservation['confidenceByBehavior']> = {};
+    const behaviorScores: NonNullable<VisionObservation['scoresByBehavior']> = {};
+    const roundScore = (value: number) => Math.round(Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)) * 10000) / 10000;
     cues.confidenceByBehavior = behaviorConfidence;
+    cues.scoresByBehavior = behaviorScores;
     const [landmarks] = face.faceLandmarks;
     const [expressions] = face.faceBlendshapes;
     const [pose] = face.facialTransformationMatrixes;
@@ -179,6 +182,10 @@ class BrowserVision {
         if (cues.positive.drowsiness) {
           behaviorConfidence.drowsiness = Math.max(eyeMetrics.confidence, blendshapeClosure ? Math.min(leftBlinkScore, rightBlinkScore) : 0);
           cues.confidence = behaviorConfidence.drowsiness;
+          behaviorScores.drowsiness = roundScore(Math.max(0.65, behaviorConfidence.drowsiness ?? 0.65));
+        } else {
+          const earProximity = ear < 0.30 ? Math.max(0, (0.30 - ear) / (0.30 - 0.21)) * 0.60 : 0;
+          behaviorScores.drowsiness = roundScore(Math.min(0.64, Math.max(Math.min(leftBlinkScore, rightBlinkScore) * 0.64, earProximity)));
         }
       }
 
@@ -190,6 +197,9 @@ class BrowserVision {
         if (poseResult.distracted) {
           behaviorConfidence.distraction = poseResult.confidence;
           cues.confidence = Math.max(cues.confidence, poseResult.confidence);
+          behaviorScores.distraction = roundScore(Math.max(0.65, poseResult.confidence));
+        } else {
+          behaviorScores.distraction = roundScore(Math.min(0.64, poseResult.rawScore));
         }
       }
     }
@@ -206,6 +216,7 @@ class BrowserVision {
         if (!interaction.availability[behavior]) continue;
         const positive = interaction.positive[behavior];
         cues.positive[behavior] = positive;
+        behaviorScores[behavior] = roundScore(interaction.rawScore[behavior] ?? 0);
         if (positive) {
           const score = interaction.confidence[behavior] ?? 0;
           behaviorConfidence[behavior] = score;

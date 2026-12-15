@@ -46,6 +46,7 @@ export type FrameCues = {
   positive: PositiveCues;
   confidence: number;
   confidenceByBehavior?: Partial<Record<BehaviorCode, number>>;
+  scoresByBehavior?: Partial<Record<BehaviorCode, number>>;
   telemetry?: VisionTelemetry;
 };
 

@@ -4,7 +4,8 @@ connection <- file("stdin", open = "r")
 request <- fromJSON(readLines(connection, warn = FALSE), simplifyVector = FALSE)
 close(connection)
 stopifnot(identical(request$schemaVersion, 1L), identical(request$kind, "whatIf"),
-          identical(request$methodVersion, "fixture-score-replay-v1"))
+          is.character(request$methodVersion), length(request$methodVersion) == 1L,
+          request$methodVersion %in% c("fixture-score-replay-v1", "local-live-score-replay-v1"))
 
 describe <- function(positive, times, segments, cadence, exposure) {
   continued <- c(FALSE, head(positive, -1L) & diff(times) == cadence & diff(segments) == 0L)

@@ -14,17 +14,22 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap
 from sqlalchemy import text
 
-from fixture.analytics_jobs import BEHAVIORS, FIXTURE_VERSIONS, canonical
+from fixture.analytics_jobs import BEHAVIORS, FIXTURE_VERSIONS, canonical, is_supported_versions
 from fixture.data_lifecycle import session_eligibility
 from fixture.sessions import SessionProblem, timestamp
 from fixture.sync import FIXTURE_WRAP_KEY, decode_token, encode_token
 
 SERIES_VERSION = "fixture-what-if-series-v1"
 LABELED_SERIES_VERSION = "fixture-what-if-labeled-series-v1"
+LOCAL_LIVE_CATALOG = "rafiq-phase2-catalog-1"
+LOCAL_LIVE_POLICY = "rafiq-phase2-policy-1"
+LOCAL_LIVE_SERIES_VERSION = "local-live-what-if-series-v1"
 CADENCE_MS = 100
+LOCAL_LIVE_CADENCE_MS = 250
 MIN_SAMPLES = 10
 MAX_ELAPSED_MS = 600_000
 MAX_RECORDS = 128
+LOCAL_LIVE_MAX_RECORDS = 2048
 MAX_SAMPLES_PER_RECORD = 55
 MAX_PAGE_SCAN = 50
 SOURCE_FIELDS = """
@@ -36,7 +41,14 @@ SOURCE_ROWS = f"""
     JOIN rafiq_fixture.device_keys k ON (k.driver_id, k.device_id) = (s.driver_id, s.device_id)
     WHERE s.driver_id = :owner AND s.state = 'ended' AND s.finalization_kind = 'normal'
       AND {session_eligibility('s')} AND s.elapsed_ms BETWEEN 1 AND {MAX_ELAPSED_MS}
-      AND s.versions = CAST(:versions AS jsonb)
+      AND (
+          s.versions = CAST(:versions AS jsonb)
+          OR (
+              s.versions->>'catalog' = :live_catalog
+              AND s.versions->>'policy' = :live_policy
+              AND s.versions ? 'model'
+          )
+      )
       AND EXISTS (
           SELECT 1 FROM rafiq_fixture.session_items i
           JOIN rafiq_fixture.sync_receipts r USING (item_id, session_id, driver_id)
@@ -44,12 +56,44 @@ SOURCE_ROWS = f"""
             AND i.kind = 'measurement' AND r.status = 'committed'
       )
 """
-# A fixture source records the policy version, which fixes its baseline at admission.
+# Each policy version fixes its baseline thresholds at admission.
 RECORDED_SCORE_POLICIES = {
     "fixture-policy-1": {"drowsiness": Decimal("0.80"), "phoneUse": Decimal("0.85")},
+    LOCAL_LIVE_POLICY: {
+        "drowsiness": Decimal("0.65"),
+        "distraction": Decimal("0.65"),
+        "phoneUse": Decimal("0.25"),
+        "eating": Decimal("0.25"),
+        "drinking": Decimal("0.25"),
+    },
 }
-SCORE_TO_BEHAVIOR = {"drowsinessScore": "drowsiness", "phoneUseScore": "phoneUse"}
+SCORE_TO_BEHAVIOR = {
+    "drowsinessScore": "drowsiness",
+    "distractionScore": "distraction",
+    "phoneUseScore": "phoneUse",
+    "eatingScore": "eating",
+    "drinkingScore": "drinking",
+}
 THRESHOLD_BEHAVIORS = frozenset(SCORE_TO_BEHAVIOR.values())
+
+
+def source_profile(versions):
+    if versions == FIXTURE_VERSIONS:
+        return (
+            (SERIES_VERSION, LABELED_SERIES_VERSION),
+            CADENCE_MS,
+            MAX_RECORDS,
+            RECORDED_SCORE_POLICIES["fixture-policy-1"],
+        )
+    if (is_supported_versions(versions) and versions["catalog"] == LOCAL_LIVE_CATALOG
+            and versions["policy"] == LOCAL_LIVE_POLICY):
+        return (
+            (LOCAL_LIVE_SERIES_VERSION,),
+            LOCAL_LIVE_CADENCE_MS,
+            LOCAL_LIVE_MAX_RECORDS,
+            RECORDED_SCORE_POLICIES[LOCAL_LIVE_POLICY],
+        )
+    return None
 
 
 def source_unavailable():
@@ -95,10 +139,11 @@ def read_observation(item, end_ms, elapsed):
     return Observation(start, end, frozenset(codes))
 
 
-def add_measurements(item, end_ms, elapsed, recorded, series_versions):
+def add_measurements(item, end_ms, elapsed, recorded, series_versions, *, allowed_series, cadence_ms,
+                     allowed_behaviors):
     samples = item["samples"]
     version = item["seriesVersion"]
-    require(version in (SERIES_VERSION, LABELED_SERIES_VERSION))
+    require(version in allowed_series)
     series_versions.add(version)
     require(len(series_versions) == 1 and end_ms is None
             and type(samples) is list and 1 <= len(samples) <= MAX_SAMPLES_PER_RECORD)
@@ -112,40 +157,43 @@ def add_measurements(item, end_ms, elapsed, recorded, series_versions):
         label = reference if type(reference) is bool else None
         at, score = sample["atMs"], sample["value"]
         behavior = SCORE_TO_BEHAVIOR[sample["code"]]
-        require(type(at) is int and previous < at < elapsed and at % CADENCE_MS == 0
-                and sample["unit"] == "score" and type(score) in (int, float) and 0 <= score <= 1
-                and at not in recorded[behavior])
+        require(behavior in allowed_behaviors and type(at) is int and previous < at < elapsed
+                and at % cadence_ms == 0 and sample["unit"] == "score"
+                and type(score) in (int, float) and 0 <= score <= 1 and at not in recorded[behavior])
         recorded[behavior][at] = {"atMs": at, "score": score, "label": label}
         previous = at
 
 
-def prepare_measurements(owner, source, rows):
+def prepare_measurements(owner, source, rows, *, allowed_series, cadence_ms, policy_thresholds):
     elapsed = source.elapsed_ms
     aad = {"ownerId": str(owner), "sessionId": str(source.id), "deviceId": str(source.device_id),
            "keyId": str(source.key_id)}
     key = AESGCM(aes_key_unwrap(FIXTURE_WRAP_KEY, decode_token(source.wrapped_key)))
     observations = []
-    recorded = {behavior: {} for behavior in THRESHOLD_BEHAVIORS}
+    allowed_behaviors = frozenset(policy_thresholds)
+    recorded = {behavior: {} for behavior in allowed_behaviors}
     series_versions = set()
     for row in rows:
         item = decode_record(key, aad, row, source.versions)
         if row.kind == "observationInterval":
             observations.append(read_observation(item, row.end_ms, elapsed))
         else:
-            add_measurements(item, row.end_ms, elapsed, recorded, series_versions)
+            add_measurements(item, row.end_ms, elapsed, recorded, series_versions,
+                             allowed_series=allowed_series, cadence_ms=cadence_ms,
+                             allowed_behaviors=allowed_behaviors)
     end = 0
-    expected = {behavior: set() for behavior in THRESHOLD_BEHAVIORS}
-    exposure = dict.fromkeys(THRESHOLD_BEHAVIORS, 0)
-    segment = dict.fromkeys(THRESHOLD_BEHAVIORS, 0)
+    expected = {behavior: set() for behavior in allowed_behaviors}
+    exposure = dict.fromkeys(allowed_behaviors, 0)
+    segment = dict.fromkeys(allowed_behaviors, 0)
     prior = frozenset()
     for interval in sorted(observations, key=lambda value: value.start):
         require(interval.start == end)
         end = interval.end
-        first_tick = -(-interval.start // CADENCE_MS) * CADENCE_MS
-        for behavior in interval.observable & THRESHOLD_BEHAVIORS:
+        first_tick = -(-interval.start // cadence_ms) * cadence_ms
+        for behavior in interval.observable & allowed_behaviors:
             if behavior not in prior:
                 segment[behavior] += 1
-            ticks = range(first_tick, end, CADENCE_MS)
+            ticks = range(first_tick, end, cadence_ms)
             expected[behavior].update(ticks)
             exposure[behavior] += interval.end - interval.start
             for tick in ticks:
@@ -155,7 +203,7 @@ def prepare_measurements(owner, source, rows):
     require(end == elapsed and all(recorded[key].keys() <= expected[key] for key in recorded))
     thresholds = [
         {"behavior": behavior, "min": 0, "max": 1, "step": 0.01, "precision": 2, "initial": float(initial)}
-        for behavior, initial in RECORDED_SCORE_POLICIES[source.versions["policy"]].items()
+        for behavior, initial in policy_thresholds.items()
         if len(expected[behavior]) >= MIN_SAMPLES and recorded[behavior].keys() == expected[behavior]
     ]
     if not thresholds:
@@ -170,6 +218,10 @@ def prepare_measurements(owner, source, rows):
 
 
 def project(connection, owner, source):
+    profile = source_profile(source.versions)
+    if profile is None:
+        return None
+    allowed_series, cadence_ms, max_records, policy_thresholds = profile
     rows = connection.execute(text("""
         SELECT i.item_id, i.kind, i.end_ms, i.payload
         FROM rafiq_fixture.session_items i
@@ -177,11 +229,14 @@ def project(connection, owner, source):
         WHERE i.session_id = :session AND i.driver_id = :owner AND r.status = 'committed'
           AND i.kind IN ('observationInterval', 'measurement')
         ORDER BY i.item_id LIMIT :limit
-    """), {"session": source.id, "owner": owner, "limit": MAX_RECORDS + 1}).all()
-    if not rows or len(rows) > MAX_RECORDS:
+    """), {"session": source.id, "owner": owner, "limit": max_records + 1}).all()
+    if not rows or len(rows) > max_records:
         return None
     try:
-        thresholds, version, evidence = prepare_measurements(owner, source, rows)
+        thresholds, version, evidence = prepare_measurements(
+            owner, source, rows, allowed_series=allowed_series,
+            cadence_ms=cadence_ms, policy_thresholds=policy_thresholds,
+        )
     except (ValueError, KeyError, TypeError, InvalidTag, InvalidUnwrap):
         return None
     digest = sha256(source.finalization_fingerprint.encode())
@@ -194,7 +249,7 @@ def project(connection, owner, source):
         "hasReferenceLabels": any(sample["label"] is not None for row in evidence.values() for sample in row["samples"]),
         "thresholds": thresholds,
         "adjustableBehaviors": [entry["behavior"] for entry in thresholds],
-    }, evidence
+    }, evidence, cadence_ms
 
 
 def read_evidence(connection, owner, session_id, *, lock=False):
@@ -205,12 +260,16 @@ def read_evidence(connection, owner, session_id, *, lock=False):
     locking = "FOR SHARE OF s" if lock else ""
     source = connection.execute(text(f"""
         SELECT {SOURCE_FIELDS} {SOURCE_ROWS} AND s.id = :session {locking}
-    """), {"owner": owner, "versions": canonical(FIXTURE_VERSIONS), "session": reference}).one_or_none()
+    """), {
+        "owner": owner, "versions": canonical(FIXTURE_VERSIONS),
+        "live_catalog": LOCAL_LIVE_CATALOG, "live_policy": LOCAL_LIVE_POLICY,
+        "session": reference,
+    }).one_or_none()
     result = project(connection, owner, source) if source is not None else None
     if result is None:
         raise source_unavailable()
-    display, evidence = result
-    return display, evidence, source.finalization_fingerprint
+    display, evidence, cadence_ms = result
+    return display, evidence, source.finalization_fingerprint, cadence_ms
 
 
 def read_source(connection, owner, session_id):
@@ -238,7 +297,11 @@ def page_cursor(secret, owner, source):
 
 
 def list_sources(connection, owner, secret, limit, cursor):
-    params = {"owner": owner, "versions": canonical(FIXTURE_VERSIONS), "scan": MAX_PAGE_SCAN + 1}
+    params = {
+        "owner": owner, "versions": canonical(FIXTURE_VERSIONS),
+        "live_catalog": LOCAL_LIVE_CATALOG, "live_policy": LOCAL_LIVE_POLICY,
+        "scan": MAX_PAGE_SCAN + 1,
+    }
     before = ""
     if cursor is not None:
         params["before_at"], params["before_id"] = parse_cursor(cursor, secret, owner)

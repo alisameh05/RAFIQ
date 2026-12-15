@@ -33,6 +33,7 @@ import { createWarningPolicy, LIVE_OBSERVATION_TIMING, type PolicyEvent, type Po
 import { observeCamera } from './vision-client';
 import { takeVisionHandoff, type VisionHandoff } from './vision-handoff';
 import bundlePin from './vision-bundle-pin.json';
+import { WhatIfMeasurementRecorder } from './what-if-recorder';
 import { discardUnsentClips, enqueueEncryptedClip, queuedClips, type QueuedClip } from './clip-private-store';
 import { syncQueuedClips } from './clip-sync';
 import { clipOutcome } from './clip-outcome';
@@ -194,6 +195,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   const liveInterval = useRef<{ atMs: number; status: IntervalStatus; behaviors: BehaviorCode[] }>({
     atMs: 0, status: 'observationLoss', behaviors: [],
   });
+  const measurementRecorder = useRef(new WhatIfMeasurementRecorder());
   const lastDatasetSample = useRef<{
     atMs: number;
     behavior: DatasetBehaviorLabel;
@@ -504,6 +506,11 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
             : previous.status === 'deliberatePause' ? 'Deliberate pause' : null;
           enqueue(makeObservationInterval({ sessionId, versions: session.versions }, previous.atMs,
             atMs, previous.status, previous.behaviors, reason));
+          for (const measurement of measurementRecorder.current.commitInterval(
+            { sessionId, versions: session.versions }, previous.atMs, atMs, previous.status, previous.behaviors,
+          )) {
+            enqueue(measurement);
+          }
         }
         liveInterval.current = { atMs, status, behaviors };
       }
@@ -748,6 +755,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     if (endIntent.current) return;
     markMissingFrames(frame.capturedAtMs);
     lastLiveFrame.current = frame.capturedAtMs;
+    measurementRecorder.current.observeFrame(Math.round(frame.capturedAtMs), cues);
     setLatestCues(cues);
     const events = cues.feedUsable ? policy.current.restoreObservation(frame.capturedAtMs) : [];
     events.push(...policy.current.ingest({ ...frame, frameId: ++frameId.current, cues }));
@@ -1021,6 +1029,11 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
         handoff?.client.close();
         stopTone();
         enqueueInterval(policy.current.snapshot(), endedAtMs, true);
+        if (!effectiveFixture && recordRef.current) {
+          for (const measurement of measurementRecorder.current.flush({ sessionId, versions: recordRef.current.versions })) {
+            enqueue(measurement);
+          }
+        }
         applyEvents(policy.current.finalize(endedAtMs), true);
       }
       const intent = endIntent.current;

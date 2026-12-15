@@ -500,6 +500,7 @@ async function routeMonitoringApi(page: Page, origin: string) {
   const sessionDevices = new Map<string, string>();
   const sessionModes = new Map<string, string>();
   const admissions: Array<Record<string, unknown>> = [];
+  const syncedItems: Array<{ itemId: string; kind: string; schemaVersion: string; endMs: number | null; payload: string }> = [];
   const finalizations: Array<Record<string, unknown>> = [];
   await page.route(api + '/**', async (route: Route) => {
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers, body: '' });
@@ -555,7 +556,10 @@ async function routeMonitoringApi(page: Page, origin: string) {
         return route.fulfill({ status: 201, headers, json: rec });
       }
       if (route.request().method() === 'PUT' && match[2] === '/sync') {
-        const body = route.request().postDataJSON() as { items?: Array<{ itemId: string }> };
+        const body = route.request().postDataJSON() as {
+          items?: Array<{ itemId: string; kind: string; schemaVersion: string; endMs: number | null; payload: string }>;
+        };
+        syncedItems.push(...(body.items ?? []));
         return route.fulfill({ headers, json: {
           sessionId: sid,
           receipts: (body.items ?? []).map((item) => ({ itemId: item.itemId, status: 'committed', detail: null, durableAt: new Date().toISOString() })),
@@ -575,7 +579,7 @@ async function routeMonitoringApi(page: Page, origin: string) {
     }
     return route.fulfill({ status: 200, headers, json: {} });
   });
-  return { admissions, finalizations };
+  return { admissions, syncedItems, finalizations };
 }
 
 test('D03 HUD renders live telemetry, audio alert toggle, and observation-loss recovery in browser', async ({ page }) => {
@@ -735,6 +739,13 @@ async function installLiveVisionHarness(page: Page) {
         positive: { drowsiness: drowsy, distraction: false, phoneUse: false, eating: false, drinking: false },
         confidence: drowsy ? 0.86 : 0.9,
         confidenceByBehavior: drowsy ? { drowsiness: 0.86 } : {},
+        scoresByBehavior: {
+          drowsiness: drowsy ? 0.86 : 0.12,
+          distraction: 0.08,
+          phoneUse: 0,
+          eating: 0,
+          drinking: 0,
+        },
         telemetry: {
           driverState: drowsy ? 'Drowsy' : 'Normal', activeStates: [drowsy ? 'Drowsy' : 'Normal'],
           ear: drowsy ? 0.142 : 0.312, leftEar: drowsy ? 0.14 : 0.31, rightEar: drowsy ? 0.144 : 0.314,
@@ -834,9 +845,29 @@ async function setHarnessMode(page: Page, mode: HarnessMode) {
   }, mode);
 }
 
+async function capturePlaintextLocalItems(page: Page) {
+  const captured: Array<Record<string, unknown>> = [];
+  await page.exposeFunction('__rafiqRecordPlaintextLocalItem', (text: string) => {
+    captured.push(JSON.parse(text) as Record<string, unknown>);
+  });
+  await page.addInitScript(() => {
+    const record = (window as unknown as { __rafiqRecordPlaintextLocalItem: (text: string) => void }).__rafiqRecordPlaintextLocalItem;
+    const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+    crypto.subtle.encrypt = (algorithm, key, data) => {
+      const bytes = data instanceof ArrayBuffer ? new Uint8Array(data)
+        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      const text = new TextDecoder().decode(bytes);
+      if (text.startsWith('{')) void record(text);
+      return encrypt(algorithm, key, data);
+    };
+  });
+  return captured;
+}
+
 async function startLocalLiveSession(page: Page, options: { supervised?: boolean } = {}) {
   const origin = localLiveOrigin!;
   await signInLocalLive(page, origin);
+  const plaintextItems = await capturePlaintextLocalItems(page);
   await installLiveVisionHarness(page);
   const api = await routeMonitoringApi(page, origin);
 
@@ -857,7 +888,7 @@ async function startLocalLiveSession(page: Page, options: { supervised?: boolean
   await expect(main.getByRole('button', { name: 'Start session' })).toHaveAttribute('aria-disabled', 'false', { timeout: 15_000 });
   await main.getByRole('button', { name: 'Start session' }).click();
   await expect(page).toHaveURL(/\/account\/session\?session=/);
-  return { main, api };
+  return { main, api, plaintextItems };
 }
 
 test('local-live mode rejects synthetic fixtures and verifies cpu-v1 bundle in D02', async ({ page }) => {
@@ -877,7 +908,7 @@ test('local-live mode rejects synthetic fixtures and verifies cpu-v1 bundle in D
 test('local-live D02 hands the cpu-v1 worker and stream to D03 for live telemetry, loss pause, resume and end', async ({ page }) => {
   test.skip(!localLiveOrigin || !process.env.RAFIQ_LOCAL_CLERK_KEY, 'Requires a local-live Next.js server.');
   test.setTimeout(150_000);
-  const { main, api } = await startLocalLiveSession(page);
+  const { main, api, plaintextItems } = await startLocalLiveSession(page);
 
   // D02 framed the view through the real worker and pinned the verified bundle in the admitted session.
   const afterAdmission = await harnessState(page);
@@ -958,7 +989,65 @@ test('local-live D02 hands the cpu-v1 worker and stream to D03 for live telemetr
   await expect(page).toHaveURL(/\/account\/summary\?session=/, { timeout: 30_000 });
   expect(api.finalizations).toHaveLength(1);
   expect(api.finalizations[0]).toMatchObject({ kind: 'normal' });
-  expect((api.finalizations[0].requiredItemIds as string[]).length).toBeGreaterThan(0);
+  const requiredIds = api.finalizations[0].requiredItemIds as string[];
+  expect(requiredIds.length).toBeGreaterThan(0);
+
+  // Every usable observationInterval is backed by exact 250 ms What-If measurement batches.
+  const syncedMeasurements = api.syncedItems.filter((item) => item.kind === 'measurement');
+  expect(syncedMeasurements.length).toBeGreaterThan(0);
+  for (const item of syncedMeasurements) {
+    expect(item.endMs).toBeNull();
+    expect(item.payload.length).toBeLessThanOrEqual(8192);
+    expect(requiredIds).toContain(item.itemId);
+  }
+  const intervals = plaintextItems
+    .filter((item) => item.kind === 'observationInterval' && requiredIds.includes(String(item.itemId)))
+    .map((item) => ({
+      startMs: Number(item.startMs),
+      endMs: Number(item.endMs),
+      status: String(item.status),
+      behaviors: (item.observableBehaviors as string[]) ?? [],
+    }));
+  const measurements = plaintextItems
+    .filter((item) => item.kind === 'measurement' && requiredIds.includes(String(item.itemId)));
+  expect(measurements.length).toBeGreaterThan(0);
+  const expectedTicksByBehavior = new Map<string, number[]>();
+  for (const interval of intervals) {
+    if (interval.status !== 'usable') continue;
+    const firstTick = Math.ceil(interval.startMs / 250) * 250;
+    for (const behavior of interval.behaviors) {
+      const list = expectedTicksByBehavior.get(behavior) ?? [];
+      for (let tick = firstTick; tick < interval.endMs; tick += 250) list.push(tick);
+      expectedTicksByBehavior.set(behavior, list);
+    }
+  }
+  const recordedTicksByBehavior = new Map<string, number[]>();
+  const codeToBehavior: Record<string, string> = {
+    drowsinessScore: 'drowsiness',
+    distractionScore: 'distraction',
+    phoneUseScore: 'phoneUse',
+    eatingScore: 'eating',
+    drinkingScore: 'drinking',
+  };
+  for (const item of measurements) {
+    expect(item.seriesVersion).toBe('local-live-what-if-series-v1');
+    const samples = item.samples as Array<{ atMs: number; code: string; value: number; unit: string }>;
+    let prev = -1;
+    for (const sample of samples) {
+      expect(sample.atMs).toBeGreaterThan(prev);
+      expect(sample.atMs % 250).toBe(0);
+      expect(sample.unit).toBe('score');
+      prev = sample.atMs;
+      const behavior = codeToBehavior[sample.code];
+      expect(behavior).toBeTruthy();
+      const list = recordedTicksByBehavior.get(behavior) ?? [];
+      list.push(sample.atMs);
+      recordedTicksByBehavior.set(behavior, list);
+    }
+  }
+  for (const [behavior, expectedTicks] of expectedTicksByBehavior) {
+    expect((recordedTicksByBehavior.get(behavior) ?? []).sort((a, b) => a - b)).toEqual(expectedTicks.sort((a, b) => a - b));
+  }
 });
 
 test('local-live passive supervised motion hides telemetry while warnings stay visible', async ({ page }) => {

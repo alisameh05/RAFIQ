@@ -2,6 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import {
+  LOCAL_LIVE_WHAT_IF_BATCH_SIZE, LOCAL_LIVE_WHAT_IF_CADENCE_MS, LOCAL_LIVE_WHAT_IF_SERIES,
+  WhatIfMeasurementRecorder,
+} from '../app/account/what-if-recorder';
+import {
   analysisFixtureApi, analysisFixtureOrigin, corsHeaders, installAnalysisAccount, respondToPreflight, signInFixture,
 } from './analysis-fixture';
 
@@ -466,4 +470,59 @@ test('D03 live observation intervals tile the whole session from zero to the fin
   expect(intervals[0].startMs).toBe(0);
   intervals.slice(1).forEach((interval, index) => expect(interval.startMs).toBe(intervals[index].endMs));
   expect(intervals.at(-1)!.endMs).toBe(elapsedMs);
+});
+
+test('WhatIfMeasurementRecorder aligns 250 ms score batches to usable observationIntervals', () => {
+  const recorder = new WhatIfMeasurementRecorder();
+  const base = {
+    sessionId: randomUUID(),
+    versions: { catalog: 'rafiq-phase2-catalog-1', model: 'a'.repeat(64), policy: 'rafiq-phase2-policy-1' },
+  };
+  const cues = (drowsinessScore: number, distractionScore: number) => ({
+    feedUsable: true,
+    availability: { drowsiness: true, distraction: true, phoneUse: false, eating: false, drinking: false },
+    positive: { drowsiness: drowsinessScore >= 0.65, distraction: distractionScore >= 0.65 },
+    confidence: Math.max(drowsinessScore, distractionScore),
+    scoresByBehavior: { drowsiness: drowsinessScore, distraction: distractionScore },
+  });
+
+  // Produce > 40 samples (10.5 seconds = 42 ticks) with an observationLoss gap in the middle.
+  recorder.observeFrame(100, cues(0.15, 0.1));
+  recorder.observeFrame(600, cues(0.72, 0.2));
+  const first = recorder.commitInterval(base, 0, 10_500, 'usable', ['drowsiness', 'distraction']);
+  expect(first).toHaveLength(2);
+  expect(first[0].seriesVersion).toBe(LOCAL_LIVE_WHAT_IF_SERIES);
+  expect(first[0].samples).toHaveLength(LOCAL_LIVE_WHAT_IF_BATCH_SIZE);
+  expect(first[1].samples).toHaveLength(LOCAL_LIVE_WHAT_IF_BATCH_SIZE);
+
+  // Gap interval emits nothing and advances past observationLoss.
+  expect(recorder.commitInterval(base, 10_500, 11_100, 'observationLoss', [])).toEqual([]);
+  recorder.observeFrame(11_200, cues(0.81, 0.35));
+  const postGap = recorder.commitInterval(base, 11_100, 11_800, 'usable', ['drowsiness']);
+  expect(postGap).toEqual([]);
+
+  const flushed = recorder.flush(base);
+  const all = [...first, ...postGap, ...flushed];
+  const byCode = new Map<string, number[]>();
+  for (const item of all) {
+    let previous = -1;
+    for (const sample of item.samples) {
+      expect(sample.atMs % LOCAL_LIVE_WHAT_IF_CADENCE_MS).toBe(0);
+      expect(sample.atMs).toBeGreaterThan(previous);
+      expect(sample.unit).toBe('score');
+      expect(sample.value).toBeGreaterThanOrEqual(0);
+      expect(sample.value).toBeLessThanOrEqual(1);
+      previous = sample.atMs;
+      const list = byCode.get(sample.code) ?? [];
+      list.push(sample.atMs);
+      byCode.set(sample.code, list);
+    }
+  }
+  const expectedDrowsy = [
+    ...Array.from({ length: 42 }, (_, idx) => idx * 250),
+    11_250, 11_500, 11_750,
+  ];
+  const expectedDistraction = Array.from({ length: 42 }, (_, idx) => idx * 250);
+  expect(byCode.get('drowsinessScore')).toEqual(expectedDrowsy);
+  expect(byCode.get('distractionScore')).toEqual(expectedDistraction);
 });
