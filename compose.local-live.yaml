@@ -2,7 +2,8 @@ name: rafiq-local-live
 
 services:
   migrate:
-    build: { context: ./server, target: api }
+    # R-enabled API image: A06 Adoption runs R in the API container. CI keeps the lean `api` target.
+    build: { context: ./server, target: local-live-api }
     image: ${RAFIQ_LOCAL_LIVE_API_IMAGE:-rafiq-local-live-api:local}
     command: ["alembic", "upgrade", "head"]
     environment:
@@ -45,6 +46,8 @@ services:
     ports: ["127.0.0.1:8000:8000"]
     init: true
     read_only: true
+    # R needs a writable session directory for A06 Adoption.
+    tmpfs: ["/tmp:size=64m,mode=1777"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     depends_on:

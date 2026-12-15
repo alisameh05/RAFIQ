@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from fixture.admin_metrics import project_emergency_delivery
 from fixture.callback import InvalidCallback, verify_envelope, verify_signed_event
 from fixture.data_lifecycle import recovery_open
 from fixture.database import EMERGENCY_OUTCOMES_SCHEMA_REVISIONS, RESEND_SCHEMA_REVISIONS, schema_revision
@@ -73,6 +74,12 @@ class ResendChannel:
                     SELECT rafiq_fixture.record_resend_event(:event_id, :attempt, :message, :state, :at)
                 """), {"event_id": event_id, "attempt": attempt, "message": message,
                        "state": state, "at": occurred}).scalar_one()
+                if result == "stored":
+                    # The provider event ID deduplicates redelivered webhooks in A04 counts.
+                    project_emergency_delivery(
+                        connection, "callback", event_id=f"resend:{event_id}", attempt_id=attempt,
+                        created_at=occurred, state=state, occurred_at=occurred,
+                    )
         except SQLAlchemyError:
             raise SessionProblem(503, "emergency_receipts_unavailable", "Delivery evidence unavailable") from None
         if result == "conflict":

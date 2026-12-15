@@ -3062,7 +3062,7 @@ paths:
     post:
       operationId: "sendSupportMessage"
       tags: ["M09"]
-      description: "Send an allowed verification or recovery request through the identity lifecycle to the registered email. Record durable intent and outcome, apply per-actor and per-target limits, and deduplicate before sending."
+      description: "Send an allowed verification or recovery request through the identity lifecycle to the registered email. Record durable intent and outcome, apply per-actor and per-target limits, and deduplicate before sending. In local-live, send through the allowlisted Resend adapter and fail closed without it."
       x-authority: "accountSupport or Owner"
       security: [{"adminSession":[]}]
       parameters: [{"$ref":"#/components/parameters/PathAccount"},{"$ref":"#/components/parameters/IdempotencyKey"}]
@@ -6246,6 +6246,16 @@ Before enabling downloads outside fixtures, record the owning-contributor approv
 - `pending`, `withheld` and `missing` carry only `state`. A failed approved artifact read returns a retryable 503 with `benchmark_read_failed`. An unavailable metric carries a reason, and withheld metrics or counts carry no quantitative values. A measured zero carries the value and its measured state. Count fields can carry `withheld` or `missing`.
 - The loopback report authoring and review paths consume the same aggregate and require current approval for the frozen reference. An older approved release can still resolve by exact ID. A withdrawn release is stored as `withdrawn` or `withheld` and exposed as `withheld` on `getBenchmark` while blocking dependent `personalTrend` report review and authoring. Report drill-down verifies report ownership and the report’s exact benchmark reference before returning a link back.
 - The synthetic approval index serves `local-fixture`, CI and `local-live`. In `local-live`, `RAFIQ_BENCHMARK_REGISTRY` replaces it. Hosted accounts open in the `pending` state unless `RAFIQ_BENCHMARK_REGISTRY` points to an approved, non-synthetic held-out release index, and hosted mode always rejects synthetic fixture references (`synthetic-controlled-release-v1`). Analytics and Release own qualification of the held-out approval index, history and withdrawal procedure in [the held-out benchmark qualification record](PHASE_5_BENCHMARK_QUALIFICATION.md) for [#134](https://github.com/alisameh05/RAFIQ/issues/134).
+
+### Local-live administration runtime for #223
+
+These rules apply to `RAFIQ_MODE=local-live`. `local-fixture` keeps its seeded synthetic A04 and A05 data and the Clerk stub for A07. Other modes are unchanged.
+
+- **A07 `sendSupportMessage`.** Sends verification and recovery emails through the Resend adapter from `RAFIQ_RESEND_FROM`, only to registered emails in `RAFIQ_RESEND_ALLOWED_RECIPIENTS`. Without a Resend key or with an empty allowlist, the call returns `503 support_messaging_unavailable` before it records intent or consumes a rate limit. A registered email outside the allowlist returns `409 support_recipient_not_approved`, and the attempt is recorded as `failed` and audited. Resend `429` passes through as `429 rate_limited` with `Retry-After`, other provider errors return `502 support_message_failed`, and a lost connection returns `503 support_messaging_unavailable`. Each failure stays retryable with the original `Idempotency-Key`. The provider key is `support/{adminId}/{Idempotency-Key}`, so Resend sends at most one email per intent. The email links to sign-in or recovery and carries no codes, tokens or provider payloads.
+- **A04 producers.** Migration `0038_admin_telemetry_writers` lets `rafiq_worker` write health signals, their per-minute series and the email channel state, and lets `rafiq_api` and `rafiq_callback` write delivery events and their deduplication rows. `rafiq_admin_metrics` stays read-only. The worker reads backlogs only through the aggregate `m10_operational_snapshot()` and keeps 30 days of its series. Dispatch projects each live Resend attempt as `pending`, then `accepted` or `failed`, under `dispatch:{attemptId}:{state}`. Webhooks project `delivered` or `failed` under `resend:{svix-id}`. A telemetry write never blocks dispatch, receipt storage or job claims.
+- **A05 gates.** `ops/local-live/seed-supabase.sql` adds the baseline catalog as `pending`. Results are recorded by the release owner and never overwritten by the seed.
+
+[Issue #223](https://github.com/alisameh05/RAFIQ/issues/223) · [Local-live setup](LOCAL_LIVE.md#9-admin-console-a01a09)
 
 ### DAT-02 fixture read contract for #78
 

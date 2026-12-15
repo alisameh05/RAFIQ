@@ -14,9 +14,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from fixture.admin_audit import purge_expired_admin_audit
+from fixture.admin_metrics import record_worker_health_snapshot
 from fixture.analytics_worker import claim_analysis, process_analysis_claim
 from fixture.database import (
-    ADMIN_AUDIT_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, FIXTURE_SCHEMA_REVISIONS,
+    ADMIN_AUDIT_SCHEMA_REVISIONS, ADMIN_TELEMETRY_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, FIXTURE_SCHEMA_REVISIONS,
     OVERVIEW_SCHEMA_REVISIONS, STUDY_SCHEMA_REVISIONS, WHAT_IF_SCHEMA_REVISIONS, engine_for,
     schema_revision,
 )
@@ -70,11 +71,24 @@ def calculate(samples: list[int]) -> MeanResult:
 
 
 AUDIT_PURGE_INTERVAL_SECONDS = 60.0
+HEALTH_SNAPSHOT_INTERVAL_SECONDS = 60.0
+
+
+def record_health_snapshot(connection) -> bool:
+    """Write live M10 readings without letting a telemetry failure stop claims."""
+    try:
+        with connection.begin_nested():
+            record_worker_health_snapshot(connection)
+        return True
+    except SQLAlchemyError:
+        logging.warning("Worker health snapshot was not recorded")
+        return False
 
 
 def claim_loop(engine, is_stopping: Callable[[], bool]):
     backoff = 0
     last_audit_purge = 0.0
+    last_health_snapshot = None
     while not is_stopping():
         try:
             with engine.begin() as connection:
@@ -86,6 +100,12 @@ def claim_loop(engine, is_stopping: Callable[[], bool]):
                 if revision in ADMIN_AUDIT_SCHEMA_REVISIONS and time.monotonic() - last_audit_purge >= AUDIT_PURGE_INTERVAL_SECONDS:
                     purge_expired_admin_audit(connection, limit=500)
                     last_audit_purge = time.monotonic()
+                # Only local-live produces A04 readings. The fixture keeps its seeded synthetic telemetry.
+                if (os.environ.get("RAFIQ_MODE") == "local-live" and revision in ADMIN_TELEMETRY_SCHEMA_REVISIONS
+                        and (last_health_snapshot is None
+                             or time.monotonic() - last_health_snapshot >= HEALTH_SNAPSHOT_INTERVAL_SECONDS)):
+                    record_health_snapshot(connection)
+                    last_health_snapshot = time.monotonic()
                 job = connection.execute(CLAIM, {"lease_seconds": LEASE_SECONDS}).mappings().first()
                 analytics_claim = study_claim = overview_claim = replay_claim = None
                 if (job is None and revision in ANALYTICS_SCHEMA_REVISIONS

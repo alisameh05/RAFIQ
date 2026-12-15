@@ -1,17 +1,47 @@
 """Authenticated HTTP entry points for the isolated emergency fixture."""
 
+import logging
 from typing import Annotated
 from uuid import UUID
 
 from anyio import from_thread, to_thread
 from fastapi import APIRouter, Header, Request, Response
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from fixture import emergency_dispatch as dispatch
+from fixture.admin_metrics import project_emergency_delivery
 from fixture.database import EMERGENCY_REVIEW_SCHEMA_REVISIONS, schema_revision
 from fixture.emergency_contacts import location_sharing_allowed
 from fixture.emergency_receipts import ResendChannel, SyntheticReceipts
 from fixture.resend_alert import ResendAlert
 from fixture.sessions import SessionProblem
+
+
+def project_attempt(connection, attempt_id: UUID) -> None:
+    """Project a live Resend attempt's recorded transitions into A04 delivery counts.
+
+    Stable event IDs make repeat projections no-ops. Projection never fails the dispatch.
+    """
+    try:
+        with connection.begin_nested():
+            attempt = connection.execute(text("""
+                SELECT claimed_at, accepted_at, resend_rejected_at
+                FROM rafiq_fixture.emergency_attempts WHERE id = :id
+            """), {"id": attempt_id}).mappings().one()
+    except SQLAlchemyError:
+        logging.warning("Emergency delivery telemetry was not recorded")
+        return
+    transitions = [("pending", attempt["claimed_at"])]
+    if attempt["accepted_at"] is not None:
+        transitions.append(("accepted", attempt["accepted_at"]))
+    if attempt["resend_rejected_at"] is not None:
+        transitions.append(("failed", attempt["resend_rejected_at"]))
+    for state, occurred_at in transitions:
+        project_emergency_delivery(
+            connection, "api", event_id=f"dispatch:{attempt_id}:{state}", attempt_id=attempt_id,
+            created_at=attempt["claimed_at"], state=state, occurred_at=occurred_at,
+        )
 
 
 def register(app, access, recipient: dispatch.SyntheticRecipient, receipts: SyntheticReceipts | None,
@@ -62,10 +92,15 @@ def register(app, access, recipient: dispatch.SyntheticRecipient, receipts: Synt
             attempt_id, expires, stamp = dispatch.claim(
                 connection, owner["id"], params, proof, recipient, uses_resend=email is not None,
             )
+            if email is not None:
+                project_attempt(connection, attempt_id)
 
         with access(request, authorization, session_id, tab_id) as (connection, owner, _):
-            return dispatch.dispatch(connection, owner["id"], params, proof, attempt_id, expires, stamp,
-                                     owner["display_name"], recipient, disconnected, email)
+            result = dispatch.dispatch(connection, owner["id"], params, proof, attempt_id, expires, stamp,
+                                       owner["display_name"], recipient, disconnected, email)
+            if email is not None:
+                project_attempt(connection, attempt_id)
+            return result
 
     @router.get("/sequences/{sequence_id}", operation_id="getEmergencySequence")
     def read_sequence(session_id: str, sequence_id: UUID, request: Request,

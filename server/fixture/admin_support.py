@@ -1,7 +1,9 @@
 """M09 Account Support: narrow M01 lookup and rate-limited, idempotent verification/recovery requests."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from html import escape
 import json
 import re
 from typing import Literal
@@ -21,6 +23,7 @@ from fixture.admin_auth import (
 from fixture.database import (
     ADMIN_LIFECYCLE_SCHEMA_REVISIONS, ADMIN_SUPPORT_SCHEMA_REVISIONS, schema_revision,
 )
+from fixture.resend_alert import EMAIL_STYLE, ResendAlert
 
 IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 LOOKUP_ACTOR_MAX_ATTEMPTS = 20
@@ -256,6 +259,85 @@ def _dispatch_clerk_support_message(
         raise AdminProblem(502, "identity_lifecycle_error", "Identity lifecycle request failed")
     if response.status_code >= 400:
         raise AdminProblem(502, "identity_lifecycle_error", "Identity lifecycle rejected the request")
+
+
+SUPPORT_EMAIL_SUBJECTS: dict[Literal["verification", "recovery"], str] = {
+    "verification": "Verify your RAFIQ email",
+    "recovery": "Recover access to RAFIQ",
+}
+SUPPORT_EMAIL_STEPS: dict[Literal["verification", "recovery"], tuple[str, str]] = {
+    "verification": (
+        "RAFIQ support received a request to help you verify the email address on your RAFIQ account.",
+        "Sign in to RAFIQ and follow the prompt to verify your email. RAFIQ sends the verification code "
+        "to this address.",
+    ),
+    "recovery": (
+        "RAFIQ support received a request to help you recover access to your RAFIQ account.",
+        "Open Recover access in RAFIQ and follow the steps to reset your password.",
+    ),
+}
+SUPPORT_EMAIL_PATHS: dict[Literal["verification", "recovery"], str] = {
+    "verification": "/sign-in",
+    "recovery": "/sign-in/recover",
+}
+SUPPORT_EMAIL_NOTICE = (
+    "RAFIQ support never asks for your password or codes. If you did not ask for help, you can ignore this email."
+)
+
+
+def support_email(kind: Literal["verification", "recovery"], web_origin: str) -> tuple[str, str, str]:
+    """Return the subject, HTML and text of a support email. It carries no codes or tokens."""
+    request_line, step = SUPPORT_EMAIL_STEPS[kind]
+    link = f"{web_origin.rstrip('/')}{SUPPORT_EMAIL_PATHS[kind]}"
+    label = "Sign in to RAFIQ" if kind == "verification" else "Recover access"
+    html = (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'{EMAIL_STYLE}</head><body style="margin:0;background:#F9F9F6;color:#202522">'
+        '<main style="box-sizing:border-box;max-width:512px;margin:0 auto;padding:16px;'
+        'background:#F9F9F6;color:#202522;font:400 16px/1.5 Arimo,Arial,sans-serif;text-align:left;'
+        'overflow-wrap:anywhere;word-wrap:break-word">'
+        f'<p style="margin:0 0 9px">{escape(request_line)}</p>'
+        f'<p style="margin:0 0 9px">{escape(step)}</p>'
+        f'<p style="margin:0 0 9px"><a href="{escape(link, quote=True)}" '
+        f'style="color:#174EA6;text-decoration:underline">{label}</a></p>'
+        f'<p style="margin:0">{escape(SUPPORT_EMAIL_NOTICE)}</p></main></body></html>'
+    )
+    text_body = f"{request_line}\n\n{step}\n{label}: {link}\n\n{SUPPORT_EMAIL_NOTICE}"
+    return SUPPORT_EMAIL_SUBJECTS[kind], html, text_body
+
+
+@dataclass(frozen=True, repr=False)
+class ResendSupportMessenger:
+    """`local-live` A07 delivery through the Resend adapter, restricted to approved test recipients."""
+
+    alert: ResendAlert
+    allowed_recipients: frozenset[str]
+    web_origin: str
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.allowed_recipients)
+
+    def send(self, *, registered_email: str, kind: Literal["verification", "recovery"],
+             provider_key: str) -> None:
+        if normalize_email(registered_email) not in self.allowed_recipients:
+            raise AdminProblem(409, "support_recipient_not_approved",
+                               "The registered email is not an approved test recipient")
+        subject, html, text_body = support_email(kind, self.web_origin)
+        try:
+            response = self.alert.deliver(
+                idempotency_key=provider_key, destination=registered_email, subject=subject,
+                html=html, text=text_body, tags={"rafiq_support": kind},
+            )
+        except httpx.HTTPError:
+            raise AdminProblem(503, "support_messaging_unavailable", "Support email service unavailable") from None
+        if response.status_code == 429:
+            retry_after = response.headers.get("Retry-After")
+            headers = {"Retry-After": retry_after} if retry_after else None
+            raise AdminProblem(429, "rate_limited", "Too many requests. Try again later.", headers=headers)
+        if response.status_code >= 400:
+            raise AdminProblem(502, "support_message_failed", "Support email request failed")
 
 
 def prepare_support_message(
