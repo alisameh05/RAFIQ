@@ -341,13 +341,15 @@ class AuditTracker {
       if (this.allowedConsolePatterns.some((re) => re.test(entry))) return;
       this.errors.push(`[${label}] console.error: ${entry}`);
     });
+    const startedAt = new WeakMap();
+    page.on('request', (req) => startedAt.set(req, Date.now()));
     page.on('requestfailed', (req) => {
       const errText = req.failure()?.errorText || 'unknown';
       if (errText === 'net::ERR_ABORTED') {
         // The app gives up on a slow API request by aborting it. Navigation aborts are short and expected.
-        const waited = Date.now() - req.timing().startTime;
+        const waited = Date.now() - (startedAt.get(req) ?? Date.now());
         if (req.url().startsWith(API_BASE) && waited > 9_000) {
-          log(`  [slow] [${label}] ${req.method()} ${new URL(req.url()).pathname} abandoned after ${Math.round(waited)} ms`);
+          log(`  [slow] [${label}] ${req.method()} ${new URL(req.url()).pathname} abandoned after ${waited} ms`);
         }
         return;
       }

@@ -115,6 +115,8 @@ Headless Chromium has no driver in front of it, so the harness supplies a synthe
 
 **Found by the rerun: a slow emergency attempt was withheld.** The shared browser request helper stopped every request after 10 seconds, so the 15-second `local-live` attempt limit never applied. A slower attempt disconnected after its claim was saved and before the email was sent, and the contact stayed **Pending**. The attempt now passes its own limit to the helper.
 
+**Open: live emergency email is not reliable on a slow connection.** The server sends only while the observation is at most 8 seconds old. The attempt repeats its access and eligibility checks over many cloud round trips. One took 9.3 seconds and was accepted, and a later one took 12.7 seconds and was withheld with `409`. X01 therefore passes or fails with the connection, and no complete 45-touchpoint run exists yet for the fixes in this section.
+
 ### Teardown
 
 Every run ends with `DELETE /api/v1/account` for the three drivers, deletion of all five Clerk users and removal of the synthetic admin principals. The script then checks the database for live synthetic drivers and remaining admins and fails unless both are zero. Two kinds of synthetic rows stay on schedule: withdrawn driver rows until the DAT-03 purge within 30 days, and admin audit events for their 90-day retention.
