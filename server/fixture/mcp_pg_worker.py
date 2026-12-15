@@ -9,6 +9,22 @@ from tempfile import gettempdir
 from time import monotonic, sleep, time
 from uuid import uuid4
 
+HEARTBEAT = Path(gettempdir()) / "rafiq-mcp-worker.heartbeat"
+HEARTBEAT_MAX_AGE_SECONDS = 25
+
+
+def heartbeat_is_fresh() -> bool:
+    try:
+        age = time() - HEARTBEAT.stat().st_mtime
+    except FileNotFoundError:
+        return False
+    return 0 <= age < HEARTBEAT_MAX_AGE_SECONDS
+
+
+# Answer before the imports below: they take seconds to load, which is longer than a health check may run.
+if __name__ == "__main__" and sys.argv[1:] == ["--check-health"]:
+    sys.exit(0 if heartbeat_is_fresh() else 1)
+
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -17,8 +33,6 @@ from fixture.database import MCP_LIVE_SCHEMA_REVISIONS, engine_for, schema_revis
 from fixture.mcp_pg_exports import FORMATS, MAX_EXPORT_BYTES
 from fixture.mcp_pg_reports import build_inputs, build_snapshot
 
-HEARTBEAT = Path(gettempdir()) / "rafiq-mcp-worker.heartbeat"
-HEARTBEAT_MAX_AGE_SECONDS = 25
 IDLE_POLL_SECONDS = 0.5
 PURGE_INTERVAL_SECONDS = 30.0
 LOGGER = logging.getLogger(__name__)
@@ -139,14 +153,6 @@ def process_once(engine, *, local_mode: bool | None = None, registry_path: str |
     return did_job or did_export
 
 
-def heartbeat_is_fresh() -> bool:
-    try:
-        age = time() - HEARTBEAT.stat().st_mtime
-    except FileNotFoundError:
-        return False
-    return 0 <= age < HEARTBEAT_MAX_AGE_SECONDS
-
-
 def run_worker():
     stopping = False
 
@@ -188,6 +194,4 @@ def run_worker():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--check-health"]:
-        sys.exit(0 if heartbeat_is_fresh() else 1)
     run_worker()

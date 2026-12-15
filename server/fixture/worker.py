@@ -10,6 +10,22 @@ from pathlib import Path
 from random import uniform
 from tempfile import gettempdir
 
+HEARTBEAT = Path(gettempdir()) / "rafiq-fixture-worker.heartbeat"
+HEARTBEAT_MAX_AGE_SECONDS = 20
+
+
+def heartbeat_is_fresh() -> bool:
+    try:
+        age = time.time() - HEARTBEAT.stat().st_mtime
+    except FileNotFoundError:
+        return False
+    return 0 <= age < HEARTBEAT_MAX_AGE_SECONDS
+
+
+# Answer before the imports below: they take seconds to load, which is longer than a health check may run.
+if __name__ == "__main__" and sys.argv[1:] == ["--check-health"]:
+    sys.exit(0 if heartbeat_is_fresh() else 1)
+
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -26,11 +42,9 @@ from fixture.result import SYNTHETIC_SAMPLES, MeanResult
 from fixture.study_worker import claim_study, process_study_claim
 from fixture.what_if_worker import claim_replay, process_replay_claim
 
-HEARTBEAT = Path(gettempdir()) / "rafiq-fixture-worker.heartbeat"
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "synthetic_mean.R"
 LEASE_SECONDS = 30
 R_TIMEOUT_SECONDS = 10
-HEARTBEAT_MAX_AGE_SECONDS = 20
 IDLE_POLL_SECONDS = 0.5
 MAX_DB_BACKOFF_SECONDS = 4
 CLAIM = text("""
@@ -195,15 +209,5 @@ def run_worker():
         engine.dispose()
 
 
-def heartbeat_is_fresh() -> bool:
-    try:
-        age = time.time() - HEARTBEAT.stat().st_mtime
-    except FileNotFoundError:
-        return False
-    return 0 <= age < HEARTBEAT_MAX_AGE_SECONDS
-
-
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--check-health"]:
-        sys.exit(0 if heartbeat_is_fresh() else 1)
     run_worker()
