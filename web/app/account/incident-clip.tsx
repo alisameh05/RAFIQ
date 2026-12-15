@@ -3,7 +3,7 @@
 import { CompactArcLoader } from '../pen';
 import Link from 'next/link';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import { ClipStatus } from './clip-library';
+import { ClipStatus } from './clip-status';
 import {
   clearClipOrigin, clipHref, consumeClipDeleted, incidentHref, parseClip, readClipOrigin, rememberClipOrigin, type ClipEvidence,
 } from './clip-playback-contract';

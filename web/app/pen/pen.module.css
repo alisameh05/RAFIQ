@@ -190,12 +190,36 @@
 .disclosureSummary::-webkit-details-marker { display: none; }
 details[open] > .disclosureSummary .disclosureChevron { transform: rotate(90deg); color: var(--rafiq-ink); }
 
-.choice {
+/* D09 filter and measure chips: native radios under a sliding selected surface. */
+.choices { display: flex; flex-wrap: wrap; gap: 12px; }
+.choices > .choice {
   position: relative;
   isolation: isolate;
   display: inline-flex;
   align-items: center;
-  padding: var(--rafiq-spacing-sm) var(--rafiq-spacing-base);
-  gap: var(--rafiq-spacing-xxs);
+  min-height: 38px;
+  margin: 0;
+  padding: 9px 13px;
+  border: 1px solid var(--rafiq-border);
+  border-radius: var(--rafiq-radius-md);
+  background: var(--rafiq-surface-alt);
+  color: var(--rafiq-ink);
+  font: 400 .875rem/1.3 var(--rafiq-font);
   cursor: pointer;
 }
+.choices > .choice:hover { border-color: var(--rafiq-border-strong); }
+.choices > .choice[data-selected] { color: var(--rafiq-lime); }
+.choice > .pill { inset: -1px; border: 1px solid var(--rafiq-lime); border-radius: inherit; background: var(--rafiq-surface-selected); }
+.choices > .choice > input[type=radio] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.choice:has(:focus-visible) { outline: 3px solid var(--rafiq-cyan); outline-offset: 2px; }

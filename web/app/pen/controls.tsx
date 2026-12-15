@@ -2,13 +2,14 @@
 
 import { motion, type HTMLMotionProps } from 'motion/react';
 import Link from 'next/link';
-import { useId, useRef, useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useCalmMotion } from './safety';
 import styles from './pen.module.css';
 
 type Tab = { label: string; content: ReactNode };
 
 type ChoiceProps = {
+  /** Groups the radio buttons. The caller's fieldset legend names the group. */
   label: string;
   className?: string;
   choices: { value: string; label: string; selected: boolean; onSelect: () => void }[];
@@ -24,15 +25,14 @@ export function AnimatedTabs(props: TabsProps) {
   const calm = useCalmMotion();
   const [selected, setSelected] = useState(0);
   const id = useId();
-  if ('choices' in props) return <div className={props.className}>
-    {props.choices.map(choice => (
-      <label key={choice.value} className={styles.choice}>
-        {choice.selected && <span className={styles.pill} />}
-        <input type="radio" name={props.label} value={choice.value}
-          checked={choice.selected} onChange={choice.onSelect} />
-        <span>{choice.label}</span>
-      </label>
-    ))}
+  // Single-select filters keep native radio semantics: one tab stop, arrow keys and form state.
+  if ('choices' in props) return <div className={`${styles.choices} ${props.className ?? ''}`.trim()}>
+    {props.choices.map(choice => <label key={choice.value} className={styles.choice} data-selected={choice.selected || undefined}>
+      {choice.selected && <motion.span className={styles.pill} layoutId={calm ? undefined : id}
+        transition={{ type: 'spring', stiffness: 420, damping: 36 }} />}
+      <input type="radio" name={id} value={choice.value} checked={choice.selected} onChange={choice.onSelect} />
+      <span>{choice.label}</span>
+    </label>)}
   </div>;
   // Page destinations keep native link behavior, including opening in another tab.
   if ('links' in props) return <div className={`${styles.tabs} ${props.className ?? ''}`.trim()}>
@@ -147,7 +147,11 @@ function DisclosureWithTrigger({
 const focusableSelector = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';
 
 type DialogProps = Panel & {
-  trigger: string;
+  /** Leave out when another control, such as a menu item, mounts the dialog already open. */
+  trigger?: ReactNode;
+  /** Receives focus on close when the dialog has no trigger of its own. */
+  returnFocus?: React.RefObject<HTMLElement | null>;
+  icon?: ReactNode;
   triggerSuffix?: ReactNode;
   triggerClassName?: string;
   dialogClassName?: string;
@@ -182,16 +186,22 @@ export function AnimatedDialog(props: DialogProps | ManagedDialogProps) {
 }
 
 function TriggeredDialog({
-  label, trigger, triggerSuffix, triggerClassName = '', dialogClassName = '',
+  label, trigger, returnFocus, icon, triggerSuffix, triggerClassName = '', dialogClassName = '',
   closeLabel = 'Close', closeClassName = '', closeFirst = false, eyebrow,
   role, describedBy, preventClose = false, canClose, onOpenChange, actions, footerClassName = '', children,
 }: DialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
+  const mountsOpen = trigger === undefined;
+  const [open, setOpen] = useState(mountsOpen);
   const calm = useCalmMotion();
   const id = useId();
+  useLayoutEffect(() => {
+    if (!mountsOpen || dialog.current?.open) return;
+    dialog.current?.showModal();
+    closeRef.current?.focus();
+  }, [mountsOpen]);
   const blocked = () => preventClose || (canClose ? !canClose() : false);
   const closeButton = (
     <button ref={closeRef} type="button" className={`${styles.action} ${closeClassName}`.trim()}
@@ -199,17 +209,17 @@ function TriggeredDialog({
   );
 
   return <>
-    <button ref={triggerRef} type="button" className={`${styles.action} ${triggerClassName}`.trim()}
+    {!mountsOpen && <button ref={triggerRef} type="button" className={`${styles.action} ${triggerClassName}`.trim()}
       aria-haspopup="dialog" onClick={() => {
         onOpenChange?.(true);
         dialog.current?.showModal();
         setOpen(true);
         if (closeFirst || actions) closeRef.current?.focus();
-      }}>{trigger}{triggerSuffix ? <> {triggerSuffix}</> : null}</button>
+      }}>{trigger}{triggerSuffix ? <> {triggerSuffix}</> : null}</button>}
     <dialog ref={dialog} role={role} aria-labelledby={id} aria-describedby={describedBy}
       className={`${styles.card} ${dialogClassName}`.trim()}
       onCancel={event => { if (blocked()) event.preventDefault(); }}
-      onClose={() => { setOpen(false); onOpenChange?.(false); triggerRef.current?.focus(); }}
+      onClose={() => { setOpen(false); onOpenChange?.(false); (triggerRef.current ?? returnFocus?.current)?.focus(); }}
       onKeyDown={event => {
         if (event.key !== 'Tab' || !dialog.current) return;
         const nodes = [...dialog.current.querySelectorAll<HTMLElement>(focusableSelector)]
@@ -232,10 +242,11 @@ function TriggeredDialog({
           }
         }
       }}>
-      <motion.div initial={false} animate={{ opacity: open ? 1 : 0, y: open ? 0 : 6 }}
+      <motion.div initial={mountsOpen && !calm ? { opacity: 0, y: 6 } : false} animate={{ opacity: open ? 1 : 0, y: open ? 0 : 6 }}
         transition={{ duration: calm ? 0 : .16 }}>
         {closeFirst && !actions && <div className={styles.dialogHead}>{closeButton}</div>}
         {eyebrow && <p className={styles.dialogEyebrow}>{eyebrow}</p>}
+        {icon}
         <h2 id={id}>{label}</h2>
         {children}
         {actions ? <div className={footerClassName}>{closeButton}{actions}</div> : !closeFirst && closeButton}

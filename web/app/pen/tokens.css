@@ -39,6 +39,14 @@
   --rafiq-success-soft: #B9E3C4;
   --rafiq-disabled-surface: #242824;
   --rafiq-disabled-border: #81877E;
+  /* D09–D11 selected control, returned row, replay viewport and destructive values measured in RAFIQ.pen. */
+  --rafiq-surface-selected: #263521;
+  --rafiq-surface-returned: #20241E;
+  --rafiq-surface-emphasis: #373B32;
+  --rafiq-surface-overlap: #334833;
+  --rafiq-viewport: #080A09;
+  --rafiq-seek: #51554B;
+  --rafiq-danger-surface: #4A2826;
 
   --rafiq-radius-xs: 4px;
   --rafiq-radius-control: 6px;

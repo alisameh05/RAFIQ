@@ -184,3 +184,7 @@
   .dashboard-header h1 { width: 100%; }
   .entry .dashboard-header :is(.overview-link, .start-session) { min-width: 0; padding-inline: 12px; }
 }
+@media (max-width: 760px) {
+  .entry .driver-private .driver-navigation:has(.review-menu) > .nav-start-session { display: none; }
+  .review-menu[open] .nav-start-session { margin-top: 12px; }
+}

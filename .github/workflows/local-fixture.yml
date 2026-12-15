@@ -39,7 +39,7 @@ jobs:
           node --test scripts/pen-blueprint.test.mjs
           npm run test:e2e -- pen-foundation.spec.ts landing.spec.ts pen-entry.spec.ts driver-access.spec.ts controlled-use.spec.ts \
             mon-01.spec.ts mon-02.spec.ts mon-03.spec.ts mon-04.spec.ts mon-05.spec.ts pen-monitoring.spec.ts \
-            clips.spec.ts nanodet.spec.ts vision-bundle.spec.ts vision-upgrade.spec.ts benchmark.spec.ts what-if.spec.ts studio.spec.ts personal-overview.spec.ts chat-connections.spec.ts temporary-chat.spec.ts \
+            clips.spec.ts nanodet.spec.ts vision-bundle.spec.ts vision-upgrade.spec.ts benchmark.spec.ts what-if.spec.ts studio.spec.ts personal-overview.spec.ts pen-overview-clips.spec.ts chat-connections.spec.ts temporary-chat.spec.ts \
             dataset-confidence-csv.spec.ts mcp-gallery-live.spec.ts
       - name: Save Pen preview at desktop and narrow widths
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

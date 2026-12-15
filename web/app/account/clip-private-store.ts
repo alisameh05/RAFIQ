@@ -194,6 +194,22 @@ export async function queuedClips(ownerId: string, sessionId: string): Promise<Q
   }
 }
 
+/** D10 reads this device's eligible transfers without decrypting or sending footage. */
+export async function ownerQueuedClips(ownerId: string): Promise<QueuedClip[]> {
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction('clips', 'readwrite');
+    const committed = transactionDone(transaction);
+    const store = transaction.objectStore('clips');
+    const rows = await requestDone(store.index('ownerId').getAll(ownerId)) as QueuedClip[];
+    const clips = expireClips(rows, store);
+    await committed;
+    return clips.filter((clip) => clipNeedsTransfer(clip) && clip.ciphertext);
+  } finally {
+    database.close();
+  }
+}
+
 export async function updateClipTransfer(clipId: string, state: 'published' | 'unavailable' | 'retryable',
   reason: string | null, retryAt?: number) {
   const database = await openDatabase();
