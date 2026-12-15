@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from fixture.accounts import AccountSettings, create_account_app, from_environment
-from fixture.database import engine_for
+from fixture.database import database_role, engine_for
 from fixture.emergency_dispatch import (
     CHALLENGE_LIFETIME, OBSERVATION_AGE, Confirmation, LiveEmergencyRecipient, check_observation,
 )
@@ -464,7 +464,31 @@ def test_local_live_clips_use_private_supabase_storage_and_resend_dispatch(monke
                 assert attempt.status_code == 202, attempt.json()
                 assert attempt.json()["state"] == "accepted"
                 assert len(inbox.messages) == 1
-                assert resend_receipt(client, inbox.messages[0], "email.delivered", live_recipient.now()).status_code == 200
+                attempt_id = attempt.json()["attemptId"]
+
+                def projected():
+                    with migrate.connect() as conn:
+                        event = conn.execute(text("""
+                            SELECT accepted_at, terminal_state FROM rafiq_fixture.admin_emergency_delivery_events
+                            WHERE channel = 'email' AND attempt_id = :id
+                        """), {"id": attempt_id}).mappings().one()
+                        receipts = conn.execute(text("""
+                            SELECT event_id FROM rafiq_fixture.admin_emergency_callback_dedup
+                            WHERE channel = 'email' AND attempt_id = :id ORDER BY event_id
+                        """), {"id": attempt_id}).scalars().all()
+                    return event, receipts
+
+                # A04 counts the live attempt as accepted until the signed receipt confirms delivery.
+                event, receipts = projected()
+                assert event["accepted_at"] is not None and event["terminal_state"] is None
+                assert receipts == [f"dispatch:{attempt_id}:accepted"]
+                delivered_at, delivery_event = live_recipient.now(), f"msg_{uuid4().hex}"
+                for _ in range(2):  # Resend redelivers webhooks. The repeat must not count twice.
+                    assert resend_receipt(client, inbox.messages[0], "email.delivered", delivered_at,
+                                          event_id=delivery_event).status_code == 200
+                event, receipts = projected()
+                assert event["terminal_state"] == "delivered"
+                assert receipts == [f"dispatch:{attempt_id}:accepted", f"resend:{delivery_event}"]
                 saved = client.get(f"/api/v1/sessions/{session_id}/emergency/attempts", headers=headers_a,
                                    params={"incidentId": incident_id}).json()["attempts"][0]
                 assert saved["state"] == "delivered"
@@ -475,3 +499,82 @@ def test_local_live_clips_use_private_supabase_storage_and_resend_dispatch(monke
         migrate.dispose()
         api_engine.dispose()
         callback_engine.dispose()
+
+
+WORKER_SIGNALS = {"workerAvailability", "queueDepth", "oldestPendingJob", "reportQueueDepth", "purgeOverdue"}
+
+
+def _one_worker_iteration(monkeypatch, mode):
+    """Run one pass of the real claim loop in `mode`, keeping the login names of the database under test."""
+    from fixture.worker import claim_loop
+
+    worker = engine_for("worker")
+    database_mode = os.environ.get("RAFIQ_MODE")
+    checks = []
+
+    def stopping():
+        checks.append(None)
+        return len(checks) > 2  # Past the schema check and the periodic maintenance, before claims.
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setenv("RAFIQ_MODE", mode)
+            patched.setattr("fixture.database.database_role", lambda _mode, role: database_role(database_mode, role))
+            claim_loop(worker, stopping)
+    finally:
+        worker.dispose()
+
+
+def _clear_worker_telemetry(migrate):
+    with migrate.begin() as conn:
+        for table in ("admin_health_series", "admin_health_signals", "admin_emergency_channel_state"):
+            conn.execute(text(f"DELETE FROM rafiq_fixture.{table}"))
+
+
+@pytest.mark.skipif(not os.environ.get("RAFIQ_WORKER_DATABASE_URL"), reason="Requires PostgreSQL database")
+def test_worker_writes_health_snapshot_in_local_live_only(monkeypatch):
+    migrate = engine_for("migrate")
+    try:
+        _clear_worker_telemetry(migrate)
+        # local-fixture keeps the seeded synthetic A04 telemetry that the browser suites read.
+        _one_worker_iteration(monkeypatch, "local-fixture")
+        with migrate.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM rafiq_fixture.admin_health_signals")).scalar_one() == 0
+
+        started = datetime.now(timezone.utc)
+        _one_worker_iteration(monkeypatch, "local-live")
+        with migrate.connect() as conn:
+            signals = {row["signal"]: row for row in conn.execute(text("""
+                SELECT signal, last_sample_at, reading_status, reading_value, reading_denominator
+                FROM rafiq_fixture.admin_health_signals
+            """)).mappings()}
+            points = conn.execute(text("SELECT count(*) FROM rafiq_fixture.admin_health_series")).scalar_one()
+            channel = conn.execute(text("""
+                SELECT count(*) FROM rafiq_fixture.admin_emergency_channel_state WHERE channel = 'email'
+            """)).scalar_one()
+        assert set(signals) == WORKER_SIGNALS
+        assert all(row["reading_status"] == "available" for row in signals.values())
+        assert all(row["last_sample_at"] >= started - timedelta(seconds=1) for row in signals.values())
+        assert (signals["workerAvailability"]["reading_value"], signals["workerAvailability"]["reading_denominator"]) == (100.0, 1.0)
+        assert points == len(WORKER_SIGNALS)
+        assert channel == 1
+    finally:
+        _clear_worker_telemetry(migrate)
+        migrate.dispose()
+
+
+@pytest.mark.skipif(not os.environ.get("RAFIQ_WORKER_DATABASE_URL"), reason="Requires PostgreSQL database")
+def test_failed_health_snapshot_leaves_the_worker_transaction_usable(monkeypatch):
+    from fixture import worker as worker_module
+
+    def broken_snapshot(connection, **_):
+        connection.execute(text("SELECT * FROM rafiq_fixture.missing_m10_source"))
+
+    monkeypatch.setattr(worker_module, "record_worker_health_snapshot", broken_snapshot)
+    engine = engine_for("worker")
+    try:
+        with engine.begin() as connection:
+            assert worker_module.record_health_snapshot(connection) is False
+            assert connection.execute(text("SELECT 1")).scalar_one() == 1
+    finally:
+        engine.dispose()

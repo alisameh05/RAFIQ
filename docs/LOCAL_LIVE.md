@@ -28,7 +28,7 @@ Issue `#184` wires RAFIQ's desktop runtime profile (`local-live`) on the user's 
    docker compose -f compose.local-live.yaml --env-file .env.local run --rm migrate
    ```
 
-   Then execute [ops/local-live/seed-supabase.sql](../ops/local-live/seed-supabase.sql) once as `rafiq_local_migration` to publish `controlled-use-1` and set `emergency_channel_qualification` (`email`) to `'eligible'`. The migrated tables belong to `rafiq_local_migration`, and Supabase `postgres` is not a superuser, so the SQL Editor fails with `permission denied`. Run the idempotent seed through the `migrate` image instead:
+   Then execute [ops/local-live/seed-supabase.sql](../ops/local-live/seed-supabase.sql) once as `rafiq_local_migration` to publish `controlled-use-1`, set `emergency_channel_qualification` (`email`) to `'eligible'` and add the baseline A05 release gates. The migrated tables belong to `rafiq_local_migration`, and Supabase `postgres` is not a superuser, so the SQL Editor fails with `permission denied`. Run the idempotent seed through the `migrate` image instead:
 
    ```powershell
    Get-Content ops/local-live/seed-supabase.sql -Raw | docker compose -f compose.local-live.yaml --env-file .env.local run --rm -T migrate python -c "import os,sys,psycopg; c=psycopg.connect(os.environ['RAFIQ_MIGRATE_DATABASE_URL'].replace('postgresql+psycopg','postgresql'),autocommit=True); c.execute(sys.stdin.read()); print('seeded as', c.execute('select current_user').fetchone()[0])"
@@ -121,3 +121,29 @@ Base `local-live` operation requires **no** public tunnel. When you want to veri
    - Clerk Dev Webhooks -> `https://<tunnel-host>/webhooks/clerk` (subscribe to `user.created`, `user.updated`, `user.deleted`) -> copy `CLERK_INSTANCE_ID` and `CLERK_WEBHOOK_SIGNING_SECRET` (`whsec_...`) into `.env.local`.
    - Resend Webhooks -> `https://<tunnel-host>/webhooks/resend` (subscribe to `email.sent`, `email.delivered`, `email.bounced`, `email.failed`, `email.suppressed`) -> copy `RESEND_WEBHOOK_SIGNING_SECRET` (`whsec_...`) into `.env.local`.
 4. Restart the `api` container (`.\ops\local-live\start.ps1`) so FastAPI activates the verified webhook routes.
+
+## 8. Admin console (A01–A09)
+
+The admin console uses the same Supabase project under its own login roles, which `bootstrap-supabase.sql` already created. The `migrate` and `api` services use the `local-live-api` image, which includes R for A06 Adoption.
+
+1. In `.env.local`, set the admin connections with the same pooler host and `sslmode` as the other URLs, and the MFA key:
+   - `RAFIQ_ADMIN_AUTH_DATABASE_URL` as `rafiq_local_admin_auth`
+   - `RAFIQ_ADMIN_SUPPORT_DATABASE_URL` as `rafiq_local_admin_support`
+   - `RAFIQ_ADMIN_METRICS_DATABASE_URL` as `rafiq_local_admin_metrics`
+   - `RAFIQ_ADMIN_MFA_KEY`, a random secret of at least 32 characters. It encrypts authenticator secrets, so changing it invalidates every enrolled authenticator. Generate one with `python -c "import secrets; print(secrets.token_hex(32))"`.
+2. Sign up at `http://127.0.0.1:3000` with the Owner's email and verify it. Copy that user's ID (`user_...`) from **Clerk Dashboard -> Users**.
+3. Provision the Owner:
+
+   ```powershell
+   .\ops\local-live\bootstrap-admin.ps1 -Subject user_... -Email owner@example.com
+   ```
+
+   The script checks that the five values are set and that each URL uses its role. It prints names, never values. It then applies migrations and runs the audited `python -m fixture.admin_operator bootstrap-owner` command through the `migrate` container. The Owner starts in `enrollmentRequired`. A second Owner bootstrap fails closed. Pass `-SkipMigrate` when the database is already at head.
+4. Restart the stack with `.\ops\local-live\start.ps1`, open `http://127.0.0.1:3000/admin`, sign in as the Owner and set up the authenticator (A02).
+
+What each screen reads in `local-live`:
+
+- **A04 Service Health.** Every 60 seconds the `worker` records `workerAvailability`, `queueDepth`, `oldestPendingJob`, `reportQueueDepth` and `purgeOverdue`, plus the email channel state. It reads job and purge backlogs as counts only, never job rows. Signals with no local producer, such as API latency or backups, stay **Unknown**. Email delivery counts come from live Resend dispatches and signed Resend webhooks, and a redelivered webhook counts once. Without a webhook tunnel, an accepted email becomes **Unconfirmed** after 15 minutes.
+- **A05 Release Readiness.** The seed adds six baseline gates, all **Pending**, each linked to its governing record. Reruns never overwrite a recorded result. To record one, run an update as `rafiq_local_migration` the same way as the seed, for example `UPDATE rafiq_fixture.admin_release_gates SET status = 'passed', last_verified_at = now(), evidence_reference = 'https://...' WHERE gate_id = 'emergency-email';`.
+- **A06 Adoption.** Runs R inside the `api` container. No setup is needed.
+- **A07 Account Support.** Verification and recovery emails go through Resend from `RAFIQ_RESEND_FROM`, and only to addresses in `RAFIQ_RESEND_ALLOWED_RECIPIENTS`. Without `RESEND_API_KEY` or with an empty allowlist, the request fails with `503 support_messaging_unavailable` before anything is recorded. A registered email outside the allowlist fails with `409 support_recipient_not_approved`, and the attempt is recorded and audited. The email links to sign-in or **Recover access** and carries no codes. Suspend and reinstate still use Clerk.

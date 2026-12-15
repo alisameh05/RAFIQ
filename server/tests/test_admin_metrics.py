@@ -626,3 +626,195 @@ def test_release_readiness_is_readonly_ordered_and_scoped(metrics_env):
     assert metrics_env["client"].post(f"{ADMIN}/release-readiness", headers=viewer_headers, json={}).status_code == 405
     assert metrics_env["client"].patch(f"{ADMIN}/release-readiness", headers=viewer_headers, json={}).status_code == 405
     assert metrics_env["client"].post(f"{ADMIN}/health", headers=viewer_headers, json={}).status_code == 405
+
+
+# --- Live telemetry producers (Migration 0038) ---
+
+TELEMETRY_TABLES = (
+    "admin_health_signals",
+    "admin_health_series",
+    "admin_emergency_channel_state",
+    "admin_emergency_delivery_events",
+    "admin_emergency_callback_dedup",
+    "admin_release_gates",
+)
+TELEMETRY_WRITES = {
+    "worker": {
+        "admin_health_signals": {"INSERT", "UPDATE", "DELETE"},
+        "admin_health_series": {"INSERT", "UPDATE", "DELETE"},
+        "admin_emergency_channel_state": {"INSERT", "UPDATE", "DELETE"},
+    },
+    "api": {
+        "admin_emergency_delivery_events": {"INSERT", "UPDATE"},
+        "admin_emergency_callback_dedup": {"INSERT", "UPDATE"},
+    },
+    "callback": {
+        "admin_emergency_delivery_events": {"INSERT", "UPDATE"},
+        "admin_emergency_callback_dedup": {"INSERT", "UPDATE"},
+    },
+    "admin_metrics": {},
+}
+
+
+def _telemetry_postgres_configured() -> bool:
+    return all(os.environ.get(f"RAFIQ_{role.upper()}_DATABASE_URL")
+               for role in ("migrate", "worker", "api", "callback", "admin_metrics"))
+
+
+def test_migration_0038_revision_fits_alembic_and_extends_every_admin_revision_set():
+    from fixture import database
+
+    # alembic_version.version_num is varchar(32).
+    assert database.ADMIN_TELEMETRY_SCHEMA_REVISION == "0038_admin_telemetry_writers"
+    assert len(database.ADMIN_TELEMETRY_SCHEMA_REVISION) <= 32
+    for revisions in (database.ADMIN_METRICS_SCHEMA_REVISIONS, database.ADMIN_SUPPORT_SCHEMA_REVISIONS,
+                      database.ADMIN_SCHEMA_REVISIONS, database.RESEND_SCHEMA_REVISIONS,
+                      database.FIXTURE_SCHEMA_REVISIONS):
+        assert database.ADMIN_TELEMETRY_SCHEMA_REVISION in revisions
+
+
+@pytest.mark.skipif(not _telemetry_postgres_configured(), reason="Requires multi-role PostgreSQL")
+def test_migration_0038_scopes_telemetry_writers_and_keeps_metrics_read_only():
+    from sqlalchemy.exc import ProgrammingError
+
+    mode = os.environ["RAFIQ_MODE"]
+    migrate_engine = engine_for("migrate")
+    worker_engine = engine_for("worker")
+    try:
+        with migrate_engine.connect() as conn:
+            def allowed(role: str, table: str, privilege: str) -> bool:
+                return conn.execute(text("SELECT has_table_privilege(:role, :table, :privilege)"), {
+                    "role": database_role(mode, role), "table": f"rafiq_fixture.{table}", "privilege": privilege,
+                }).scalar_one()
+
+            for role, writes in TELEMETRY_WRITES.items():
+                for table in TELEMETRY_TABLES:
+                    for privilege in ("INSERT", "UPDATE", "DELETE"):
+                        assert allowed(role, table, privilege) is (privilege in writes.get(table, set())), (
+                            role, table, privilege,
+                        )
+                assert allowed("admin_metrics", "admin_release_gates", "SELECT") is True
+            # Runtime writers never read job rows directly. The worker gets aggregate counts only.
+            for table in ("session_analysis_jobs", "paired_study_jobs", "what_if_runs", "mcp_report_jobs",
+                          "lifecycle_events"):
+                assert allowed("worker", table, "SELECT") is False
+            snapshot = "rafiq_fixture.m10_operational_snapshot()"
+            for role, expected in (("worker", True), ("api", False), ("callback", False), ("admin_metrics", False)):
+                assert conn.execute(text("SELECT has_function_privilege(:role, :fn, 'EXECUTE')"), {
+                    "role": database_role(mode, role), "fn": snapshot,
+                }).scalar_one() is expected
+        with worker_engine.connect() as conn:
+            with pytest.raises(ProgrammingError, match="permission denied"):
+                conn.execute(text("SELECT count(*) FROM rafiq_fixture.paired_study_jobs"))
+    finally:
+        migrate_engine.dispose()
+        worker_engine.dispose()
+
+
+@pytest.mark.skipif(not _telemetry_postgres_configured(), reason="Requires multi-role PostgreSQL")
+def test_worker_health_snapshot_reports_live_backlogs_through_service_health():
+    from fixture.admin_metrics import admin_metrics_tx, get_service_health, record_worker_health_snapshot
+
+    migrate_engine = engine_for("migrate")
+    worker_engine = engine_for("worker")
+    metrics_engine = engine_for("admin_metrics")
+    subject = f"user_m10{uuid4().hex}"
+    driver_id, job_id, report_id, event_reference = uuid4(), uuid4(), uuid4(), str(uuid4())
+    first = datetime.now(timezone.utc).replace(microsecond=0)
+    second = first + timedelta(seconds=90)
+    try:
+        with migrate_engine.begin() as conn:
+            for table in ("admin_health_series", "admin_health_signals", "admin_emergency_channel_state"):
+                conn.execute(text(f"DELETE FROM rafiq_fixture.{table}"))
+            conn.execute(text("""
+                INSERT INTO rafiq_fixture.admin_health_signals
+                    (signal, last_sample_at, as_of, reading_status, reading_value, reading_unit)
+                VALUES ('queueDepth', :old, :old, 'available', 7, 'jobs'),
+                       ('apiLatencyP95', :old, :old, 'available', 120, 'ms')
+            """), {"old": first - timedelta(days=31)})
+            conn.execute(text("""
+                INSERT INTO rafiq_fixture.admin_health_series
+                    (signal, bucket_at, reading_status, reading_value, reading_unit)
+                VALUES ('queueDepth', :old, 'available', 7, 'jobs'),
+                       ('apiLatencyP95', :old, 'available', 120, 'ms')
+            """), {"old": first - timedelta(days=31)})
+            email_eligible = conn.execute(text("""
+                SELECT status = 'eligible' FROM rafiq_fixture.emergency_channel_qualification WHERE channel = 'email'
+            """)).scalar_one()
+
+        with worker_engine.begin() as conn:
+            before = record_worker_health_snapshot(conn, now=first)
+        assert before["workerAvailability"] == 100.0
+
+        # A queued Studio job waiting ten minutes, a queued report job and a purge past its 30-day deadline.
+        # Report tables force row-level security, so this also proves the definer can count them.
+        with migrate_engine.begin() as conn:
+            conn.execute(text("""
+                INSERT INTO rafiq_fixture.driver_accounts (id, clerk_subject) VALUES (:id, :subject)
+            """), {"id": driver_id, "subject": subject})
+            conn.execute(text("""
+                INSERT INTO rafiq_fixture.paired_study_jobs
+                    (id, driver_id, request_key, authority_revision, accepted, input_revision, created_at, updated_at)
+                VALUES (:id, :driver, :key, 0, '{}'::jsonb, :revision, :queued, :queued)
+            """), {"id": job_id, "driver": driver_id, "key": uuid4(), "revision": "a" * 64,
+                   "queued": datetime.now(timezone.utc) - timedelta(minutes=10)})
+            conn.execute(text("""
+                INSERT INTO rafiq_fixture.mcp_report_jobs
+                    (id, driver_id, client_id, grant_id, request_id, request_body, kind, source_session_ids,
+                     plan, expires_at, state)
+                VALUES (:id, :driver, 'm10-snapshot-client', :grant_id, :request_id, '{}', 'session',
+                        ARRAY[]::uuid[], '{}'::jsonb, :expires, 'queued')
+            """), {"id": report_id, "driver": driver_id, "grant_id": uuid4(), "request_id": uuid4(),
+                   "expires": datetime.now(timezone.utc) + timedelta(hours=1)})
+            conn.execute(text("""
+                INSERT INTO rafiq_fixture.lifecycle_events (kind, reference, actor, owner_id, reason, effective_at)
+                VALUES ('clip', :reference, :subject, :driver, 'expired', :effective)
+            """), {"reference": event_reference, "subject": subject, "driver": driver_id,
+                   "effective": datetime.now(timezone.utc) - timedelta(days=40)})
+
+        with worker_engine.begin() as conn:
+            after = record_worker_health_snapshot(conn, now=second)
+        assert after["queueDepth"] == before["queueDepth"] + 1
+        assert after["purgeOverdue"] == before["purgeOverdue"] + 1
+        assert after["reportQueueDepth"] == before["reportQueueDepth"] + 1
+        assert after["oldestPendingJob"] >= 600
+
+        with migrate_engine.connect() as conn:
+            series = conn.execute(text("""
+                SELECT signal, count(*) AS points FROM rafiq_fixture.admin_health_series GROUP BY signal
+            """)).mappings().all()
+            channel = conn.execute(text("""
+                SELECT qualification, telemetry_complete, last_sample_at
+                FROM rafiq_fixture.admin_emergency_channel_state WHERE channel = 'email'
+            """)).mappings().one()
+        # Two minute buckets per worker signal. Expired worker points are pruned; other producers' are kept.
+        assert {row["signal"]: row["points"] for row in series} == {
+            "workerAvailability": 2, "queueDepth": 2, "oldestPendingJob": 2, "reportQueueDepth": 2,
+            "purgeOverdue": 2, "apiLatencyP95": 1,
+        }
+        assert channel["qualification"] == ("qualified" if email_eligible else "notQualified")
+        assert channel["telemetry_complete"] is True
+        assert channel["last_sample_at"] == second
+
+        # A04 reads the producer's rows through the read-only metrics role.
+        with admin_metrics_tx(metrics_engine) as conn:
+            health = get_service_health(conn, window="1h", cutoff=second + timedelta(seconds=30))
+        signals = {signal.signal: signal for signal in health.signals}
+        assert signals["workerAvailability"].status == "healthy"
+        assert signals["workerAvailability"].reading.value == 100.0
+        assert signals["queueDepth"].reading.value == after["queueDepth"]
+        assert signals["purgeOverdue"].status == "degraded"
+        assert len(signals["queueDepth"].series) == 2
+        assert signals["apiLatencyP95"].status == "unknown"
+        assert signals["apiAvailability"].status == "unknown"
+    finally:
+        with migrate_engine.begin() as conn:
+            conn.execute(text("DELETE FROM rafiq_fixture.lifecycle_events WHERE reference = :reference"),
+                         {"reference": event_reference})
+            conn.execute(text("DELETE FROM rafiq_fixture.paired_study_jobs WHERE id = :id"), {"id": job_id})
+            conn.execute(text("DELETE FROM rafiq_fixture.mcp_report_jobs WHERE id = :id"), {"id": report_id})
+            conn.execute(text("DELETE FROM rafiq_fixture.driver_accounts WHERE id = :id"), {"id": driver_id})
+            for table in ("admin_health_series", "admin_health_signals", "admin_emergency_channel_state"):
+                conn.execute(text(f"DELETE FROM rafiq_fixture.{table}"))
+        for engine in (migrate_engine, worker_engine, metrics_engine):
+            engine.dispose()

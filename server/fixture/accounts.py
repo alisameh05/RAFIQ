@@ -27,7 +27,7 @@ from fixture.account_lifecycle import (
 )
 from fixture.admin_auth import AdminInviteInput, AdminInviteRedeem, EnrollmentVerify, SecondFactor
 from fixture.admin_routes import AdminEngines, register_admin_routes
-from fixture.admin_support import SupportLifecycle, SupportLookup, SupportMessage
+from fixture.admin_support import ResendSupportMessenger, SupportLifecycle, SupportLookup, SupportMessage
 from fixture.analytics import analytics_status
 from fixture.analytics_jobs import AnalyticsStart, MAX_START_BYTES, read_analysis, start_analysis
 from fixture.dashboard import dashboard
@@ -382,7 +382,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                        chat_adapter: ChatProviderAdapter | None = None,
                        admin_engines: AdminEngines | None = None,
                        managed_clients: tuple[httpx.Client, ...] = (),
-                       on_admin_lifecycle_change: Callable[[UUID, str, Literal["suspend", "reinstate"]], None] | None = None):
+                       on_admin_lifecycle_change: Callable[[UUID, str, Literal["suspend", "reinstate"]], None] | None = None,
+                       support_messenger: ResendSupportMessenger | None = None):
     dispatch_recipient = (
         synthetic_recipient if settings.local_fixture
         else (live_recipient if settings.local_live else None)
@@ -1477,6 +1478,7 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         settings=settings,
         admin_engines=admin_engines,
         on_lifecycle_change=handle_admin_lifecycle_change,
+        support_messenger=support_messenger,
     )
 
     return app
@@ -1500,6 +1502,7 @@ def from_environment():
     live_recipient = None
     resend_alert = None
     resend_channel = None
+    support_messenger = None
     managed_clients: list[httpx.Client] = []
     if settings.local_live:
         storage_client = httpx.Client(timeout=15.0, follow_redirects=False, trust_env=False)
@@ -1523,6 +1526,9 @@ def from_environment():
             managed_clients.append(resend_client)
             resend_alert = ResendAlert(resend_client, resend_key, resend_from, resend_subject or "RAFIQ drowsiness alert")
             live_recipient = emergency_dispatch.LiveEmergencyRecipient.from_environment(os.environ)
+            support_messenger = ResendSupportMessenger(
+                resend_alert, live_recipient.allowed_recipients, settings.web_origin,
+            )
             if resend_signing and callback_engine is not None:
                 resend_channel = ResendChannel(resend_alert, callback_engine, resend_signing)
     qualified = {
@@ -1543,4 +1549,5 @@ def from_environment():
     return create_account_app(settings, engine_for("api"), callback=callback, chat_adapter=chat_adapter,
                               admin_engines=admin_engines, clip_storage=clip_storage,
                               live_recipient=live_recipient, resend_alert=resend_alert,
-                              resend_channel=resend_channel, managed_clients=tuple(managed_clients))
+                              resend_channel=resend_channel, managed_clients=tuple(managed_clients),
+                              support_messenger=support_messenger)

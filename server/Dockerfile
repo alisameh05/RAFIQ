@@ -100,3 +100,11 @@ USER 10001:10001
 FROM worker-base AS worker
 USER 10001:10001
 CMD ["python", "-m", "fixture.worker"]
+
+# local-live only: A06 Adoption runs `r/adoption.R` inside the API request, so this API image
+# starts from the worker's R toolchain. CI, Trivy and `compose.yaml` keep the lean `api` stage.
+FROM worker-base AS local-live-api
+COPY alembic.ini ./
+COPY migrations ./migrations
+USER 10001:10001
+CMD ["python", "-m", "fixture.serve"]

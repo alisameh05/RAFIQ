@@ -69,21 +69,29 @@ class ResendAlert:
              observed_at: datetime, map_url: str | None) -> UUID:
         message = alert_message(name, observed_at)
         html, text = alert_bodies(message, map_url)
-        response = self.client.post(
-            RESEND_API,
-            headers={"Authorization": f"Bearer {self.api_key}", "Idempotency-Key": f"emergency/{attempt_id}"},
-            json={
-                "from": self.sender,
-                "to": [destination],
-                "subject": self.subject,
-                "html": html,
-                "text": text,
-                "tags": [{"name": "rafiq_attempt", "value": str(attempt_id)}],
-            },
-            follow_redirects=False,
-            timeout=self.timeout,
+        response = self.deliver(
+            idempotency_key=f"emergency/{attempt_id}", destination=destination, subject=self.subject,
+            html=html, text=text, tags={"rafiq_attempt": str(attempt_id)},
         )
         if response.status_code in (400, 401, 403, 404, 422, 429):
             raise ResendRejected
         response.raise_for_status()
         return UUID(response.json()["id"])
+
+    def deliver(self, *, idempotency_key: str, destination: str, subject: str, html: str, text: str,
+                tags: dict[str, str]) -> httpx.Response:
+        """Submit one email to one destination and return the provider response unread."""
+        return self.client.post(
+            RESEND_API,
+            headers={"Authorization": f"Bearer {self.api_key}", "Idempotency-Key": idempotency_key},
+            json={
+                "from": self.sender,
+                "to": [destination],
+                "subject": subject,
+                "html": html,
+                "text": text,
+                "tags": [{"name": name, "value": value} for name, value in tags.items()],
+            },
+            follow_redirects=False,
+            timeout=self.timeout,
+        )

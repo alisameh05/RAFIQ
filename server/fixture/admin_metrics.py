@@ -3,17 +3,18 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from fixture.admin_audit import utc_iso
 from fixture.admin_auth import AdminProblem
-from fixture.database import ADMIN_METRICS_SCHEMA_REVISIONS, schema_revision
+from fixture.database import ADMIN_METRICS_SCHEMA_REVISIONS, ADMIN_TELEMETRY_SCHEMA_REVISIONS, schema_revision
 
 HealthWindow = Literal["1h", "24h", "7d", "30d"]
 HealthStatus = Literal["healthy", "degraded", "unavailable", "unknown"]
@@ -478,6 +479,121 @@ def get_release_readiness(conn: Connection) -> ReleaseReadiness:
             )
         )
     return ReleaseReadiness(gates=gates)
+
+
+HEALTH_SERIES_RETENTION = WINDOW_DELTAS["30d"]
+WORKER_SNAPSHOT_SIGNALS: tuple[SignalName, ...] = (
+    "workerAvailability", "queueDepth", "oldestPendingJob", "reportQueueDepth", "purgeOverdue",
+)
+
+_UPSERT_SIGNAL = text("""
+    INSERT INTO rafiq_fixture.admin_health_signals
+        (signal, last_sample_at, as_of, reading_status, reading_value, reading_unit,
+         reading_denominator, reading_sample_size, reading_reason, source_outage_confirmed, updated_at)
+    VALUES (:signal, :at, :at, 'available', :value, :unit, :denominator, :sample_size, NULL, false, :at)
+    ON CONFLICT (signal) DO UPDATE SET
+        last_sample_at = excluded.last_sample_at,
+        as_of = excluded.as_of,
+        reading_status = excluded.reading_status,
+        reading_value = excluded.reading_value,
+        reading_unit = excluded.reading_unit,
+        reading_denominator = excluded.reading_denominator,
+        reading_sample_size = excluded.reading_sample_size,
+        reading_reason = NULL,
+        source_outage_confirmed = false,
+        updated_at = excluded.updated_at
+""")
+_UPSERT_POINT = text("""
+    INSERT INTO rafiq_fixture.admin_health_series
+        (signal, bucket_at, reading_status, reading_value, reading_unit, reading_denominator, reading_sample_size)
+    VALUES (:signal, :bucket, 'available', :value, :unit, :denominator, :sample_size)
+    ON CONFLICT (signal, bucket_at) DO UPDATE SET
+        reading_status = excluded.reading_status,
+        reading_value = excluded.reading_value,
+        reading_unit = excluded.reading_unit,
+        reading_denominator = excluded.reading_denominator,
+        reading_sample_size = excluded.reading_sample_size,
+        reading_reason = NULL
+""")
+
+
+def record_worker_health_snapshot(conn: Connection, *, now: datetime | None = None) -> dict[str, float]:
+    """Upsert the worker's own live M10 readings, one series point per signal and minute.
+
+    Runs under `rafiq_worker`. Queue and purge backlogs come from an aggregate-only definer
+    function, so the worker never reads job rows or private driver data. `workerAvailability`
+    is a heartbeat probe: a sample proves the worker reached PostgreSQL at `now`, and the
+    reading goes stale on A04 when samples stop.
+    """
+    current = _as_utc(now) or datetime.now(timezone.utc)
+    bucket = current.replace(second=0, microsecond=0)
+    snapshot = conn.execute(text("SELECT * FROM rafiq_fixture.m10_operational_snapshot()")).mappings().one()
+    # The synthetic validation queue is readable through the worker's own row policy.
+    fixture_depth = conn.execute(text("""
+        SELECT count(status) FROM rafiq_fixture.fixtures WHERE status IN ('queued', 'running')
+    """)).scalar_one()
+    oldest = _as_utc(snapshot["oldest_pending_at"])
+    readings: dict[SignalName, tuple[float, float | None]] = {
+        "workerAvailability": (100.0, 1.0),
+        "queueDepth": (float(snapshot["queue_depth"] + fixture_depth), None),
+        "oldestPendingJob": (max(0.0, (current - oldest).total_seconds()) if oldest else 0.0, None),
+        "reportQueueDepth": (float(snapshot["report_queue_depth"]), None),
+        "purgeOverdue": (float(snapshot["purge_overdue"]), None),
+    }
+    for signal in WORKER_SNAPSHOT_SIGNALS:
+        value, denominator = readings[signal]
+        params = {
+            "signal": signal, "at": current, "bucket": bucket, "value": value,
+            "unit": SIGNAL_SPECS[signal].unit, "denominator": denominator, "sample_size": 1,
+        }
+        conn.execute(_UPSERT_SIGNAL, params)
+        conn.execute(_UPSERT_POINT, params)
+    conn.execute(text("""
+        DELETE FROM rafiq_fixture.admin_health_series
+        WHERE signal IN :signals AND bucket_at < :oldest
+    """).bindparams(bindparam("signals", expanding=True)), {
+        "signals": list(WORKER_SNAPSHOT_SIGNALS), "oldest": bucket - HEALTH_SERIES_RETENTION,
+    })
+    conn.execute(text("""
+        INSERT INTO rafiq_fixture.admin_emergency_channel_state
+            (channel, qualification, telemetry_complete, last_sample_at, updated_at)
+        VALUES ('email', :qualification, true, :at, :at)
+        ON CONFLICT (channel) DO UPDATE SET
+            qualification = excluded.qualification,
+            telemetry_complete = excluded.telemetry_complete,
+            last_sample_at = excluded.last_sample_at,
+            updated_at = excluded.updated_at
+    """), {"qualification": "qualified" if snapshot["email_qualified"] else "notQualified", "at": current})
+    return {signal: readings[signal][0] for signal in WORKER_SNAPSHOT_SIGNALS}
+
+
+def project_emergency_delivery(
+    conn: Connection,
+    role: Literal["api", "callback"],
+    *,
+    event_id: str,
+    attempt_id: UUID | str,
+    created_at: datetime,
+    state: Literal["pending", "accepted", "delivered", "failed"],
+    occurred_at: datetime,
+) -> bool:
+    """Project a live Resend attempt transition into M10 inside the caller's transaction.
+
+    Telemetry never blocks dispatch or receipt storage: a schema without the 0038 writer
+    grants is skipped, and a failed write rolls back only its own savepoint.
+    """
+    try:
+        with conn.begin_nested():
+            if schema_revision(conn, role) not in ADMIN_TELEMETRY_SCHEMA_REVISIONS:
+                return False
+            record_emergency_delivery_event(
+                conn, channel="email", event_id=event_id, attempt_id=attempt_id,
+                created_at=created_at, state=state, occurred_at=occurred_at,
+            )
+        return True
+    except SQLAlchemyError:
+        logging.warning("Emergency delivery telemetry was not recorded")
+        return False
 
 
 def record_emergency_delivery_event(

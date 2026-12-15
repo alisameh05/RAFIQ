@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 import os
 from pathlib import Path
@@ -19,13 +20,16 @@ from fixture.accounts import AccountSettings, create_account_app
 from fixture.admin_auth import _hotp_code
 from fixture.admin_operator import bootstrap_first_owner
 from fixture.admin_routes import AdminEngines
+from fixture.admin_support import ResendSupportMessenger
 from fixture.database import (
     ADMIN_SUPPORT_SCHEMA_REVISION,
     database_role,
     engine_for,
 )
+from fixture.resend_alert import ResendAlert
 
 WEB = "https://entry.example"
+LIVE_WEB = "http://127.0.0.1:3000"
 ISSUER = "https://identity.example"
 ADMIN = "/api/v1/admin"
 MIGRATION_FILE = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0031_admin_account_support.py"
@@ -386,14 +390,18 @@ def _live_postgres_configured() -> bool:
 
 
 @pytest.fixture
-def support_env(monkeypatch):
+def support_env(monkeypatch, request):
+    # Indirect parameters select local-live A07 delivery: {"local_live": True, "allowed": {...}}.
+    options = getattr(request, "param", None) or {}
+    local_live = bool(options.get("local_live"))
     monkeypatch.setenv("RAFIQ_ADMIN_MFA_KEY", "test-admin-mfa-encryption-key-0123456789")
     monkeypatch.setenv("RAFIQ_MODE", "local-fixture")
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pem = key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     ).decode("ascii")
-    settings = AccountSettings(WEB, ISSUER, pem, "sk_test_fixture", "2026.11", local_fixture=True)
+    settings = AccountSettings(WEB, ISSUER, pem, "sk_test_fixture", "2026.11",
+                               local_fixture=not local_live, local_live=local_live)
 
     subjects = {
         "owner": "user_adminOwner001",
@@ -407,6 +415,14 @@ def support_env(monkeypatch):
     }
     sent_messages: list[dict] = []
     clerk_behavior: dict = {"status_code": 202, "raise_error": None}
+    resend_requests: list[dict] = []
+    resend_behavior: dict = {"status_code": 200, "headers": {}}
+
+    def resend(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://api.resend.com/emails"
+        resend_requests.append({"headers": dict(request.headers), "json": json.loads(request.content)})
+        return httpx.Response(resend_behavior["status_code"], headers=resend_behavior["headers"],
+                              json={"id": "resend_provider_message_id"})
 
     def issue_session(subject: str, *, session_id: str | None = None):
         sid = session_id or f"sess_{uuid4().hex[:16]}"
@@ -508,8 +524,16 @@ def support_env(monkeypatch):
         admin_engines = AdminEngines(auth=compat_engine, support=compat_engine)
         using_postgres = False
 
-    with httpx.Client(transport=httpx.MockTransport(clerk_handler), base_url="https://api.clerk.com/v1/") as provider:
-        app = create_account_app(settings, api_engine, provider, admin_engines=admin_engines)
+    with (
+        httpx.Client(transport=httpx.MockTransport(clerk_handler), base_url="https://api.clerk.com/v1/") as provider,
+        httpx.Client(transport=httpx.MockTransport(resend)) as resend_http,
+    ):
+        messenger = None
+        if "allowed" in options:
+            alert = ResendAlert(resend_http, "fixture-resend-only", "RAFIQ Support <support@example.net>", "unused")
+            messenger = ResendSupportMessenger(alert, frozenset(options["allowed"]), LIVE_WEB)
+        app = create_account_app(settings, api_engine, provider, admin_engines=admin_engines,
+                                 support_messenger=messenger)
         with TestClient(app) as client:
             yield {
                 "client": client,
@@ -523,6 +547,8 @@ def support_env(monkeypatch):
                 "using_postgres": using_postgres,
                 "sent_messages": sent_messages,
                 "clerk_behavior": clerk_behavior,
+                "resend_requests": resend_requests,
+                "resend_behavior": resend_behavior,
             }
 
     if using_postgres:
@@ -949,3 +975,130 @@ def test_send_support_message_per_target_and_per_actor_rate_limits(support_env):
     assert limited.status_code == 429
     assert int(limited.headers["retry-after"]) >= 1
     assert limited.json()["code"] == "rate_limited"
+
+
+# --- local-live A07 delivery through the Resend adapter ---
+
+LIVE_SUPPORT = {"local_live": True, "allowed": {"nour@example.net"}}
+
+
+def _support_message_rows(support_env, key: str):
+    with support_env["migrate_engine"].connect() as conn:
+        return conn.execute(
+            text("SELECT state FROM rafiq_fixture.admin_support_messages WHERE idempotency_key = :key"),
+            {"key": key},
+        ).scalars().all()
+
+
+@pytest.mark.parametrize("support_env", [
+    {"local_live": True},
+    {"local_live": True, "allowed": set()},
+], indirect=True, ids=["no-resend", "empty-allowlist"])
+def test_local_live_support_messages_fail_closed_without_resend_allowlist(support_env):
+    actors = _seed_admin_actors(support_env)
+    drivers = _seed_drivers(support_env)
+    response = support_env["client"].post(
+        f"{ADMIN}/support/accounts/{drivers['verified_active']}/messages",
+        headers={**actors["owner"]["headers"], "Idempotency-Key": "idem-live-off"},
+        json={"kind": "recovery"},
+    )
+    assert response.status_code == 503
+    assert response.json()["code"] == "support_messaging_unavailable"
+    # Nothing is sent through Resend or the Clerk stub, and no intent or rate-limit slot is recorded.
+    assert support_env["resend_requests"] == []
+    assert support_env["sent_messages"] == []
+    assert _support_message_rows(support_env, "idem-live-off") == []
+
+
+@pytest.mark.parametrize("support_env", [LIVE_SUPPORT], indirect=True)
+def test_local_live_support_messages_use_allowlisted_resend(support_env, caplog):
+    actors = _seed_admin_actors(support_env)
+    drivers = _seed_drivers(support_env)
+    client = support_env["client"]
+    caplog.set_level(logging.DEBUG)
+
+    accepted = client.post(
+        f"{ADMIN}/support/accounts/{drivers['verified_active']}/messages",
+        headers={**actors["support"]["headers"], "Idempotency-Key": "idem-live-rec"},
+        json={"kind": "recovery"},
+    )
+    assert accepted.status_code == 202
+    assert accepted.json() == {"state": "accepted"}
+    assert support_env["sent_messages"] == []
+    [sent] = support_env["resend_requests"]
+    assert sent["headers"]["authorization"] == "Bearer fixture-resend-only"
+    assert sent["headers"]["idempotency-key"] == f"support/{actors['support']['id']}/idem-live-rec"
+    assert sent["json"]["to"] == ["nour@example.net"]
+    assert sent["json"]["from"] == "RAFIQ Support <support@example.net>"
+    assert sent["json"]["subject"] == "Recover access to RAFIQ"
+    assert sent["json"]["tags"] == [{"name": "rafiq_support", "value": "recovery"}]
+    assert f"{LIVE_WEB}/sign-in/recover" in sent["json"]["text"]
+    assert f'href="{LIVE_WEB}/sign-in/recover"' in sent["json"]["html"]
+    assert "never asks for your password or codes" in sent["json"]["text"]
+    assert "resend_provider_message_id" not in accepted.text
+    assert "resend_provider_message_id" not in caplog.text
+    assert _support_message_rows(support_env, "idem-live-rec") == ["accepted"]
+
+    # A repeated request with the same key is answered from the durable record without a second email.
+    repeated = client.post(
+        f"{ADMIN}/support/accounts/{drivers['verified_active']}/messages",
+        headers={**actors["support"]["headers"], "Idempotency-Key": "idem-live-rec"},
+        json={"kind": "recovery"},
+    )
+    assert repeated.status_code == 202
+    assert len(support_env["resend_requests"]) == 1
+
+    # A registered email outside the allowlist fails closed, durably and audited, before any send.
+    refused = client.post(
+        f"{ADMIN}/support/accounts/{drivers['unverified_active']}/messages",
+        headers={**actors["owner"]["headers"], "Idempotency-Key": "idem-live-unapproved"},
+        json={"kind": "verification"},
+    )
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "support_recipient_not_approved"
+    assert "unverified.driver@example.net" not in refused.text
+    assert len(support_env["resend_requests"]) == 1
+    assert _support_message_rows(support_env, "idem-live-unapproved") == ["failed"]
+    with support_env["migrate_engine"].connect() as conn:
+        audit = conn.execute(text("""
+            SELECT outcome, reason_code FROM rafiq_fixture.admin_audit_events
+            WHERE action = 'admin_support_message' AND target_account_id = :account
+            ORDER BY at DESC LIMIT 1
+        """), {"account": drivers["unverified_active"]}).mappings().one()
+    assert (audit["outcome"], audit["reason_code"]) == ("failed", "verification")
+
+
+@pytest.mark.parametrize("support_env", [LIVE_SUPPORT], indirect=True)
+def test_local_live_support_resend_failures_stay_retryable_with_the_original_key(support_env):
+    actors = _seed_admin_actors(support_env)
+    drivers = _seed_drivers(support_env)
+    client = support_env["client"]
+
+    def attempt():
+        return client.post(
+            f"{ADMIN}/support/accounts/{drivers['verified_active']}/messages",
+            headers={**actors["owner"]["headers"], "Idempotency-Key": "idem-live-retry"},
+            json={"kind": "recovery"},
+        )
+
+    support_env["resend_behavior"].update(status_code=429, headers={"Retry-After": "7"})
+    limited = attempt()
+    assert limited.status_code == 429
+    assert limited.json()["code"] == "rate_limited"
+    assert limited.headers["retry-after"] == "7"
+    assert _support_message_rows(support_env, "idem-live-retry") == ["failed"]
+
+    support_env["resend_behavior"].update(status_code=503, headers={})
+    outage = attempt()
+    assert outage.status_code == 502
+    assert outage.json()["code"] == "support_message_failed"
+    assert _support_message_rows(support_env, "idem-live-retry") == ["failed"]
+
+    support_env["resend_behavior"].update(status_code=200)
+    assert attempt().status_code == 202
+    assert _support_message_rows(support_env, "idem-live-retry") == ["accepted"]
+    # Every try reuses one provider key, so Resend sends at most one email for this intent.
+    keys = {request["headers"]["idempotency-key"] for request in support_env["resend_requests"]}
+    assert keys == {f"support/{actors['owner']['id']}/idem-live-retry"}
+    assert len(support_env["resend_requests"]) == 3
+    assert support_env["sent_messages"] == []

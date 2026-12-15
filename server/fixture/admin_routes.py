@@ -26,7 +26,7 @@ from fixture.admin_metrics import (
     Health, HealthWindow, admin_metrics_tx, get_release_readiness, get_service_health,
 )
 from fixture.admin_support import (
-    SupportAccount, SupportLifecycle, SupportLookup, SupportMessage, SupportMessageStatus,
+    ResendSupportMessenger, SupportAccount, SupportLifecycle, SupportLookup, SupportMessage, SupportMessageStatus,
     _dispatch_clerk_support_message, commit_account_lifecycle, fail_account_lifecycle,
     finalize_support_message, lookup_supported_account, prepare_account_lifecycle,
     prepare_support_message, sync_clerk_lifecycle,
@@ -46,6 +46,7 @@ def register_admin_routes(
     settings,
     admin_engines: AdminEngines | None,
     on_lifecycle_change: Callable[[UUID, str, Literal["suspend", "reinstate"]], None] | None = None,
+    support_messenger: ResendSupportMessenger | None = None,
 ) -> None:
     @app.exception_handler(AdminProblem)
     async def admin_problem_handler(request: Request, error: AdminProblem):
@@ -333,6 +334,10 @@ def register_admin_routes(
                 request_id=request.state.request_id,
                 audit_denied_action="admin_support_message",
             )
+            # local-live sends real email, so it fails closed before recording intent without
+            # an approved Resend sender and recipient allowlist.
+            if settings.local_live and (support_messenger is None or not support_messenger.configured):
+                raise AdminProblem(503, "support_messaging_unavailable", "Support email is not configured")
             registered_email, already_accepted = prepare_support_message(
                 conn,
                 engines.support,
@@ -348,13 +353,21 @@ def register_admin_routes(
         assert idempotency_key is not None
         succeeded = False
         try:
-            _dispatch_clerk_support_message(
-                request.app.state.clerk,
-                secret_key=settings.secret_key,
-                registered_email=registered_email,
-                kind=payload.kind,
-                idempotency_key=idempotency_key,
-            )
+            if settings.local_live:
+                assert support_messenger is not None
+                support_messenger.send(
+                    registered_email=registered_email,
+                    kind=payload.kind,
+                    provider_key=f"support/{actor.admin_id}/{idempotency_key}",
+                )
+            else:
+                _dispatch_clerk_support_message(
+                    request.app.state.clerk,
+                    secret_key=settings.secret_key,
+                    registered_email=registered_email,
+                    kind=payload.kind,
+                    idempotency_key=idempotency_key,
+                )
             succeeded = True
         finally:
             with admin_auth_tx(engines.auth) as conn:
