@@ -126,7 +126,9 @@ export function buildClientSnippet(
           mcpServers: {
             rafiq: {
               command: 'npx',
-              args: ['-y', 'mcp-remote', effectiveEndpoint],
+              // mcp-remote sends Mcp-Method on every request. RAFIQ then requires the matching
+              // 2026-07-28 request metadata, which mcp-remote only adds in this mode.
+              args: ['-y', 'mcp-remote', effectiveEndpoint, '--protocol', 'auto'],
             },
           },
         },
