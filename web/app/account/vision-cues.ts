@@ -140,6 +140,7 @@ export type HeadPoseResult = {
   gaze: number;
   distracted: boolean;
   confidence: number;
+  rawScore: number;
 };
 
 export function extractHeadPoseAngles(
@@ -200,16 +201,16 @@ export function evaluateHeadPoseAndGaze(
   const down = Math.min(scores.get('eyeLookDownLeft') ?? 0, scores.get('eyeLookDownRight') ?? 0);
   const gaze = Math.max(Math.min(horizontal, otherEye), down);
   const distracted = headPose !== 'Forward' || gaze >= GAZE_DISTRACTION_THRESHOLD;
-  const poseConfidence = Math.min(
+  const rawScore = Math.min(
     0.98,
     Math.max(
       gaze,
       Math.abs(angles.yaw) / 0.7,
       Math.abs(angles.pitch) / 0.6,
       Math.abs(angles.roll) / 0.7,
-      distracted ? 0.65 : 0,
     ),
   );
+  const poseConfidence = Math.min(0.98, Math.max(rawScore, distracted ? 0.65 : 0));
   return {
     headPose,
     yaw: angles.yaw,
@@ -218,6 +219,7 @@ export function evaluateHeadPoseAndGaze(
     gaze,
     distracted,
     confidence: distracted ? poseConfidence : 0,
+    rawScore,
   };
 }
 
@@ -232,8 +234,10 @@ function nearestObjectInteraction(
   let nearest = Infinity;
   let confidence = 0;
   let objectNearTarget = false;
+  let maxMatchingScore = 0;
   for (const object of objects) {
     if (!context.classIds.includes(object.classId)) continue;
+    maxMatchingScore = Math.max(maxMatchingScore, object.score);
     if (context.target.some((target) => boxDistanceScaled(target, object.box, aspectRatio) <= context.maximum)) {
       objectNearTarget = true;
     }
@@ -250,7 +254,7 @@ function nearestObjectInteraction(
       }
     }
   }
-  return { nearest, confidence, objectNearTarget };
+  return { nearest, confidence, objectNearTarget, maxMatchingScore };
 }
 
 type ApproachBehavior = 'eating' | 'drinking';
@@ -299,6 +303,7 @@ export function evaluateObjectInteractions(
   availability: Record<'phoneUse' | 'eating' | 'drinking', boolean>;
   positive: Record<'phoneUse' | 'eating' | 'drinking', boolean>;
   confidence: Partial<Record<'phoneUse' | 'eating' | 'drinking', number>>;
+  rawScore: Partial<Record<'phoneUse' | 'eating' | 'drinking', number>>;
 } {
   const mouth = landmarks[13];
   const leftCheek = landmarks[234];
@@ -310,6 +315,7 @@ export function evaluateObjectInteractions(
       availability: { phoneUse: false, eating: false, drinking: false },
       positive: { phoneUse: false, eating: false, drinking: false },
       confidence: {},
+      rawScore: {},
     };
   }
   const faceWidth = Math.max(0.08, distanceScaled(leftCheek, rightCheek, aspectRatio));
@@ -338,6 +344,7 @@ export function evaluateObjectInteractions(
   const availability = { phoneUse: false, eating: false, drinking: false };
   const positive = { phoneUse: false, eating: false, drinking: false };
   const confidence: Partial<Record<'phoneUse' | 'eating' | 'drinking', number>> = {};
+  const rawScore: Partial<Record<'phoneUse' | 'eating' | 'drinking', number>> = {};
 
   for (const behavior of ['phoneUse', 'eating', 'drinking'] as const) {
     const context = contexts[behavior];
@@ -352,10 +359,15 @@ export function evaluateObjectInteractions(
       ? interaction.nearest <= context.maximum
       : approaches.evaluate(behavior, interaction.nearest, context.maximum, nowMs);
     positive[behavior] = isPositive;
-    if (isPositive) confidence[behavior] = interaction.confidence;
+    if (isPositive) {
+      confidence[behavior] = interaction.confidence;
+      rawScore[behavior] = Math.max(0.25, Math.min(1, interaction.confidence || 0.25));
+    } else {
+      rawScore[behavior] = Math.min(0.24, Math.max(0, interaction.maxMatchingScore * 0.24));
+    }
   }
 
-  return { availability, positive, confidence };
+  return { availability, positive, confidence, rawScore };
 }
 
 const BEHAVIOR_TO_STATE: Record<BehaviorCode, Exclude<DriverStateLabel, 'Normal' | 'Observation Lost'>> = {

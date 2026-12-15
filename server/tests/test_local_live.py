@@ -643,3 +643,41 @@ def test_local_live_benchmark_defaults_to_the_controlled_release_and_accepts_a_r
         assert overridden.get(path, headers=headers).json() == {"state": "approved", "result": artifact}
     with client.app.state.fresh_account_app(local_live=False) as (hosted, _):
         assert hosted.get(path, headers=headers).json() == {"state": "pending"}
+
+
+@pytest.mark.skipif(not os.environ.get("RAFIQ_WORKER_DATABASE_URL"), reason="Requires PostgreSQL database")
+@pytest.mark.parametrize("accounts", ["local-live"], indirect=True)
+def test_worker_completes_local_live_camera_what_if_replay(accounts, published_conditions, monkeypatch):
+    from test_sessions import admitted_driver
+    from test_what_if_runs import RUNS, submit
+    from test_what_if_sources import SOURCES, retained_live_camera_session
+
+    client, session, _ = accounts
+    headers, owner = admitted_driver(client, session)
+    other, _ = admitted_driver(client, session)
+    session_id = retained_live_camera_session(client, headers, owner)
+    source = client.get(f"{SOURCES}/{session_id}", headers=headers).json()
+    queued = submit(client, headers, {
+        "sessionId": session_id,
+        "sourceRevision": source["sourceRevision"],
+        "thresholds": [{"behavior": "drowsiness", "score": 0.55}],
+    })
+    assert queued.status_code == 202, queued.json()
+    path = queued.json()["statusPath"]
+
+    stop_at = monotonic() + 2
+    _run_worker_loop(monkeypatch, "hosted-validation", lambda: monotonic() > stop_at)
+    assert client.get(path, headers=headers).json()["job"]["state"] == "queued"
+
+    _run_worker_loop(
+        monkeypatch,
+        "local-live",
+        lambda: client.get(path, headers=headers).json()["job"]["state"] == "ready",
+    )
+    ready = client.get(path, headers=headers).json()
+    assert ready["input"]["methodVersion"] == "local-live-score-replay-v1"
+    assert ready["input"]["cadenceMs"] == 250
+    assert ready["result"]["reproduced"] is True
+    assert ready["result"]["comparison"][0]["sampleSize"] == 11
+    assert client.get(path, headers=other).status_code == 404
+    assert client.get(RUNS, headers=other).json()["items"] == []

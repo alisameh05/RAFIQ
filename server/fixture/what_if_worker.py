@@ -14,7 +14,7 @@ from sqlalchemy import text
 from fixture.analytics_jobs import MAX_R_BYTES, canonical
 from fixture.analytics_worker import EPSILON, R_TIMEOUT_SECONDS, require, run_r
 from fixture.sync import FIXTURE_WRAP_KEY, decode_token
-from fixture.what_if_jobs import METHOD_VERSION, RESULT_VERSION, replay_revision
+from fixture.what_if_jobs import RESULT_VERSION, SUPPORTED_METHOD_VERSIONS, replay_revision
 
 
 R_SCRIPT = Path(__file__).resolve().parents[1] / "r" / "what_if.R"
@@ -79,7 +79,8 @@ def validate_comparison(response, request):
 
 
 def calculate_replay(claim, job, runner=run_r):
-    require(job.input["methodVersion"] == METHOD_VERSION and job.input["analysisVersion"] == RESULT_VERSION)
+    method_version = job.input["methodVersion"]
+    require(method_version in SUPPORTED_METHOD_VERSIONS and job.input["analysisVersion"] == RESULT_VERSION)
     ciphertext = decode_token(job.snapshot)
     payload = AESGCM(FIXTURE_WRAP_KEY).decrypt(
         ciphertext[:12], ciphertext[12:], f"rafiq/what-if:{job.input_revision}".encode(),
@@ -87,7 +88,7 @@ def calculate_replay(claim, job, runner=run_r):
     inputs = json.loads(payload)
     require(replay_revision(job.input, inputs) == job.input_revision)
     request = {
-        "schemaVersion": 1, "kind": "whatIf", "methodVersion": METHOD_VERSION,
+        "schemaVersion": 1, "kind": "whatIf", "methodVersion": method_version,
         "lease": {"jobId": str(claim.job_id), "leaseGeneration": claim.holder,
                   "leaseExpiresAt": claim.expires.isoformat(), "inputRevision": job.input_revision},
         "inputs": inputs,

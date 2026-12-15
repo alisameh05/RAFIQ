@@ -6,7 +6,7 @@ This record captures privacy-safe local readiness verification for issue `#187` 
 
 When started with `.\ops\local-live\start.ps1` (`compose.local-live.yaml` + local untracked `.env.local`), the local stack runs five containers against live Clerk dev, cloud Supabase PostgreSQL, Supabase private Storage, and Resend:
 
-- `migrate`: applies Alembic migrations through revision `0037_harden_mcp_and_reports`.
+- `migrate`: applies Alembic migrations through revision `0038_admin_telemetry_writers`.
 - `api` (`http://127.0.0.1:8000`): FastAPI backend serving `/api/v1/*`, OAuth metadata (`/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`), dynamic client registration (`POST /oauth/register`), D24 OAuth authorization (`/oauth/authorize`, `/oauth/token`), and Streamable HTTP `POST /mcp` backed by PostgreSQL RLS and `SECURITY DEFINER` routines.
 - `worker`: claims finalized encrypted sessions, unwraps item payloads, and executes R (`r/session_summary.R`) analytics jobs.
 - `report-worker`: claims MCP report jobs and renders matching WeasyPrint PDF and `python-docx` Word (`.docx`) artifacts stored in PostgreSQL for D18 downloads.

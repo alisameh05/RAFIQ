@@ -8,7 +8,7 @@ from fixture.database import engine_for
 from fixture.what_if_worker import claim_replay, process_replay_claim
 from test_accounts import accounts, published_conditions  # noqa: F401
 from test_sessions import SESSIONS, admitted_driver
-from test_what_if_sources import SOURCES, retained_session
+from test_what_if_sources import SOURCES, retained_live_camera_session, retained_session
 
 
 RUNS = "/api/v1/analysis/what-if/runs"
@@ -223,3 +223,53 @@ def test_expired_lease_is_reclaimed_without_publishing_from_the_old_worker(accou
     assert process_replay_claim(worker, original) is None
     assert client.get(run["statusPath"], headers=headers).json()["job"]["state"] == "processing"
     assert process_replay_claim(worker, replacement) == "ready"
+
+
+@pytest.mark.parametrize("accounts", ["local-live"], indirect=True)
+def test_local_live_camera_session_replay_runs_at_250ms_cadence(accounts, published_conditions, worker):
+    client, session, _ = accounts
+    headers, owner = admitted_driver(client, session)
+    other, _ = admitted_driver(client, session)
+    session_id = retained_live_camera_session(
+        client, headers, owner,
+        intervals=[
+            (0, 2750, "usable", ["drowsiness", "distraction", "phoneUse"], None),
+            (2750, 3250, "observationLoss", [], "No fresh observation"),
+            (3250, 4500, "usable", ["drowsiness", "distraction", "phoneUse"], None),
+        ],
+    )
+    source = client.get(f"{SOURCES}/{session_id}", headers=headers).json()
+    body = {
+        "sessionId": session_id,
+        "sourceRevision": source["sourceRevision"],
+        "thresholds": [
+            {"behavior": "drowsiness", "score": 0.50},
+            {"behavior": "distraction", "score": 0.70},
+            {"behavior": "phoneUse", "score": 0.40},
+        ],
+    }
+    accepted = submit(client, headers, body)
+    assert accepted.status_code == 202, accepted.json()
+    queued = accepted.json()
+    assert queued["input"]["methodVersion"] == "local-live-score-replay-v1"
+    assert queued["input"]["cadenceMs"] == 250
+    assert queued["input"]["baseline"] == [
+        {"behavior": "drowsiness", "score": 0.65},
+        {"behavior": "distraction", "score": 0.65},
+        {"behavior": "phoneUse", "score": 0.25},
+    ]
+
+    assert process_replay_claim(worker, claim(worker, queued["job"]["jobId"])) == "ready"
+    ready = client.get(queued["statusPath"], headers=headers).json()
+    assert ready["job"]["state"] == "ready"
+    assert ready["result"]["reproduced"] is True
+    by_behavior = {row["behavior"]: row for row in ready["result"]["comparison"]}
+    assert set(by_behavior) == {"drowsiness", "distraction", "phoneUse"}
+    assert by_behavior["drowsiness"]["sampleSize"] == 16
+    assert by_behavior["drowsiness"]["observableMs"] == 4000
+    assert by_behavior["drowsiness"]["baseline"]["episodes"] == 2
+    assert by_behavior["drowsiness"]["baseline"]["positiveSamples"] == 12
+    assert by_behavior["drowsiness"]["simulated"]["positiveSamples"] == 12
+    assert by_behavior["phoneUse"]["baseline"]["positiveSamples"] == 10
+    assert by_behavior["phoneUse"]["simulated"]["positiveSamples"] == 10
+    assert client.get(queued["statusPath"], headers=other).status_code == 404
