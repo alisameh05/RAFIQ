@@ -683,7 +683,7 @@ def test_worker_completes_local_live_camera_what_if_replay(accounts, published_c
     assert client.get(RUNS, headers=other).json()["items"] == []
 
 
-def test_engine_for_sets_local_live_statement_timeout(monkeypatch):
+def test_engine_for_sets_local_live_timeouts(monkeypatch):
     import fixture.database as database
 
     captured = []
@@ -710,12 +710,12 @@ def test_engine_for_sets_local_live_statement_timeout(monkeypatch):
         monkeypatch.setenv("RAFIQ_MODE", mode)
         engine = database.engine_for(role)
         assert captured[-1]["connect_args"]["options"] == expected_timeout
-        assert database.event.contains(engine, "connect", database.set_local_live_statement_timeout) is listens
+        assert database.event.contains(engine, "connect", database.set_local_live_timeouts) is listens
 
 
 @pytest.mark.parametrize("autocommit", (False, True))
-def test_local_live_statement_timeout_listener_leaves_the_connection_idle(autocommit):
-    from fixture.database import set_local_live_statement_timeout
+def test_local_live_timeout_listener_leaves_the_connection_idle(autocommit):
+    from fixture.database import set_local_live_timeouts
 
     calls = []
 
@@ -739,5 +739,31 @@ def test_local_live_statement_timeout_listener_leaves_the_connection_idle(autoco
         def commit(self):
             calls.append("commit")
 
-    set_local_live_statement_timeout(Connection(), None)
-    assert calls == ["SET statement_timeout = 15000"] + ([] if autocommit else ["commit"])
+    set_local_live_timeouts(Connection(), None)
+    assert calls == [
+        "SET statement_timeout = 15000", "SET idle_in_transaction_session_timeout = 60000",
+    ] + ([] if autocommit else ["commit"])
+
+
+def test_local_live_ends_an_abandoned_transaction_that_holds_a_drivers_lock(monkeypatch):
+    import fixture.database as database
+
+    monkeypatch.setattr(database, "LOCAL_LIVE_IDLE_TRANSACTION_TIMEOUT_MS", 300)
+    abandoned = database.engine_for("api")
+    database.event.listen(abandoned, "connect", database.set_local_live_timeouts)
+    waiting = database.engine_for("api")
+    lock = text("SELECT pg_advisory_xact_lock(224001)")
+    try:
+        # Like a dropped network, this leaves the transaction open with nobody to finish it.
+        connection = abandoned.connect()
+        connection.execute(lock)
+        with waiting.begin() as other:
+            assert not other.execute(text("SELECT pg_try_advisory_xact_lock(224001)")).scalar_one()
+        with waiting.begin() as other:
+            other.execute(text("SET LOCAL statement_timeout = 3000"))
+            other.execute(lock)
+        connection.invalidate()
+        connection.close()
+    finally:
+        abandoned.dispose()
+        waiting.dispose()

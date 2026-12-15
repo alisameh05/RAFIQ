@@ -18,6 +18,18 @@ export function resolveAccountApiOrigin(env: RuntimeEnv = process.env): string |
 }
 
 /**
+ * The local-live API and Clerk sessions accept one loopback origin, so a driver who opens the other
+ * name (`localhost` or `127.0.0.1`) could load the sign-in page but never finish signing in.
+ */
+export function localLiveRedirect(env: RuntimeEnv, host: string | null, path: string): string | null {
+  const origin = env.RAFIQ_WEB_ORIGIN;
+  const loopback = /^http:\/\/(?:localhost|127\.0\.0\.1)(:\d+)?$/.exec(origin ?? '');
+  if (!isLocalLiveMode(env) || !loopback || path === '/healthz') return null;
+  const aliases = ['localhost', '127.0.0.1'].map((name) => name + (loopback[1] ?? ''));
+  return host && aliases.includes(host) && origin !== 'http://' + host ? origin + path : null;
+}
+
+/**
  * In local-live mode, monitoring must always default to the live laptop webcam
  * and verified cpu-v1 vision bundle rather than synthetic cue fixtures.
  */

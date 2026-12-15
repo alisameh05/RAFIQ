@@ -95,7 +95,8 @@ GRANT rafiq_admin_support TO rafiq_local_admin_support WITH INHERIT TRUE, SET FA
 GRANT rafiq_admin_metrics TO rafiq_local_admin_metrics WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
 
 -- Supavisor session pooler ignores startup -c options, so bind statement_timeout per role.
--- `fixture.database.engine_for` raises api and callback to 15 seconds on each connection.
+-- `fixture.database.engine_for` raises api and callback to 15 seconds on each connection, and ends their
+-- transactions after 60 idle seconds.
 ALTER ROLE rafiq_local_api SET statement_timeout = '5000';
 ALTER ROLE rafiq_local_worker SET statement_timeout = '10000';
 ALTER ROLE rafiq_local_callback SET statement_timeout = '5000';

@@ -4,7 +4,13 @@ export type GateRequestOptions = {
   idempotencyKey?: string;
   onRetryAfter?: (value: string | null) => void;
   onDispatched?: () => void;
+  timeoutMs?: number;
 };
+
+/** Stop with the caller's signal, or at the request's own limit when it needs longer than the default. */
+export function requestDeadline(signal: AbortSignal, options?: GateRequestOptions, defaultMs = 10_000) {
+  return AbortSignal.any([signal, AbortSignal.timeout(options?.timeoutMs ?? defaultMs)]);
+}
 
 export type GateRequest = (
   path: string, signal: AbortSignal, method?: string, body?: unknown, options?: GateRequestOptions,

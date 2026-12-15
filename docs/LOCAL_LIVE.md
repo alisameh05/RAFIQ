@@ -39,7 +39,7 @@ Issue `#184` wires RAFIQ's desktop runtime profile (`local-live`) on the user's 
 ## 3. Clerk development instance setup
 
 1. Create a **Development** Clerk application (`pk_test_...`, `sk_test_...`).
-2. Under **Configure -> Domains / Paths** (or URLs), allow `http://127.0.0.1:3000` (open the app at `http://127.0.0.1:3000`, not `localhost:3000`, so the JWT `azp` claim matches `RAFIQ_WEB_ORIGIN=http://127.0.0.1:3000`).
+2. Under **Configure -> Domains / Paths** (or URLs), allow `http://127.0.0.1:3000` (the JWT `azp` claim must match `RAFIQ_WEB_ORIGIN=http://127.0.0.1:3000`, so the app redirects `localhost:3000` there).
 3. Enable **Email + Password** with **Email verification code** and password recovery.
 4. From **API Keys**, copy into `.env.local`:
    - `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` (`pk_test_...`)
@@ -105,6 +105,7 @@ For local readiness evidence across journeys J1–J8, see [PHASE_9_LOCAL_READINE
 
 What-If, Experiment Studio and Benchmark run in `local-live` against Supabase and the local R worker. Non-local modes keep them closed: What-If returns no sources, Studio is not mounted, and Benchmark stays `pending` and rejects synthetic artifacts.
 
+- **Session analytics (D05, D07).** After a session ends, its D05 status page requests the R calculation and shows **Open session details** when the result is ready. Opening the status page of an older session does the same. A session with more than 1,024 observation, detection, incident and warning records is refused (`analytics_input_too_large`), and D05 gives that reason.
 - **What-If (D12–D13).** Lists the signed-in driver's own ended sessions that hold a complete supported score series (`local-live-what-if-series-v1` from live camera sessions with at least 2.5 s of usable view and at most 10 min duration, as well as `fixture-what-if-series-v1` / `fixture-what-if-labeled-series-v1`). Live camera monitoring records aligned `250 ms` per-behavior score batches during D03 so finalized camera sessions appear directly in D12–D13. See the [saved What-If contract](API.md#saved-what-if-comparison-fixture).
 - **Experiment Studio (D14–D15).** Runs the labeled synthetic studies. The aggregate JSON download is on by default through `RAFIQ_STUDY_EXPORT_APPROVED_FORMAT=rafiq-studio-aggregate-json-v1`. This applies to `local-live` only. Approval for other environments stays with [#132](https://github.com/alisameh05/RAFIQ/issues/132).
 - **Benchmark (D16).** Serves the bundled `synthetic-controlled-release-v1`, labeled as synthetic. To use your own release index, mount its folder into `api` and `report-worker`, and set the path as the containers see it. The artifact must sit beside the index. An unreadable or mismatched index returns an error and never falls back to the bundled release.

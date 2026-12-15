@@ -384,12 +384,12 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     void audio.current?.close().catch(() => undefined);
   }, []);
 
-  const requestContact = useEffectEvent<GateRequest>((path, signal, method, body) => request(path, signal, method, body));
+  const requestContact = useEffectEvent<GateRequest>((path, signal, method, body, options) => request(path, signal, method, body, options));
 
   useEffect(() => {
     if (!syntheticDispatch || !monitoringSupported || !supervised) return;
     const live = new EmergencyDispatch(
-      sessionId, (path, signal, method, body) => requestContact(path, signal, method, body),
+      sessionId, (path, signal, method, body, options) => requestContact(path, signal, method, body, options),
       setDispatchStatus, (deadlineMs) => emergencyFixture.current.extendCancellationWindow(deadlineMs),
       confirmationTimeoutMs(liveRuntime), attemptTimeoutMs(liveRuntime),
     );

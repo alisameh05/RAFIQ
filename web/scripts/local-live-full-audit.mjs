@@ -343,7 +343,14 @@ class AuditTracker {
     });
     page.on('requestfailed', (req) => {
       const errText = req.failure()?.errorText || 'unknown';
-      if (errText === 'net::ERR_ABORTED') return;
+      if (errText === 'net::ERR_ABORTED') {
+        // The app gives up on a slow API request by aborting it. Navigation aborts are short and expected.
+        const waited = Date.now() - req.timing().startTime;
+        if (req.url().startsWith(API_BASE) && waited > 9_000) {
+          log(`  [slow] [${label}] ${req.method()} ${new URL(req.url()).pathname} abandoned after ${Math.round(waited)} ms`);
+        }
+        return;
+      }
       this.errors.push(`[${label}] requestfailed ${req.method()} ${req.url()}: ${errText}`);
     });
     page.on('response', async (res) => {
@@ -447,6 +454,29 @@ async function signInPageWithTicket(page, userId, targetPath = '/sign-in') {
   }, token);
   assert(typeof jwt === 'string' && jwt.split('.').length === 3, 'Failed to acquire live Clerk session JWT');
   return jwt;
+}
+
+/** Enter the fixed code that Clerk's test mode accepts. */
+async function enterTestCode(page, label, submit) {
+  await page.getByLabel(label, { exact: true }).fill('424242', { timeout: 20_000 });
+  await page.getByRole('button', { name: submit, exact: true }).click();
+}
+
+async function submitPasswordSignIn(page, email, secret) {
+  await page.goto(`${WEB_ORIGIN}/sign-in`, { waitUntil: 'domcontentloaded' });
+  await page.getByLabel('Email address').fill(email, { timeout: 25_000 });
+  await page.getByLabel('Password', { exact: true }).fill(secret);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+}
+
+async function recoverPassword(page, email, secret) {
+  await page.goto(`${WEB_ORIGIN}/sign-in/recover`, { waitUntil: 'domcontentloaded' });
+  await page.getByLabel('Email address').fill(email, { timeout: 25_000 });
+  await page.getByRole('button', { name: 'Request reset code' }).click();
+  await enterTestCode(page, 'Reset code', 'Verify code');
+  await page.getByLabel('New password', { exact: true }).fill(secret, { timeout: 20_000 });
+  await page.getByRole('button', { name: 'Reset password' }).click();
+  await page.getByText('Your new password is ready to use.').waitFor({ state: 'visible', timeout: 20_000 });
 }
 
 async function getFreshJwt(page) {
@@ -793,7 +823,8 @@ with psycopg.connect(url) as conn:
     const driverAEmail = `rafiq-audit-a-${runId}@example.com`;
     const driverAUser = await createSyntheticClerkUser(driverAEmail, password);
     createdClerkUsers.push({ id: driverAUser.id, kind: 'driver', email: driverAEmail });
-    const driverBEmail = `rafiq-audit-b-${runId}@example.com`;
+    // Clerk accepts a fixed code for +clerk_test addresses, so driver B can use the real sign-in forms.
+    const driverBEmail = `rafiq-audit-b-${runId}+clerk_test@example.com`;
     const driverBUser = await createSyntheticClerkUser(driverBEmail, password);
     createdClerkUsers.push({ id: driverBUser.id, kind: 'driver', email: driverBEmail });
     const driverSupportUser = await createSyntheticClerkUser('delivered@resend.dev', password);
@@ -837,23 +868,36 @@ with psycopg.connect(url) as conn:
     await pageA.getByRole('heading', { name: /Create an account/i }).waitFor({ state: 'visible' });
     tracker.pass('P02', 'Sign-up route rendered');
 
-    await pageA.goto(`${WEB_ORIGIN}/sign-in/recover`, { waitUntil: 'domcontentloaded' });
-    await pageA.getByRole('heading', { name: /Recover access/i }).waitFor({ state: 'visible' });
-    tracker.pass('P05', 'Recover access route rendered');
+    const recoveredPassword = `${randomBytes(18).toString('base64url')}aA1!`;
+    // Recovery makes its browser a trusted device, and P03 needs a browser that Clerk has not seen.
+    const ctxRecovery = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const pageRecovery = await ctxRecovery.newPage();
+    tracker.attachPage(pageRecovery, 'recovery');
+    await recoverPassword(pageRecovery, driverBEmail, recoveredPassword);
+    await ctxRecovery.close();
+    tracker.pass('P05', 'Recovery form accepted the emailed code and set a new password');
 
-    await pageA.goto(`${WEB_ORIGIN}/sign-in`, { waitUntil: 'domcontentloaded' });
-    await pageA.getByRole('heading', { name: /Sign in/i }).waitFor({ state: 'visible' });
+    await tracker.withAllowedConsole(/status of 422 .*\/v1\/client\/sign_ins/, async () => {
+      await submitPasswordSignIn(pageB, driverBEmail, password);
+      await pageB.getByText('Check your email and password, then try again.').waitFor({ state: 'visible', timeout: 20_000 });
+    });
+    await submitPasswordSignIn(pageB, driverBEmail, recoveredPassword);
+    await pageB.getByRole('heading', { name: 'Verify your email' }).waitFor({ state: 'visible', timeout: 25_000 });
+    await pageB.getByRole('button', { name: 'Send verification code' }).click();
+    await enterTestCode(pageB, 'Verification code', 'Verify email');
+    await pageB.getByRole('heading', { name: 'Controlled-use onboarding' }).waitFor({ state: 'visible', timeout: 40_000 });
+    tracker.pass('P03', 'A new browser asked for the emailed code and accepted it');
+    tracker.pass('P04', 'Sign-in form refused the replaced password and accepted the new one');
+
     let jwtA = await signInPageWithTicket(pageA, driverAUser.id, '/sign-in');
-    tracker.pass('P04', 'Sign-in route rendered and authenticated via live Clerk ticket');
 
     // Verify Clerk email verified status for P03 gate parity
     const acctPre = await apiJson('/account', jwtA);
     assert(acctPre.status === 200 && acctPre.data.verified === true, `Expected verified Clerk user, got ${acctPre.status}`);
     const accountIdA = acctPre.data.accountId;
-    tracker.pass('P03', 'Account entry accepted the verified Clerk email, so the P03 code form was not needed');
 
     // Sign in driverB & driverSupport and onboard them via API so cross-driver / A07 checks are ready
-    const jwtB = await signInPageWithTicket(pageB, driverBUser.id, '/sign-in');
+    const jwtB = await getFreshJwt(pageB);
     const acctB = await apiJson('/account/controlled-use', jwtB, { method: 'PUT', body: { version: 'controlled-use-1', accepted: true } });
     assert(acctB.status === 200, `driverB onboarding failed: ${acctB.status}`);
     await park(pageB);
@@ -1011,7 +1055,11 @@ with psycopg.connect(url) as conn:
     await pageCam.getByRole('dialog').getByRole('button', { name: 'End session' }).click();
     await pageCam.waitForURL(/\/account\/summary\?session=/, { timeout: 35_000 });
     await pageCam.getByRole('heading', { name: /Session ended/i }).waitFor({ state: 'visible', timeout: 20_000 });
-    tracker.pass('D05', 'Live browser session ended cleanly and rendered D05 summary');
+    // Nothing here calls the API: ending the session must be enough to get its analytics from the live R worker.
+    await pageCam.getByRole('link', { name: 'Open session details' }).click({ timeout: 90_000 });
+    await pageCam.waitForURL(/\/account\/detail\?session=/, { timeout: 25_000 });
+    await pageCam.getByRole('region', { name: 'Full-session metrics' }).waitFor({ state: 'visible', timeout: 25_000 });
+    tracker.pass('D05', 'Live browser session ended cleanly, and its R analytics started and opened from D05');
     await ctxLiveCam.close();
 
     // Also create deterministic rich sessionA with encrypted sync batch + What-If series + incident + datasetRecord + WebM clip

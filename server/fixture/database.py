@@ -132,12 +132,16 @@ def database_url(mode: str | None, raw_url: str):
 # so the roles that wait for that lock need longer than the 5-second default.
 IDENTITY_LOCK_ROLES = ("api", "callback")
 LOCAL_LIVE_LOCK_TIMEOUT_MS = 15_000
+# The pooler keeps a transaction open after the network drops under it, and the database default never ends one.
+# The limit leaves room for a clip upload to Storage, which runs inside its transaction.
+LOCAL_LIVE_IDLE_TRANSACTION_TIMEOUT_MS = 60_000
 
 
-def set_local_live_statement_timeout(dbapi_connection, _record) -> None:
-    """Apply the timeout per connection, because Supavisor drops startup -c options."""
+def set_local_live_timeouts(dbapi_connection, _record) -> None:
+    """Apply the timeouts per connection, because Supavisor drops startup -c options."""
     with dbapi_connection.cursor() as cursor:
         cursor.execute(f"SET statement_timeout = {LOCAL_LIVE_LOCK_TIMEOUT_MS}")
+        cursor.execute(f"SET idle_in_transaction_session_timeout = {LOCAL_LIVE_IDLE_TRANSACTION_TIMEOUT_MS}")
     if not dbapi_connection.autocommit:
         dbapi_connection.commit()
 
@@ -162,7 +166,7 @@ def engine_for(role: str):
         pool_timeout=3,
     )
     if waits_for_identity:
-        event.listen(engine, "connect", set_local_live_statement_timeout)
+        event.listen(engine, "connect", set_local_live_timeouts)
     return engine
 
 

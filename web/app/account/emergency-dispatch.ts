@@ -288,7 +288,7 @@ export class EmergencyDispatch {
         usableCamera: true, qualifyingDrowsiness: true, supervisorAuthorized: true, uncanceled: true,
         location: channel === 'email' && location?.permission.state === 'granted' && age >= 0 && age < maxLocationAgeMs
           ? location.sample : null,
-      });
+      }, { timeoutMs: this.attemptTimeout });
     countdown.unacknowledged = undefined;
   }
 

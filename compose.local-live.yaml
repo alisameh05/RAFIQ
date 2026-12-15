@@ -73,8 +73,9 @@ services:
       migrate: { condition: service_completed_successfully }
     healthcheck:
       test: ["CMD", "python", "-m", "fixture.worker", "--check-health"]
-      interval: 5s
-      timeout: 5s
+      # Loading the module alone can take over 5 seconds on a busy laptop.
+      interval: 10s
+      timeout: 20s
       retries: 12
 
   report-worker:
@@ -93,8 +94,8 @@ services:
       migrate: { condition: service_completed_successfully }
     healthcheck:
       test: ["CMD", "python", "-m", "fixture.mcp_pg_worker", "--check-health"]
-      interval: 5s
-      timeout: 5s
+      interval: 10s
+      timeout: 20s
       retries: 12
 
   web:
