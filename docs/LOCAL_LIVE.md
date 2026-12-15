@@ -88,6 +88,12 @@ In `local-live`, the main FastAPI backend mounts Streamable HTTP `/mcp` and OAut
 - Streamable HTTP MCP endpoint: `http://127.0.0.1:8000/mcp` (independent `driving:read` and `reports:author` grants backed by live Supabase PostgreSQL + Clerk authentication)
 - Background renderer (`report-worker` in `compose.local-live.yaml`): claims MCP report publication jobs and renders matching PDF (`weasyprint`) and Word (`.docx`) exports for D18.
 
+MCP uses driver consent. It works without an admin account. Run this check from the repository root before connecting a client. It checks discovery without opening a browser or granting access.
+
+```powershell
+python ops/validation/mcp_reference_client.py --endpoint http://127.0.0.1:8000/mcp --discovery-only
+```
+
 To connect a local MCP client (Claude Desktop, Cursor, VS Code, or MCP Inspector):
 
 1. Start the `local-live` stack (`.\ops\local-live\start.ps1`) and sign in at `http://127.0.0.1:3000`.
@@ -96,7 +102,7 @@ To connect a local MCP client (Claude Desktop, Cursor, VS Code, or MCP Inspector
 4. To verify end-to-end with the reference client against live data (using synthetic test records):
 
 ```bash
-python ops/validation/mcp_reference_client.py --endpoint http://127.0.0.1:8000/mcp --exercise-reads
+python ops/validation/mcp_reference_client.py --endpoint http://127.0.0.1:8000/mcp --scope driving:read --exercise-reads
 ```
 
 For local readiness evidence across journeys J1–J8, see [PHASE_9_LOCAL_READINESS_VERIFICATION.md](PHASE_9_LOCAL_READINESS_VERIFICATION.md).
@@ -148,6 +154,16 @@ Base `local-live` operation requires **no** public tunnel. When you want to veri
 4. Restart the `api` container (`.\ops\local-live\start.ps1`) so FastAPI activates the verified webhook routes.
 
 ## 9. Admin console (A01–A09)
+
+With the stack running, check the admin roles, schema, Owner status and signed-out API responses from PowerShell. This reads no driver records and makes no changes.
+
+```powershell
+Get-Content -Raw ops/local-live/check-admin.py | docker compose -f compose.local-live.yaml --env-file .env.local exec -T api python -
+```
+
+If an Owner exists, open [Admin](http://127.0.0.1:3000/admin) with that account. If a different account is signed in, use a private window. Complete any Clerk email check. For first enrollment, scan the QR code in an authenticator app, enter the current code and save the recovery codes privately. On later visits use the authenticator challenge. Admin permissions do not grant MCP access.
+
+Only bootstrap when there is no Owner. Use the verified **primary** email and the matching `user_…` ID from **Users** in the same Clerk instance as the running app.
 
 The admin console uses the same Supabase project under its own login roles, which `bootstrap-supabase.sql` already created. The `migrate` and `api` services use the `local-live-api` image, which includes R for A06 Adoption.
 
