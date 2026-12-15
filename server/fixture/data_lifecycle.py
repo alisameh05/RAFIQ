@@ -39,3 +39,10 @@ def record_denial(connection, kind, reference, owner, *, source=None):
                 :owner, :source, 'deleted')
         ON CONFLICT DO NOTHING
     """), {"kind": kind, "reference": str(reference), "owner": owner, "source": source})
+
+
+def withdraw_registered_email(connection, owner):
+    """Hide a deleted account from staff lookup now; its row stays until the purge deadline."""
+    connection.execute(text("""
+        UPDATE rafiq_fixture.driver_accounts SET registered_email = NULL, email_verified = false WHERE id = :owner
+    """), {"owner": owner})

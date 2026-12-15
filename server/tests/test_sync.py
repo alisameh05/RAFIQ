@@ -5,7 +5,8 @@ from json import dumps
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.keywrap import aes_key_wrap
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 
 from fixture.analytics import AnalyticsProvenance, AnalyticsValidation, ValidatedAnalytics
 from fixture.sync import FIXTURE_WRAP_KEY
@@ -292,3 +293,65 @@ def test_record_ids_cannot_be_reused_across_owners(accounts, published_condition
     assert reused.json()["receipts"][0]["status"] == "conflict"
     assert "another owner or session" in reused.json()["receipts"][0]["detail"]
     assert client.get(SESSIONS + "/" + session_b + "/sync", headers=headers_b).json()["durableItemIds"] == []
+
+
+def test_sync_statement_count_does_not_grow_with_batch_size(accounts, published_conditions):
+    # Every statement is a round trip made while the shared identity lock is held, and a
+    # long hold starves emergency confirmation, which needs the exclusive form of that lock.
+    client, session, _ = accounts
+    headers, _ = admitted_driver(client, session)
+    device = uuid4()
+    key = registration(device)
+    assert client.put(DEVICE_KEYS, headers=headers, json=key).status_code == 200
+    session_id = str(uuid4())
+    assert client.put(SESSIONS + "/" + session_id, headers=headers,
+                      json=start_body(device=device)).status_code == 201
+
+    def statements_for(count):
+        statements = []
+
+        def record(_connection, _cursor, statement, *_):
+            statements.append(statement)
+
+        event.listen(Engine, "before_cursor_execute", record)
+        try:
+            response = client.put(SESSIONS + "/" + session_id + "/sync", headers=headers, json={
+                "keyId": key["keyId"], "items": [sync_item(uuid4()) for _ in range(count)],
+            })
+        finally:
+            event.remove(Engine, "before_cursor_execute", record)
+        assert response.status_code == 200
+        assert [receipt["status"] for receipt in response.json()["receipts"]] == ["committed"] * count
+        return len(statements)
+
+    assert statements_for(100) == statements_for(1)
+
+
+def test_repeated_record_ids_in_one_batch_keep_the_first_write(accounts, published_conditions):
+    client, session, _ = accounts
+    headers, _ = admitted_driver(client, session)
+    device = uuid4()
+    key = registration(device)
+    assert client.put(DEVICE_KEYS, headers=headers, json=key).status_code == 200
+    session_id = str(uuid4())
+    assert client.put(SESSIONS + "/" + session_id, headers=headers,
+                      json=start_body(device=device)).status_code == 201
+    first, other, invalid = uuid4(), uuid4(), uuid4()
+    wrong = {"catalog": "wrong", "model": "wrong", "policy": "wrong"}
+
+    response = client.put(SESSIONS + "/" + session_id + "/sync", headers=headers, json={
+        "keyId": key["keyId"], "items": [
+            sync_item(first), sync_item(other), sync_item(first),
+            sync_item(first, payload=token(b"different-" + b"1" * 32)),
+            sync_item(invalid, versions=wrong), sync_item(invalid, versions=wrong),
+        ],
+    })
+
+    assert response.status_code == 200
+    receipts = response.json()["receipts"]
+    assert [receipt["itemId"] for receipt in receipts] == list(map(str, (first, other, first, first, invalid, invalid)))
+    assert [receipt["status"] for receipt in receipts] == [
+        "committed", "committed", "duplicate", "conflict", "invalid", "invalid",
+    ]
+    state = client.get(SESSIONS + "/" + session_id + "/sync", headers=headers).json()
+    assert set(state["durableItemIds"]) == {str(first), str(other)}

@@ -681,3 +681,63 @@ def test_worker_completes_local_live_camera_what_if_replay(accounts, published_c
     assert ready["result"]["comparison"][0]["sampleSize"] == 11
     assert client.get(path, headers=other).status_code == 404
     assert client.get(RUNS, headers=other).json()["items"] == []
+
+
+def test_engine_for_sets_local_live_statement_timeout(monkeypatch):
+    import fixture.database as database
+
+    captured = []
+    real_create_engine = database.create_engine
+
+    def capture_create_engine(url, **kwargs):
+        captured.append(kwargs)
+        return real_create_engine(url, **kwargs)
+
+    monkeypatch.setattr(database, "create_engine", capture_create_engine)
+    for role in ("API", "CALLBACK", "WORKER", "MIGRATE"):
+        monkeypatch.setenv(
+            f"RAFIQ_{role}_DATABASE_URL", "postgresql+psycopg://u:p@db.example:5432/rafiq?sslmode=require",
+        )
+
+    for mode, role, expected_timeout, listens in (
+        ("local-live", "api", "-c statement_timeout=15000", True),
+        ("local-live", "callback", "-c statement_timeout=15000", True),
+        # Other roles keep the limits that bootstrap-supabase.sql sets, and migrations stay unlimited.
+        ("local-live", "worker", "-c statement_timeout=5000", False),
+        ("local-live", "migrate", "-c statement_timeout=5000", False),
+        ("local-fixture", "api", "-c statement_timeout=5000", False),
+    ):
+        monkeypatch.setenv("RAFIQ_MODE", mode)
+        engine = database.engine_for(role)
+        assert captured[-1]["connect_args"]["options"] == expected_timeout
+        assert database.event.contains(engine, "connect", database.set_local_live_statement_timeout) is listens
+
+
+@pytest.mark.parametrize("autocommit", (False, True))
+def test_local_live_statement_timeout_listener_leaves_the_connection_idle(autocommit):
+    from fixture.database import set_local_live_statement_timeout
+
+    calls = []
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def execute(self, statement):
+            calls.append(statement)
+
+    class Connection:
+        def __init__(self):
+            self.autocommit = autocommit
+
+        def cursor(self):
+            return Cursor()
+
+        def commit(self):
+            calls.append("commit")
+
+    set_local_live_statement_timeout(Connection(), None)
+    assert calls == ["SET statement_timeout = 15000"] + ([] if autocommit else ["commit"])

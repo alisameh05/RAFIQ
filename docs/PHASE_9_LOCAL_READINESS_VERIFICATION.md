@@ -58,10 +58,79 @@ All runs used synthetic data on the Windows 11 development host with Docker Desk
 | J5 live delivery | `RAFIQ_RESEND_ALLOWED_RECIPIENTS` membership check, run as a boolean without reading values | `delivered@resend.dev` not allowlisted, so live accepted-delivery dispatch was not attempted (see J5 row) |
 | PR `#209` CI | `gh pr checks 209` before this candidate (run `49161774802`) | `RAFIQ source`, `RAFIQ dependency review`, `Local fixture smoke / fixture` (including Trivy on `api` and `worker`) and `RAFIQ CI gate` passed. The candidate's own run is recorded on PR `#209` |
 
-## 5. Manual Hardware / Desktop Checklist
+## 5. Full-Site `local-live` Audit After `#192` (`#224`, 2026-12-15)
+
+`node web/scripts/local-live-full-audit.mjs` checks all 45 touchpoints with headless Chromium, direct API calls and the MCP reference client against the running `compose.local-live.yaml` stack, live Clerk dev, cloud Supabase PostgreSQL and Storage, the R `worker`, the `report-worker`, `/mcp` and allowlisted Resend. It creates five disposable Clerk users and sends email only to Resend's `delivered@resend.dev` sink. The run fails on any console error, page error, failed request or 5xx response, including a 5xx on a direct API call that a retry recovers, and on an incomplete teardown. Requests that the browser cancels on navigation (`ERR_ABORTED`) are ignored, and expected `4xx` denials are allowed only around the step that causes them. The supervised page also allows `409 incident_pending` on clip registration. That is the documented retry when a clip finishes while its incident is still open ([API](API.md)).
+
+This supersedes the J5 and J8 rows in §2: live accepted delivery and the live admin console are now verified.
+
+### J1–J8 results
+
+| Journey | Touchpoint | Live behavior verified | Result |
+| --- | --- | --- | --- |
+| **J1–J2** | P01 | Public landing with Create account and Sign in | Pass |
+| | P02, P05 | Sign-up and recovery routes render. The audit does not submit either form | Pass |
+| | P03, P04 | Sign-in route with a live Clerk ticket session. Account entry accepts the verified Clerk email, so the P03 code form does not appear | Pass |
+| | P06 | Controlled-use conditions accepted in the UI, then Dashboard | Pass |
+| | P08 | Unavailable private link shows the generic unavailable view | Pass |
+| | D19, D20 | Profile `PATCH` and monitoring preferences `PUT` persist across reload | Pass |
+| | D21 | Emergency contact create, edit, reorder and remove, with the order and location consent kept after reload | Pass |
+| | D22 | Retention windows and enabled incident recording | Pass |
+| **J3** | D02 | `cpu-v1` assets, real WASM initialization, camera permission and wrapped device key | Pass |
+| | D03, D05 | Admission, telemetry, encrypted records committed during the session, clean end and summary | Pass |
+| | D10, D11 | Consented WebM clip in Supabase Storage, `206` range playback, Driver B `404`, deletion and immediate `404` | Pass |
+| **J4** | D01, D06, D07 | Live R KPIs and the timeline panel, cursor pagination with durable analytics state, R analytics, confidence distributions, CSV export, Driver B `404` | Pass |
+| | D09 | Personal Overview live R job | Pass |
+| | D12, D13 | What-If replay of the created session by the live R `worker` | Pass |
+| | D14, D15 | Predefined R study and `rafiq-studio-aggregate-json-v1` export | Pass |
+| | D16 | `synthetic-controlled-release-v1` metrics and confusion counts | Pass |
+| **J5** | D04 | Sustained synthetic drowsiness opens the live countdown, and Cancel contact alert invalidates it on the server | Pass |
+| | X01 | Confirmation refused inside the 15-second cancellation window, `409` for the first contact in order because it is outside the allowlist, and confirmation accepted for the allowlisted contact as a control. The app then runs a full countdown by itself, skips the first contact and dispatches to the second through live Resend (`202 accepted`, `resend_message_id` persisted) | Pass |
+| | D08 | The attempt appears as Email · Accepted in Session Detail | Pass |
+| **J6** | D23, D24 | Client gallery, both grants unticked by default, consent and return, then independent revocation of report authoring and read access | Pass |
+| | X02 | Unmodified `ops/validation/mcp_reference_client.py` reads data, then authors and submits a report | Pass |
+| | D17, D18 | Report list and detail. The title and every finding claim match in D18, the downloaded PDF (`pdftotext`) and the Word file | Pass |
+| **J7** | D25, D26 | Optional chat shows its `notQualified` state | Pass |
+| **J8** | A01, A02, A03 | Bootstrapped Owner entry, TOTP enrollment, and recovery-code verification for invited staff | Pass |
+| | A04 | Live worker heartbeat, and the X01 acceptance in the 24-hour email counts shown on the page | Pass |
+| | A05, A06 | Six seeded release gates and R adoption aggregates from the `api` container | Pass |
+| | A07, P07 | Exact-email lookup, allowlisted support email, fail-closed email outside the allowlist, step-up suspension that switches the driver's open dashboard to P07 without a reload, and reinstatement | Pass |
+| | A08, A09 | Staff invitation, redemption and revocation, and the matching audit events | Pass |
+
+Headless Chromium has no driver in front of it, so the harness supplies a synthetic camera stream and synthetic observation results after the real model initialization. The seeded review session has no intervals on the test device, so D01 shows its timeline without them. This run is evidence for wiring. Detection quality is covered by the checklist below.
+
+### Defects found and fixed
+
+| Area | Cause | Fix |
+| --- | --- | --- |
+| D06 stuck on Processing | `GET /api/v1/sessions` and `GET /api/v1/sessions/{id}` returned the stored `analytics_state`, which the durable R worker never updates | Both endpoints resolve the state from durable jobs, with one query per page. A ready result stays in place while an upgraded analysis runs |
+| J5 emergency confirmation `503` (`57014`) | `PUT /sessions/{id}/sync` made about five database round trips per record while holding the driver's shared identity lock. At about 63 ms per round trip to cloud Supabase, a batch of 20 to 31 records held the lock for 7 to 10 seconds. Emergency confirmation needs the exclusive lock and timed out, even with a 15-second limit | Sync writes a batch with a fixed number of statements. A test asserts that 100 records take as many statements as one |
+| `local-live` statement timeout | Supavisor ignores startup `-c` options, so the 5-second role setting applied. Dispatch can hold the identity lock across a Resend call of up to 5 seconds | `engine_for` sets 15 seconds on connect in `local-live` for `api` and `callback`, the roles that wait for that lock. Other roles keep their limits |
+| Emergency countdown shown, but no contact could be authorized | The browser stopped waiting for the sequence start, stop, location settings and status requests after 2 seconds. Against cloud Supabase they take 2 to 4 seconds | In `local-live` these requests use the 10-second confirmation limit. Other modes keep 2 seconds ([dispatch qualification](PHASE_4_DISPATCH_QUALIFICATION.md)) |
+| A07 lookup `503`, and deleted drivers visible to staff | `DELETE /api/v1/account` kept `registered_email` until the purge. Staff could still find the deleted account, and a driver who registered again matched two rows | Deletion and restore replay clear the registered email immediately ([DAT-03 lifecycle](DAT_03_LIFECYCLE.md)) |
+
+### Teardown
+
+Every run ends with `DELETE /api/v1/account` for the three drivers, deletion of all five Clerk users and removal of the synthetic admin principals. The script then checks the database for live synthetic drivers and remaining admins and fails unless both are zero. Two kinds of synthetic rows stay on schedule: withdrawn driver rows until the DAT-03 purge within 30 days, and admin audit events for their 90-day retention.
+
+### Automated suites
+
+| Check | Result |
+| --- | --- |
+| `node web/scripts/local-live-full-audit.mjs` | 45 of 45 touchpoints, teardown verified |
+| Server `worker-test` with `ops` mounted, on an empty database, without `test_fixture.py` | 431 passed, 10 skipped |
+| Server `mcp-render-test` (PDF, Word, lifecycle and recovery) | 79 passed |
+| `npm run typecheck`, `npm run lint`, `npm run build` | Passed |
+| `npm run test:e2e` with `RAFIQ_LANDING_LOCAL=1` and the CI spec list | 191 passed, 17 skipped |
+| `npm run test:e2e` against the fixture stack | 53 passed, 277 skipped |
+| `node scripts/local-live-e2e.mjs` for `vision-upgrade.spec.ts` and `local-live.spec.ts` | 14 passed, 2 skipped |
+
+`test_fixture.py` and the browser journeys that need the authenticated database fixture run in the `RAFIQ CI gate`.
+
+## 6. Manual Hardware / Desktop Checklist
 
 These sign-offs remain human-owned and are not covered by the automated evidence above.
 
 1. Stationary session with a physical built-in front-facing webcam in Windows 11 Chrome ([PRD §8.2](PRD.md#82-device-and-supervisor-qualification)).
 2. Interactive test with an installed desktop MCP client (Claude Desktop, Cursor, VS Code or the MCP Inspector UI), optionally through an HTTPS dev tunnel set in `RAFIQ_MCP_PUBLIC_ORIGIN`.
-3. Live Admin `A01–A09` verification once `RAFIQ_ADMIN_*_DATABASE_URL` and `RAFIQ_ADMIN_MFA_KEY` are provisioned in `.env.local` and the first Owner is bootstrapped ([Admin console setup](LOCAL_LIVE.md#9-admin-console-a01a09)).
+3. Optional spot-check that an allowlisted personal inbox receives the Resend message. The audit proves provider acceptance and uses only the Resend sink.

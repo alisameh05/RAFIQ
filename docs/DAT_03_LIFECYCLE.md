@@ -8,6 +8,8 @@ The Accounts API and Clerk callback require a supported lifecycle schema and a c
 
 Migration `0015_data_lifecycle` is forward-only because it holds the authoritative deletion receipts. Keep the gateway closed during repair and preserve the journal. An older application build can bypass its checks.
 
+Account deletion also clears the account's registered email in the same transaction, and replay repeats it, so staff lookup stops matching the account before its row is purged. Accounts deleted before this rule keep the stored email until their purge or the next replay.
+
 ### Emergency settings upgrade and restore
 
 Before applying `0016_emergency_settings`, roll out and smoke-test the compatible Accounts API and Clerk callback on `0015_data_lifecycle`. Earlier binaries accept only 0015. Apply 0016 after those binaries have drained, then smoke-test D21 and the existing account and callback paths. Keep the 0016-compatible runtime available for rollback. The 0016 migration is forward-only because removing its journal entries would undo destination revocation.

@@ -5,7 +5,8 @@ const maxSampleAgeMs = 250;
 const maxLocationAgeMs = 24 * 60 * 60 * 1_000;
 export const initialDeliveryPollMs = 2_000;
 
-/** Protocol confirmation timeout; local-live talks to cloud services and uses the approved wider window. */
+/** Timeout for confirmation and the sequence start, stop and status requests. Local-live talks to cloud
+ *  services, where a round trip takes 2 to 4 seconds, and uses the approved wider window. */
 export function confirmationTimeoutMs(liveRuntime: boolean) {
   return liveRuntime ? 10_000 : 2_000;
 }
@@ -144,7 +145,7 @@ export class EmergencyDispatch {
     window.clearTimeout(this.checkTimer);
     this.display({ message: 'Checking contact eligibility…', attempts: [] });
     void this.flushStops().then(() => {
-      const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(2_000)]);
+      const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(this.confirmationTimeout)]);
       return this.request(path, signal, 'PUT', { ...proof, incidentId });
     }).then((value) => {
       if (scope.signal.aborted) return;
@@ -210,7 +211,7 @@ export class EmergencyDispatch {
     this.flushingStops = (async () => {
       for (const [countdown, reason] of this.pendingStops) {
         try {
-          await this.request(countdown.path + '/invalidation', AbortSignal.timeout(2_000), 'PUT',
+          await this.request(countdown.path + '/invalidation', AbortSignal.timeout(this.confirmationTimeout), 'PUT',
             { ...countdown.proof, reason });
           this.pendingStops.delete(countdown);
         } catch (error) {
@@ -252,7 +253,7 @@ export class EmergencyDispatch {
     try {
       const permission = await navigator.permissions.query({ name: 'geolocation' });
       if (permission.state !== 'granted' || countdown.scope.signal.aborted) return;
-      const signal = AbortSignal.any([countdown.scope.signal, AbortSignal.timeout(2_000)]);
+      const signal = AbortSignal.any([countdown.scope.signal, AbortSignal.timeout(this.confirmationTimeout)]);
       const settings = await this.request('/emergency/settings', signal);
       if (settings.sharePreciseLocation !== true || permission.state !== 'granted' || signal.aborted) return;
       // Use a browser grant made earlier. The passive monitoring view never asks for one.
@@ -319,7 +320,7 @@ export class EmergencyDispatch {
     countdown.checking = true;
     let nextDelay: number | undefined;
     try {
-      const signal = AbortSignal.any([this.reads.signal, AbortSignal.timeout(2_000)]);
+      const signal = AbortSignal.any([this.reads.signal, AbortSignal.timeout(this.confirmationTimeout)]);
       const status = await this.request(countdown.path, signal);
       if (this.reads.signal.aborted || this.lastSequence !== countdown) return;
       const attempts = parseAttempts(status.attempts);

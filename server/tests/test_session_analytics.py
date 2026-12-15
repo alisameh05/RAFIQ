@@ -8,7 +8,8 @@ from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import ProgrammingError
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -660,3 +661,63 @@ def test_overview_keeps_prior_evidence_in_the_same_owner_and_filter_scope(accoun
     assert refreshed["sourceRevision"] != overview["sourceRevision"]
     assert refreshed["result"]["periodComparison"]["prior"]["kpis"]["sessions"] == 0
     assert refreshed["result"]["kpis"] == result["kpis"]
+
+
+def test_session_endpoints_report_ready_analytics_state_from_durable_jobs(accounts, published_conditions, worker):
+    client, session, _ = accounts
+    driver, owner = admitted_driver(client, session)
+
+    unstarted_id = finalized_fixture(client, driver, owner).removesuffix("/analytics").rsplit("/", 1)[1]
+    ready_path, ready_job = queue_analysis(client, driver, owner)
+    ready_id = ready_path.removesuffix("/analytics").rsplit("/", 1)[1]
+    assert process_analysis_claim(worker, claim_for(worker, ready_job)) == "ready"
+    # claim_for drains older jobs, so the pending one has to be queued afterwards.
+    queued_path, _ = queue_analysis(client, driver, owner)
+    queued_id = queued_path.removesuffix("/analytics").rsplit("/", 1)[1]
+
+    for session_id, expected in ((ready_id, "ready"), (queued_id, "pending"), (unstarted_id, "pending")):
+        detail = client.get(f"/api/v1/sessions/{session_id}", headers=driver)
+        assert detail.status_code == 200
+        assert detail.json()["analyticsState"] == expected
+
+    listing = client.get("/api/v1/sessions?limit=10", headers=driver)
+    assert listing.status_code == 200
+    by_id = {item["sessionId"]: item for item in listing.json()["items"]}
+    assert by_id[ready_id]["analyticsState"] == "ready"
+    assert by_id[queued_id]["analyticsState"] == "pending"
+    assert by_id[unstarted_id]["analyticsState"] == "pending"
+
+
+def test_session_list_statement_count_does_not_grow_with_page_size(accounts, published_conditions, worker):
+    client, session, _ = accounts
+    driver, owner = admitted_driver(client, session)
+    for _ in range(3):
+        _, job = queue_analysis(client, driver, owner)
+        assert process_analysis_claim(worker, claim_for(worker, job)) == "ready"
+        # An analysis upgrade queues a second job, and the earlier result stays available meanwhile.
+        with published_conditions.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO rafiq_fixture.session_analysis_jobs
+                    (id, session_id, driver_id, source_finalization, input_revision, authority_revision,
+                     method_version, scope, snapshot, state, reason, updated_at)
+                SELECT gen_random_uuid(), session_id, driver_id, source_finalization, md5(input_revision),
+                       authority_revision, method_version, scope, snapshot, 'failed', 'runtime_failure', clock_timestamp()
+                FROM rafiq_fixture.session_analysis_jobs WHERE id = :job
+            """), {"job": job})
+
+    def statements_for(limit):
+        statements = []
+
+        def record(_connection, _cursor, statement, *_):
+            statements.append(statement)
+
+        event.listen(Engine, "before_cursor_execute", record)
+        try:
+            response = client.get(f"/api/v1/sessions?limit={limit}", headers=driver)
+        finally:
+            event.remove(Engine, "before_cursor_execute", record)
+        assert response.status_code == 200
+        assert [item["analyticsState"] for item in response.json()["items"]] == ["ready"] * limit
+        return len(statements)
+
+    assert statements_for(3) == statements_for(1)

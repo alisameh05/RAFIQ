@@ -1,7 +1,7 @@
 import os
 import sys
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 
 PROFILE_SCHEMA_REVISION = "0007_driver_profile"
@@ -128,24 +128,42 @@ def database_url(mode: str | None, raw_url: str):
     return url
 
 
+# Emergency dispatch holds a driver's identity lock across a provider call of up to 5 seconds,
+# so the roles that wait for that lock need longer than the 5-second default.
+IDENTITY_LOCK_ROLES = ("api", "callback")
+LOCAL_LIVE_LOCK_TIMEOUT_MS = 15_000
+
+
+def set_local_live_statement_timeout(dbapi_connection, _record) -> None:
+    """Apply the timeout per connection, because Supavisor drops startup -c options."""
+    with dbapi_connection.cursor() as cursor:
+        cursor.execute(f"SET statement_timeout = {LOCAL_LIVE_LOCK_TIMEOUT_MS}")
+    if not dbapi_connection.autocommit:
+        dbapi_connection.commit()
+
+
 def engine_for(role: str):
     mode = os.environ.get("RAFIQ_MODE")
+    waits_for_identity = mode == "local-live" and role in IDENTITY_LOCK_ROLES
     connect_args: dict[str, object] = {
         "connect_timeout": 5 if mode == "local-live" else 3,
-        "options": "-c statement_timeout=5000",
+        "options": f"-c statement_timeout={LOCAL_LIVE_LOCK_TIMEOUT_MS if waits_for_identity else 5000}",
         "keepalives_idle": 2,
         "keepalives_interval": 1,
         "keepalives_count": 3,
     }
     if sys.platform != "win32":
         connect_args["tcp_user_timeout"] = 5000
-    return create_engine(
+    engine = create_engine(
         database_url(mode, os.environ[f"RAFIQ_{role.upper()}_DATABASE_URL"]),
         connect_args=connect_args,
         hide_parameters=True,
         pool_pre_ping=True,
         pool_timeout=3,
     )
+    if waits_for_identity:
+        event.listen(engine, "connect", set_local_live_statement_timeout)
+    return engine
 
 
 def schema_revision(connection, role: str) -> str | None:

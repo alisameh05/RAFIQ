@@ -125,14 +125,17 @@ def conflict_response(item_id: UUID, detail: str) -> dict:
     }
 
 
-def prior_item(connection: Connection, item_id: UUID):
-    return connection.execute(text("""
+def prior_items(connection: Connection, item_ids: list[UUID]) -> dict[UUID, dict]:
+    if not item_ids:
+        return {}
+    rows = connection.execute(text("""
         SELECT i.session_id, i.driver_id, r.status, i.item_id, r.durable_at, r.detail,
                i.payload, i.kind, i.schema_version, i.versions, i.end_ms
         FROM rafiq_fixture.sync_receipts r
         JOIN rafiq_fixture.session_items i USING (item_id, session_id, driver_id)
-        WHERE i.item_id = :id
-    """), {"id": item_id}).mappings().one_or_none()
+        WHERE i.item_id = ANY(:ids)
+    """), {"ids": item_ids}).mappings().all()
+    return {row["item_id"]: dict(row) for row in rows}
 
 
 def classify_prior_item(row, item: SyncItem, owner: UUID, session_id: UUID) -> tuple[str, str | None]:
@@ -335,65 +338,99 @@ def sync_items(connection: Connection, owner: UUID, session_id: UUID, batch: Syn
             WHERE id = :session AND driver_id = :owner
         """), {"session": session_id, "owner": owner})
 
-    receipts: list[dict] = []
+    # The caller holds the driver's shared identity lock until commit, so the number of
+    # round trips must not depend on the batch size. The first write of a record ID wins.
+    settled = prior_items(connection, [item.itemId for item in batch.items])
+    fresh: dict[UUID, SyncItem] = {}
+    outcomes: dict[UUID, tuple[str, str | None]] = {}
+    dataset_rows: dict[UUID, dict] = {}
     for item in batch.items:
-        prior = prior_item(connection, item.itemId)
-        if prior:
-            receipts.append(prior_receipt_response(prior, item, owner, session_id))
+        if item.itemId in settled or item.itemId in fresh:
             continue
-
-        compatible = dict(session["versions"]) == item.versions.model_dump()
-        dataset_row = None
-        if not compatible:
-            status, detail = "invalid", "Versions are incompatible with this session"
+        fresh[item.itemId] = item
+        outcomes[item.itemId] = ("committed", None)
+        if dict(session["versions"]) != item.versions.model_dump():
+            outcomes[item.itemId] = ("invalid", "Versions are incompatible with this session")
         elif item.kind == "datasetRecord":
             dataset_row = parse_dataset_record_payload(
                 key["wrapped_key"], owner, session_id, key["device_id"], batch.keyId, item,
             )
             if dataset_row is None:
-                status, detail = "invalid", "Invalid dataset record payload"
+                outcomes[item.itemId] = ("invalid", "Invalid dataset record payload")
             else:
-                status, detail = "committed", None
+                dataset_rows[item.itemId] = dataset_row
+
+    written = insert_items(connection, owner, session_id, fresh, outcomes, dataset_rows)
+    # A concurrent request may have committed the same ID first.
+    settled |= prior_items(connection, [item_id for item_id in fresh if item_id not in written])
+
+    receipts: list[dict] = []
+    for item in batch.items:
+        if item.itemId in written and fresh[item.itemId] is item:
+            receipts.append(receipt_response(written[item.itemId]))
+        elif prior := written.get(item.itemId) or settled.get(item.itemId):
+            receipts.append(prior_receipt_response(prior, item, owner, session_id))
         else:
-            status, detail = "committed", None
-        try:
-            with connection.begin_nested():
-                connection.execute(text("""
-                    INSERT INTO rafiq_fixture.session_items (
-                        item_id, session_id, driver_id, kind, schema_version, versions, payload, end_ms
-                    ) VALUES (
-                        :id, :session, :owner, :kind, :schema, CAST(:versions AS jsonb), :payload, :end_ms
-                    )
-                """), {
-                    "id": item.itemId, "session": session_id, "owner": owner, "kind": item.kind,
-                    "schema": item.schemaVersion, "versions": item.versions.model_dump_json(),
-                    "payload": item.payload, "end_ms": item.endMs,
-                })
-                if dataset_row is not None:
-                    connection.execute(text("""
-                        INSERT INTO rafiq_fixture.session_dataset_rows (
-                            item_id, session_id, driver_id, recorded_at, at_ms, behavior, ear, head_pose, confidence, alert
-                        ) VALUES (
-                            :id, :session, :owner, :recorded_at, :at_ms, :behavior, :ear, :head_pose, :confidence, :alert
-                        ) ON CONFLICT (item_id) DO NOTHING
-                    """), {"id": item.itemId, "session": session_id, "owner": owner, **dataset_row})
-                durable = connection.execute(text("""
-                    INSERT INTO rafiq_fixture.sync_receipts (item_id, session_id, driver_id, status, detail)
-                    VALUES (:id, :session, :owner, :status, :detail)
-                    RETURNING item_id, status, detail, durable_at
-                """), {
-                    "id": item.itemId, "session": session_id, "owner": owner,
-                    "status": status, "detail": detail,
-                }).mappings().one()
-        except IntegrityError:
-            raced = prior_item(connection, item.itemId)
-            receipts.append(
-                prior_receipt_response(raced, item, owner, session_id) if raced else
-                conflict_response(item.itemId, "A record ID belongs to another owner or session")
-            )
-            continue
-        receipts.append(receipt_response(durable))
+            receipts.append(conflict_response(item.itemId, "A record ID belongs to another owner or session"))
     return {"sessionId": str(session_id), "receipts": receipts}
+
+
+def insert_items(connection: Connection, owner: UUID, session_id: UUID, fresh: dict[UUID, SyncItem],
+                 outcomes: dict[UUID, tuple[str, str | None]], dataset_rows: dict[UUID, dict]) -> dict[UUID, dict]:
+    """Store new records with their receipts and return them in the `prior_items` shape."""
+    if not fresh:
+        return {}
+    scope = {"session": session_id, "owner": owner}
+    # A stable order keeps overlapping concurrent batches from deadlocking.
+    inserted = set(connection.execute(text("""
+        INSERT INTO rafiq_fixture.session_items (
+            item_id, session_id, driver_id, kind, schema_version, versions, payload, end_ms
+        )
+        SELECT item_id, :session, :owner, kind, schema_version, versions, payload, end_ms
+        FROM jsonb_to_recordset(CAST(:items AS jsonb)) AS item(
+            item_id uuid, kind text, schema_version text, versions jsonb, payload text, end_ms bigint
+        ) ORDER BY item_id
+        ON CONFLICT (item_id) DO NOTHING
+        RETURNING item_id
+    """), {**scope, "items": json.dumps([{
+        "item_id": str(item.itemId), "kind": item.kind, "schema_version": item.schemaVersion,
+        "versions": item.versions.model_dump(), "payload": item.payload, "end_ms": item.endMs,
+    } for item in fresh.values()])}).scalars())
+    stored_rows = [
+        {"item_id": str(item_id), **row, "recorded_at": row["recorded_at"].isoformat()}
+        for item_id, row in dataset_rows.items() if item_id in inserted
+    ]
+    if stored_rows:
+        connection.execute(text("""
+            INSERT INTO rafiq_fixture.session_dataset_rows (
+                item_id, session_id, driver_id, recorded_at, at_ms, behavior, ear, head_pose, confidence, alert
+            )
+            SELECT item_id, :session, :owner, recorded_at, at_ms, behavior, ear, head_pose, confidence, alert
+            FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS dataset_row(
+                item_id uuid, recorded_at timestamptz, at_ms bigint, behavior text,
+                ear double precision, head_pose text, confidence double precision, alert text
+            )
+            ON CONFLICT (item_id) DO NOTHING
+        """), {**scope, "rows": json.dumps(stored_rows)})
+    if not inserted:
+        return {}
+    receipts = connection.execute(text("""
+        INSERT INTO rafiq_fixture.sync_receipts (item_id, session_id, driver_id, status, detail)
+        SELECT item_id, :session, :owner, status, detail
+        FROM jsonb_to_recordset(CAST(:receipts AS jsonb)) AS receipt(item_id uuid, status text, detail text)
+        RETURNING item_id, status, detail, durable_at
+    """), {**scope, "receipts": json.dumps([
+        {"item_id": str(item_id), "status": outcomes[item_id][0], "detail": outcomes[item_id][1]}
+        for item_id in inserted
+    ])}).mappings().all()
+    return {
+        receipt["item_id"]: {
+            **receipt, "session_id": session_id, "driver_id": owner,
+            "payload": item.payload, "kind": item.kind, "schema_version": item.schemaVersion,
+            "versions": item.versions.model_dump(), "end_ms": item.endMs,
+        }
+        for receipt in receipts for item in (fresh[receipt["item_id"]],)
+    }
 
 
 def session_sync_state(connection: Connection, owner: UUID, session_id: UUID) -> dict:

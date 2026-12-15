@@ -286,7 +286,8 @@ def finalize_session(connection: Connection, owner: UUID, session_id: UUID, end:
 
 
 def list_sessions(connection: Connection, owner: UUID, limit: int = 25,
-                  cursor: str | None = None) -> tuple[list[dict], str | None]:
+                  cursor: str | None = None,
+                  *, analytics_states=None) -> tuple[list[dict], str | None]:
     """Newest-first owner page. The cursor is the last (started_at, id) pair."""
     bounds = {"owner": owner, "limit": limit + 1}
     before = ""
@@ -303,7 +304,7 @@ def list_sessions(connection: Connection, owner: UUID, limit: int = 25,
         before = "AND (started_at, id) < (:before_at, :before_id)"
     rows = connection.execute(text(f"""
         SELECT id, started_at, ended_at, state, analytics_state, last_durable_observation_ms,
-               versions, finalization_kind
+               versions, finalization_kind, finalization_fingerprint
         FROM rafiq_fixture.sessions WHERE driver_id = :owner AND {session_eligibility()} {before}
         ORDER BY started_at DESC, id DESC LIMIT :limit
     """), bounds).mappings().all()
@@ -315,7 +316,11 @@ def list_sessions(connection: Connection, owner: UUID, limit: int = 25,
             # Keep the exact database boundary even though the display uses milliseconds.
             "startedAt": last["started_at"].isoformat(), "sessionId": str(last["id"]),
         }, separators=(",", ":")).encode()).decode().rstrip("=")
-    return [session_response(row) for row in page], next_cursor
+    items = [session_response(row) for row in page]
+    if analytics_states is not None:
+        for item, state in zip(items, analytics_states(connection, owner, page), strict=True):
+            item["analyticsState"] = state
+    return items, next_cursor
 
 
 def session_context(connection: Connection, owner: UUID, accepted_version: str, session_id: UUID,

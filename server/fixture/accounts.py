@@ -29,7 +29,9 @@ from fixture.admin_auth import AdminInviteInput, AdminInviteRedeem, EnrollmentVe
 from fixture.admin_routes import AdminEngines, register_admin_routes
 from fixture.admin_support import ResendSupportMessenger, SupportLifecycle, SupportLookup, SupportMessage
 from fixture.analytics import analytics_status
-from fixture.analytics_jobs import AnalyticsStart, MAX_START_BYTES, read_analysis, start_analysis
+from fixture.analytics_jobs import (
+    AnalyticsStart, MAX_START_BYTES, read_analysis, resolve_analytics_states, start_analysis,
+)
 from fixture.dashboard import dashboard
 from fixture.dataset_export import export_session_csv
 from fixture.personal_overview import PATH as OVERVIEW_PATH, OverviewRequest, overview
@@ -72,7 +74,7 @@ from fixture.database import (
     OVERVIEW_SCHEMA_REVISIONS, STUDY_SCHEMA_REVISIONS, engine_for, schema_revision,
 )
 from fixture.mcp_pg_routes import register_mcp_routes
-from fixture.data_lifecycle import record_denial, recovery_open, terminal_receipt
+from fixture.data_lifecycle import record_denial, recovery_open, terminal_receipt, withdraw_registered_email
 from fixture.emergency_contacts import (
     Contact, ContactCapacity, ContactInput, ContactUnavailable, EmergencySettings, LocationConsent,
     OrderContacts, StaleContactOrder, emergency_settings, remove_contact, reorder_contacts,
@@ -243,7 +245,11 @@ def clerk_record(provider: httpx.Client, settings: AccountSettings, path: str, *
             raise sign_in_required()
         response.raise_for_status()
         record = response.json()
-    except (httpx.HTTPError, ValueError):
+    except httpx.HTTPStatusError as exc:
+        logging.getLogger(__name__).warning("Clerk GET %s failed with HTTP %s", path.split("/")[0], exc.response.status_code)
+        raise unavailable() from None
+    except (httpx.HTTPError, ValueError) as exc:
+        logging.getLogger(__name__).warning("Clerk GET %s failed with %s", path.split("/")[0], type(exc).__name__)
         raise unavailable() from None
     if not isinstance(record, dict):
         raise unavailable()
@@ -299,8 +305,10 @@ def account_access(engine: Engine, identity: DriverIdentity, settings: AccountSe
         with engine.begin() as connection:
             revision = schema_revision(connection, "api")
             if revision not in DATA_LIFECYCLE_SCHEMA_REVISIONS or revision not in supported_revisions:
+                logging.getLogger(__name__).warning("account_access unavailable due to schema revision %s", revision)
                 raise unavailable()
             if not recovery_open(connection):
+                logging.getLogger(__name__).warning("account_access unavailable because lifecycle recovery is closed")
                 raise unavailable()
             connection.execute(
                 text("SELECT set_config('rafiq.driver_subject', :subject, true)"), {"subject": subject}
@@ -349,7 +357,9 @@ def account_access(engine: Engine, identity: DriverIdentity, settings: AccountSe
                 **publication["conditions"], "version": publication["version"],
             }) if publication else None
             yield connection, row, conditions
-    except (SQLAlchemyError, ValidationError):
+    except (SQLAlchemyError, ValidationError) as exc:
+        sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+        logging.getLogger(__name__).warning("account_access unavailable due to %s (%s)", type(exc).__name__, sqlstate)
         raise unavailable() from None
 
 
@@ -564,6 +574,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                             exclusive=True, allow_deletion_receipt=True) as (connection, row, _):
             if row is not None:
                 record_denial(connection, "account", identity.subject, row["id"])
+                if schema_revision(connection, "api") in ADMIN_SUPPORT_SCHEMA_REVISIONS:
+                    withdraw_registered_email(connection, row["id"])
                 if schema_revision(connection, "api") in CHAT_CONNECTIONS_SCHEMA_REVISIONS:
                     clear_owner_chat_records(connection, row["id"])
                 if schema_revision(connection, "api") in ADOPTION_SCHEMA_REVISIONS:
@@ -761,7 +773,11 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         with account_access(engine, identity, settings,
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            return session_response(owned_session(connection, row["id"], session_reference(session_id)))
+            session = owned_session(connection, row["id"], session_reference(session_id))
+            record = session_response(session)
+            if settings.monitoring_enabled and schema_revision(connection, "api") in ANALYTICS_SCHEMA_REVISIONS:
+                record["analyticsState"], = resolve_analytics_states(connection, row["id"], [session])
+            return record
 
     @app.delete("/api/v1/sessions/{session_id}", operation_id="deleteSession", status_code=204)
     def remove_session(session_id: str, request: Request, authorization: Annotated[str | None, Header()] = None):
@@ -1314,7 +1330,11 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
         with account_access(engine, identity, settings,
                             supported_revisions=SESSION_SCHEMA_REVISIONS) as (connection, row, conditions):
             require_account_conditions(row, conditions)
-            items, next_cursor = list_sessions(connection, row["id"], limit, cursor)
+            durable_jobs = settings.monitoring_enabled and schema_revision(connection, "api") in ANALYTICS_SCHEMA_REVISIONS
+            items, next_cursor = list_sessions(
+                connection, row["id"], limit, cursor,
+                analytics_states=resolve_analytics_states if durable_jobs else None,
+            )
             return {"items": items, "nextCursor": next_cursor}
 
     @app.get("/api/v1/account/session-context", operation_id="getSessionContext", response_model=SessionContext,
