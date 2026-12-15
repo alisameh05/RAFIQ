@@ -9,7 +9,8 @@ COPY public ./public
 COPY scripts ./scripts
 COPY tests ./tests
 COPY playwright.config.ts tsconfig.json proxy.ts ./
-RUN npm run build && npm run typecheck
+RUN npm run build && npm run typecheck \
+    && mkdir -p /app/.next/cache/images && chown -R node:node /app/.next/cache
 USER node
 ENV NODE_ENV=production
 CMD ["npm", "start", "--", "--hostname", "0.0.0.0"]

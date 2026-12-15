@@ -1,6 +1,7 @@
 """Phase 1 account entry. Clerk owns credentials, verification and session state."""
 
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -62,6 +63,7 @@ from fixture.admin_audit import scrub_admin_audit_driver
 from fixture.adoption import (
     record_adoption_signup, record_adoption_verification, scrub_adoption_driver,
 )
+from fixture import database as fixture_database
 from fixture.database import (
     ACCOUNT_SCHEMA_REVISIONS, ADMIN_AUDIT_SCHEMA_REVISIONS, ADMIN_SUPPORT_SCHEMA_REVISIONS,
     ADOPTION_SCHEMA_REVISIONS, ANALYTICS_SCHEMA_REVISIONS, CHAT_CONNECTIONS_SCHEMA_REVISIONS,
@@ -74,7 +76,7 @@ from fixture.database import (
     OVERVIEW_SCHEMA_REVISIONS, STUDY_SCHEMA_REVISIONS, engine_for, schema_revision,
 )
 from fixture.mcp_pg_routes import register_mcp_routes
-from fixture.data_lifecycle import record_denial, recovery_open, terminal_receipt, withdraw_registered_email
+from fixture.data_lifecycle import RECOVERY_LOCK, record_denial, recovery_open, terminal_receipt, withdraw_registered_email
 from fixture.emergency_contacts import (
     Contact, ContactCapacity, ContactInput, ContactUnavailable, EmergencySettings, LocationConsent,
     OrderContacts, StaleContactOrder, emergency_settings, remove_contact, reorder_contacts,
@@ -274,10 +276,13 @@ def verified_identity(authorization: str | None, settings: AccountSettings,
     if not isinstance(subject, str) or not SUBJECT.fullmatch(subject) or not SESSION.fullmatch(sid):
         raise sign_in_required()
 
-    session = clerk_record(provider, settings, f"sessions/{sid}")
-    if session.get("id") != sid or session.get("user_id") != subject:
-        raise sign_in_required()
-    user = clerk_record(provider, settings, f"users/{subject}")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        session_future = pool.submit(clerk_record, provider, settings, f"sessions/{sid}")
+        user_future = pool.submit(clerk_record, provider, settings, f"users/{subject}")
+        session = session_future.result()
+        if session.get("id") != sid or session.get("user_id") != subject:
+            raise sign_in_required()
+        user = user_future.result()
     if user.get("id") != subject:
         raise sign_in_required()
     if user.get("banned") or user.get("locked"):
@@ -301,61 +306,115 @@ def verified_identity(authorization: str | None, settings: AccountSettings,
 def account_access(engine: Engine, identity: DriverIdentity, settings: AccountSettings, *,
                    supported_revisions=ACCOUNT_SCHEMA_REVISIONS, exclusive=False, allow_deletion_receipt=False):
     subject = identity.subject
+    normalized_email = identity.email.strip().lower()
+    role = fixture_database.database_role(os.environ.get("RAFIQ_MODE"), "api")
+    lock_fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
     try:
         with engine.begin() as connection:
-            revision = schema_revision(connection, "api")
+            revision = connection.execute(text("""
+                WITH _setup AS MATERIALIZED (
+                    SELECT pg_advisory_xact_lock_shared(:recovery_lock) AS _rlock,
+                           set_config('rafiq.driver_subject', :subject, true) AS _cfg
+                )
+                SELECT (SELECT version_num FROM rafiq_fixture.alembic_version WHERE current_user = :role) AS revision
+                FROM _setup
+            """), {"recovery_lock": RECOVERY_LOCK, "subject": subject, "role": role}).scalar_one_or_none()
             if revision not in DATA_LIFECYCLE_SCHEMA_REVISIONS or revision not in supported_revisions:
                 logging.getLogger(__name__).warning("account_access unavailable due to schema revision %s", revision)
                 raise unavailable()
-            if not recovery_open(connection):
+            has_support = revision in ADMIN_SUPPORT_SCHEMA_REVISIONS
+            has_adoption = revision in ADOPTION_SCHEMA_REVISIONS
+            adoption_select = (
+                "EXISTS (SELECT 1 FROM rafiq_fixture.adoption_facts af WHERE af.driver_key = a.id::text)"
+                " AS adoption_recorded,"
+                if has_adoption else ""
+            )
+            # Lock order: RECOVERY_LOCK (above) -> driver identity lock -> PUBLICATION_LOCK.
+            # rafiq_api has UPDATE (not SELECT) on registered_email/email_verified, so only select readable columns.
+            state = connection.execute(text(f"""
+                WITH _id_lock AS MATERIALIZED (
+                    SELECT {lock_fn}(hashtextextended(:subject, 6140)) AS _ilock
+                ),
+                _pub_lock AS MATERIALIZED (
+                    SELECT pg_advisory_xact_lock_shared(:pub_lock) AS _plock FROM _id_lock
+                )
+                SELECT
+                    (SELECT NOT closed FROM rafiq_fixture.lifecycle_recovery WHERE singleton) AS recovery_is_open,
+                    (SELECT coalesce(reason, 'expired') FROM rafiq_fixture.lifecycle_events
+                     WHERE reference = :subject AND kind = 'account'
+                       AND actor = current_setting('rafiq.driver_subject', true)
+                     ORDER BY (reason = 'deleted') DESC NULLS LAST LIMIT 1) AS receipt,
+                    l.state AS lifecycle_state,
+                    l.fresh_session_after AS lifecycle_fresh_session_after,
+                    a.id AS account_id,
+                    a.restricted AS account_restricted,
+                    a.display_name AS account_display_name,
+                    a.accepted_version AS account_accepted_version,
+                    {adoption_select}
+                    p.version AS pub_version,
+                    p.conditions AS pub_conditions
+                FROM _pub_lock
+                LEFT JOIN rafiq_fixture.driver_identity_lifecycle l ON l.clerk_subject = :subject
+                LEFT JOIN rafiq_fixture.driver_accounts a ON a.clerk_subject = :subject
+                LEFT JOIN rafiq_fixture.controlled_use_publication p ON p.singleton
+            """), {"subject": subject, "pub_lock": PUBLICATION_LOCK}).mappings().one()
+            if state["recovery_is_open"] is not True:
                 logging.getLogger(__name__).warning("account_access unavailable because lifecycle recovery is closed")
                 raise unavailable()
-            connection.execute(
-                text("SELECT set_config('rafiq.driver_subject', :subject, true)"), {"subject": subject}
-            )
-            lock_identity(connection, subject, shared=not exclusive)
-            if terminal_receipt(connection, "account", subject):
+            if state["receipt"]:
                 if not allow_deletion_receipt:
                     raise sign_in_required()
                 yield connection, None, None
                 return
-            lifecycle = identity_lifecycle(connection, subject)
-            if lifecycle:
-                if lifecycle["state"] == "deleted":
+            if state["lifecycle_state"]:
+                if state["lifecycle_state"] == "deleted":
                     raise sign_in_required()
-                if lifecycle["state"] == "restricted":
+                if state["lifecycle_state"] == "restricted":
                     raise restricted(settings)
-                if lifecycle["fresh_session_after"] and identity.session_created_at <= lifecycle["fresh_session_after"]:
+                if (state["lifecycle_fresh_session_after"]
+                        and identity.session_created_at <= state["lifecycle_fresh_session_after"]):
                     raise sign_in_required()
-            connection.execute(text("""
-                INSERT INTO rafiq_fixture.driver_accounts (clerk_subject) VALUES (:subject)
-                ON CONFLICT (clerk_subject) DO NOTHING
-            """), {"subject": subject})
-            if revision in ADMIN_SUPPORT_SCHEMA_REVISIONS:
+            if state["account_id"] is None:
                 connection.execute(text("""
-                    UPDATE rafiq_fixture.driver_accounts
-                    SET registered_email = :email, email_verified = true
+                    INSERT INTO rafiq_fixture.driver_accounts (clerk_subject) VALUES (:subject)
+                    ON CONFLICT (clerk_subject) DO NOTHING
+                """), {"subject": subject})
+                if has_support:
+                    connection.execute(text("""
+                        UPDATE rafiq_fixture.driver_accounts
+                        SET registered_email = :email, email_verified = true
+                        WHERE clerk_subject = :subject
+                    """), {"subject": subject, "email": normalized_email})
+                row = connection.execute(text("""
+                    SELECT id, restricted, display_name, accepted_version FROM rafiq_fixture.driver_accounts
                     WHERE clerk_subject = :subject
-                """), {"subject": subject, "email": identity.email.strip().lower()})
-            row = connection.execute(text("""
-                SELECT id, restricted, display_name, accepted_version FROM rafiq_fixture.driver_accounts
-                WHERE clerk_subject = :subject
-            """), {"subject": subject}).mappings().one()
+                """), {"subject": subject}).mappings().one()
+                adoption_recorded = False
+            else:
+                if has_support:
+                    connection.execute(text("""
+                        UPDATE rafiq_fixture.driver_accounts
+                        SET registered_email = :email, email_verified = true
+                        WHERE clerk_subject = :subject
+                    """), {"subject": subject, "email": normalized_email})
+                row = {
+                    "id": state["account_id"],
+                    "restricted": state["account_restricted"],
+                    "display_name": state["account_display_name"],
+                    "accepted_version": state["account_accepted_version"],
+                }
+                adoption_recorded = bool(state.get("adoption_recorded"))
             if row["restricted"]:
                 raise restricted(settings)
-            if revision in ADOPTION_SCHEMA_REVISIONS:
+            if has_adoption and (not adoption_recorded or getattr(identity, "email_verified", False) is True):
                 created_at = datetime.now(timezone.utc)
-                record_adoption_signup(connection, row["id"], created_at)
+                if not adoption_recorded:
+                    record_adoption_signup(connection, row["id"], created_at)
                 if getattr(identity, "email_verified", False) is True:
                     record_adoption_verification(connection, row["id"], created_at)
-            # Publishers take the exclusive form of this lock before changing the version.
-            connection.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": PUBLICATION_LOCK})
-            publication = connection.execute(text("""
-                SELECT version, conditions FROM rafiq_fixture.controlled_use_publication WHERE singleton
-            """)).mappings().one_or_none()
             conditions = Conditions.model_validate({
-                **publication["conditions"], "version": publication["version"],
-            }) if publication else None
+                **state["pub_conditions"], "version": state["pub_version"],
+            }) if state["pub_version"] is not None else None
             yield connection, row, conditions
     except (SQLAlchemyError, ValidationError) as exc:
         sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
@@ -414,7 +473,8 @@ def create_account_app(settings: AccountSettings, engine: Engine, provider: http
                 app.state.clerk = provider
                 yield
             else:
-                with httpx.Client(base_url=CLERK_API, timeout=4, trust_env=False) as clerk:
+                clerk_timeout = 8.0 if settings.local_live else 4.0
+                with httpx.Client(base_url=CLERK_API, timeout=clerk_timeout, trust_env=False) as clerk:
                     app.state.clerk = clerk
                     yield
         finally:

@@ -149,6 +149,8 @@ def check_unavailable_job(resource, access_token, job_id):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", default="http://127.0.0.1:8765/mcp")
+    parser.add_argument("--discovery-only", action="store_true",
+                        help="Check the signed-out challenge and OAuth metadata without requesting consent")
     parser.add_argument("--scope", action="append", choices=SCOPES)
     parser.add_argument("--print-url", action="store_true", help="Open the browser manually")
     parser.add_argument("--exercise-reads", action="store_true", help="Verify the four synthetic driving read tools")
@@ -185,6 +187,12 @@ def main():
             or provider["token_endpoint"] != origin + "/oauth/token"
             or "S256" not in provider["code_challenge_methods_supported"]):
         raise SystemExit("Discovery did not match the configured local resource and issuer.")
+
+    if args.discovery_only:
+        if any(set(doc.get("scopes_supported", [])) != set(SCOPES) for doc in (resource, provider)):
+            raise SystemExit("MCP discovery did not advertise the expected independent scopes.")
+        print("MCP challenge, OAuth discovery, PKCE and scopes passed. No authorization requested.")
+        return
 
     state, verifier = token_urlsafe(32), token_urlsafe(48)
     challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")

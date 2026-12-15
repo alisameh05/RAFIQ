@@ -1,12 +1,20 @@
 import { clerkMiddleware } from '@clerk/nextjs/server';
 import { NextResponse, type NextFetchEvent, type NextRequest } from 'next/server';
 import { accountEntryEnabled, signupOpen } from './app/account-entry/config';
+import { localLiveRedirect } from './app/account-entry/runtime-mode';
 import { appleLinkCallback, appleLinkReturnPath } from './app/account-entry/apple-link-return';
 import { socialCallbackPath, socialReturnPath } from './app/account-entry/social-return';
 
 const clerk = clerkMiddleware({ jwtKey: process.env.CLERK_JWT_KEY });
 
 export default function proxy(request: NextRequest, event: NextFetchEvent) {
+  const acceptedOrigin = request.method === 'GET' ? localLiveRedirect(process.env, request.headers.get('host'),
+    request.nextUrl.pathname + request.nextUrl.search) : null;
+  if (acceptedOrigin) {
+    const response = NextResponse.redirect(acceptedOrigin);
+    response.headers.set('Cache-Control', 'no-store');
+    return response;
+  }
   if (accountEntryEnabled() && request.nextUrl.searchParams.has('__clerk_redirect_url')) {
     // Social returns use this origin and have no development satellite redirect.
     const path = request.nextUrl.pathname;

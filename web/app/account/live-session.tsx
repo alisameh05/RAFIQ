@@ -382,14 +382,15 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     endRequest.current?.abort();
     clearEndingOnUnmount();
     void audio.current?.close().catch(() => undefined);
+    audio.current = null;
   }, []);
 
-  const requestContact = useEffectEvent<GateRequest>((path, signal, method, body) => request(path, signal, method, body));
+  const requestContact = useEffectEvent<GateRequest>((path, signal, method, body, options) => request(path, signal, method, body, options));
 
   useEffect(() => {
     if (!syntheticDispatch || !monitoringSupported || !supervised) return;
     const live = new EmergencyDispatch(
-      sessionId, (path, signal, method, body) => requestContact(path, signal, method, body),
+      sessionId, (path, signal, method, body, options) => requestContact(path, signal, method, body, options),
       setDispatchStatus, (deadlineMs) => emergencyFixture.current.extendCancellationWindow(deadlineMs),
       confirmationTimeoutMs(liveRuntime), attemptTimeoutMs(liveRuntime),
     );
@@ -447,14 +448,17 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
   function audibleWarning(level: number) {
     if (!audioEnabledRef.current || typeof AudioContext === 'undefined') return;
     const context = audio.current ??= new AudioContext();
-    void context.resume().catch(() => undefined);
+    if (context.state !== 'running') void context.resume().catch(() => undefined);
+    // Enabling sound while the view is quiet only unlocks browser audio.
+    if (!level) return;
     stopTone();
     const tone = context.createOscillator();
     const gain = context.createGain();
     const now = context.currentTime;
     gain.gain.setValueAtTime(0, now);
     gain.gain.linearRampToValueAtTime(0.08, now + 0.02);
-    gain.gain.linearRampToValueAtTime(0, now + 0.17);
+    gain.gain.setValueAtTime(0.08, now + 0.20);
+    gain.gain.linearRampToValueAtTime(0, now + 0.32);
     tone.frequency.value = level === 2 ? 880 : 660;
     tone.connect(gain).connect(context.destination);
     tone.onended = () => {
@@ -464,7 +468,7 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     };
     playingTone.current = tone;
     tone.start(now);
-    tone.stop(now + 0.18);
+    tone.stop(now + 0.33);
   }
 
   function trackWrite(write: Promise<unknown>): Promise<boolean> {
@@ -618,7 +622,9 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
 
   function applyEvents(events: PolicyEvent[], force = false) {
     if (events.length === 0) return;
-    const warning = events.reduce((level, event) => Math.max(level, event.level ?? 0), 0);
+    const warning = events.reduce((level, event) =>
+      event.type === 'warning' || event.type === 'escalation' || event.type === 'repeat'
+        ? Math.max(level, event.level ?? 0) : level, 0);
     if (warning > 0 && !force) {
       try { audibleWarning(warning); } catch { /* The visual warning remains available. */ }
     }
@@ -1085,7 +1091,14 @@ export function LiveSession({ sessionId, accountId, boundDeviceId, fixture = fal
     audioEnabledRef.current = next;
     setAudioEnabled(next);
     try { sessionStorage.setItem('rafiq-session-audio-' + sessionId, String(next)); } catch { /* storage may be unavailable */ }
-    if (!next) stopTone();
+    if (!next) {
+      stopTone();
+      return;
+    }
+    // Use the click to unlock Web Audio and sound an already active warning.
+    const current = policy.current.snapshot();
+    const level = current.paused || !current.viewUsable || acknowledged ? 0 : warningView(current).level;
+    try { audibleWarning(level); } catch { /* The visual warning remains available. */ }
   }
   const warning = warningView(snapshot);
   const unavailableClasses = unavailableBehaviors(snapshot);

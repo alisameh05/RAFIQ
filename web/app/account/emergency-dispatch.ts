@@ -6,14 +6,14 @@ const maxLocationAgeMs = 24 * 60 * 60 * 1_000;
 export const initialDeliveryPollMs = 2_000;
 
 /** Timeout for confirmation and the sequence start, stop and status requests. Local-live talks to cloud
- *  services, where a round trip takes 2 to 4 seconds, and uses the approved wider window. */
+ *  services and keeps a generous window so slow connections never block an eligible alert. */
 export function confirmationTimeoutMs(liveRuntime: boolean) {
-  return liveRuntime ? 10_000 : 2_000;
+  return liveRuntime ? 20_000 : 2_000;
 }
 
 /** Attempt request timeout; in local-live the claim, rechecks and provider call cross the network. */
 export function attemptTimeoutMs(liveRuntime: boolean) {
-  return liveRuntime ? 15_000 : 7_000;
+  return liveRuntime ? 45_000 : 7_000;
 }
 const channelLabels = { email: 'Email' };
 const stateLabels = {
@@ -146,7 +146,7 @@ export class EmergencyDispatch {
     this.display({ message: 'Checking contact eligibility…', attempts: [] });
     void this.flushStops().then(() => {
       const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(this.confirmationTimeout)]);
-      return this.request(path, signal, 'PUT', { ...proof, incidentId });
+      return this.request(path, signal, 'PUT', { ...proof, incidentId }, { timeoutMs: this.confirmationTimeout });
     }).then((value) => {
       if (scope.signal.aborted) return;
       if (value.state !== 'active' || typeof value.countdownStartedAt !== 'string' || typeof value.deadline !== 'string') {
@@ -212,7 +212,7 @@ export class EmergencyDispatch {
       for (const [countdown, reason] of this.pendingStops) {
         try {
           await this.request(countdown.path + '/invalidation', AbortSignal.timeout(this.confirmationTimeout), 'PUT',
-            { ...countdown.proof, reason });
+            { ...countdown.proof, reason }, { timeoutMs: this.confirmationTimeout });
           this.pendingStops.delete(countdown);
         } catch (error) {
           if (error instanceof GateProblem && error.status && [401, 403, 404, 409].includes(error.status)) {
@@ -254,7 +254,8 @@ export class EmergencyDispatch {
       const permission = await navigator.permissions.query({ name: 'geolocation' });
       if (permission.state !== 'granted' || countdown.scope.signal.aborted) return;
       const signal = AbortSignal.any([countdown.scope.signal, AbortSignal.timeout(this.confirmationTimeout)]);
-      const settings = await this.request('/emergency/settings', signal);
+      const settings = await this.request('/emergency/settings', signal, 'GET', undefined,
+        { timeoutMs: this.confirmationTimeout });
       if (settings.sharePreciseLocation !== true || permission.state !== 'granted' || signal.aborted) return;
       // Use a browser grant made earlier. The passive monitoring view never asks for one.
       navigator.geolocation.getCurrentPosition(({ coords, timestamp }) => {
@@ -275,7 +276,8 @@ export class EmergencyDispatch {
     const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(this.confirmationTimeout)]);
     const target = { ...proof, contactId, destinationVersion, channel,
       sequenceId: countdown.id, countdownStartedAt: countdown.startedAt };
-    const challenge = await this.request(this.base + '/confirmation', signal, 'POST', target);
+    const challenge = await this.request(this.base + '/confirmation', signal, 'POST', target,
+      { timeoutMs: this.confirmationTimeout });
     if (typeof challenge.challenge !== 'string') throw new Error('Invalid contact challenge');
     const observation = await this.observeAfterChallenge(countdown);
     if (!observation) throw new Error('Contact observation expired');
@@ -288,7 +290,7 @@ export class EmergencyDispatch {
         usableCamera: true, qualifyingDrowsiness: true, supervisorAuthorized: true, uncanceled: true,
         location: channel === 'email' && location?.permission.state === 'granted' && age >= 0 && age < maxLocationAgeMs
           ? location.sample : null,
-      });
+      }, { timeoutMs: this.attemptTimeout });
     countdown.unacknowledged = undefined;
   }
 
@@ -321,7 +323,8 @@ export class EmergencyDispatch {
     let nextDelay: number | undefined;
     try {
       const signal = AbortSignal.any([this.reads.signal, AbortSignal.timeout(this.confirmationTimeout)]);
-      const status = await this.request(countdown.path, signal);
+      const status = await this.request(countdown.path, signal, 'GET', undefined,
+        { timeoutMs: this.confirmationTimeout });
       if (this.reads.signal.aborted || this.lastSequence !== countdown) return;
       const attempts = parseAttempts(status.attempts);
       const unacknowledged = countdown.unacknowledged;

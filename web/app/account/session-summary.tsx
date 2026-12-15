@@ -54,6 +54,12 @@ const initialDelay = 2_000;
 const maximumDelay = 15_000;
 const timerLimit = 2_147_483_647;
 
+/** Refusals that another request with the same session records cannot change. */
+const refusedAnalytics: Record<string, string> = {
+  analytics_input_too_large: 'This session has too many records to analyze.',
+  analytics_input_unavailable: 'The session records needed for analytics are incomplete.',
+};
+
 const rejectedReceipts = new Set(['invalid', 'conflict', 'permanentlyIneligible']);
 
 function recordsRow(record: SessionRecord, sync: SyncState | null, online: boolean): OutcomeRow {
@@ -124,6 +130,12 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
   const analyticsHeading = useRef<HTMLHeadingElement>(null);
   const clipsHeading = useRef<HTMLHeadingElement>(null);
   const read = useEffectEvent((path: string, signal: AbortSignal) => request(path, signal));
+  // A retry after a lost response keeps its key, so the server replays the same job.
+  const analyticsKey = useRef<{ sessionId: string; key: string } | null>(null);
+  const startAnalytics = useEffectEvent((path: string, signal: AbortSignal) => {
+    if (analyticsKey.current?.sessionId !== sessionId) analyticsKey.current = { sessionId, key: crypto.randomUUID() };
+    return request(path, signal, 'POST', { schemaVersion: 1 }, { idempotencyKey: analyticsKey.current.key });
+  });
 
   const transfer = useEffectEvent(request);
   const ended = data.record?.state === 'ended';
@@ -232,9 +244,9 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
       const previous = snapshot.current;
       const next: SummaryData = { ...previous, failures: { ...previous.failures } };
 
-      async function status<T>(statusScope: StatusScope, path: string, parse: (result: unknown) => T) {
+      async function status<R, T>(statusScope: StatusScope, load: () => Promise<R>, parse: (result: R) => T) {
         try {
-          const value = parse(await read(path, signal));
+          const value = parse(await load());
           delete next.failures[statusScope];
           return value;
         } catch (error) {
@@ -246,7 +258,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
         }
       }
 
-      const record = await status('session', sessionPath, (result) => {
+      const record = await status('session', () => read(sessionPath, signal), (result) => {
         const parsed = parseSession(result);
         if (parsed.sessionId !== sessionId) throw new GateProblem('invalid_session', undefined, 422);
         return parsed;
@@ -260,14 +272,25 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
           try { sessionStorage.removeItem('rafiq-session-interrupted-' + sessionId); } catch { /* optional storage */ }
         }
         if (!next.interrupted) {
+          const readAnalytics = async () => {
+            const path = sessionPath + '/analytics';
+            const current = parseAnalyticsStatus(await read(path, signal));
+            // Nothing else requests the calculation for a camera session, and D05 links to D07 only when it is ready.
+            if (!liveRuntime || record.state !== 'ended' || current.state !== 'unavailable' || current.job) return current;
+            try {
+              return parseAnalyticsStatus(await startAnalytics(path, signal));
+            } catch (error) {
+              if (!(error instanceof GateProblem) || !Object.hasOwn(refusedAnalytics, error.code)) throw error;
+              return { ...current, reason: refusedAnalytics[error.code] };
+            }
+          };
           const [sync, analytics, disposition] = await Promise.all([
-            status('records', sessionPath + '/sync', (result) => {
+            status('records', () => read(sessionPath + '/sync', signal), (result) => {
               const parsed = parseSyncState(result);
               if (parsed.sessionId !== sessionId) throw new GateProblem('invalid_sync', undefined, 422);
               return parsed;
             }),
-            status('analytics', sessionPath + '/analytics', (result) => {
-              const parsed = parseAnalyticsStatus(result);
+            status('analytics', readAnalytics, (parsed) => {
               if (parsed.result && parsed.result.sessionId !== sessionId) {
                 throw new GateProblem('invalid_analytics', undefined, 422);
               }
@@ -324,7 +347,7 @@ export function SessionSummary({ sessionId, accountId, boundDeviceId, request, a
       window.removeEventListener('pagehide', pause);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [active, accountId, deleted, sessionId, recoveryRevision]);
+  }, [active, accountId, deleted, liveRuntime, sessionId, recoveryRevision]);
 
   useLayoutEffect(() => {
     const focused = focusAfterUpdate.current;

@@ -44,7 +44,7 @@ import { boundedClipBlob, clearClipOrigin, clipUuid } from './clip-playback-cont
 import { boundedDatasetCsv } from './dataset-export-contract';
 import { boundedStudyAggregate, jobIdFromExportPath } from './study-export-contract';
 import { clearHistoryReturn, historyBackHref, RecentSessions, SessionHistory } from './session-history';
-import { GateProblem, retryAfterTime, sessionHref, sessionIdFromLocation, type GateRequest, type GateRequestOptions } from './session-contract';
+import { GateProblem, requestDeadline, retryAfterTime, sessionHref, sessionIdFromLocation, type GateRequest, type GateRequestOptions } from './session-contract';
 import { offerVisionHandoff } from './vision-handoff';
 import { offerSupervisorHandoff, takeSupervisorHandoff } from './supervisor-handoff';
 
@@ -284,7 +284,8 @@ function SignedInGate({ apiOrigin, entry, destination, linkId, userId, sessionId
     if (hasPendingSignOut(sessionId)) throw new GateProblem('authentication_required');
     if (!apiOrigin) throw new Error();
     const chatInference = method === 'POST' && path.startsWith('/connections/chat/') && path.endsWith('/messages');
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(responseMode !== 'json' || body instanceof Blob || chatInference ? 65_000 : 10_000)]);
+    const deadline = requestDeadline(signal, options,
+      responseMode !== 'json' || body instanceof Blob || chatInference ? 65_000 : undefined);
     deadline.throwIfAborted();
     const session = clerk.session;
     if (session?.id !== sessionId) throw new GateProblem('authentication_required');

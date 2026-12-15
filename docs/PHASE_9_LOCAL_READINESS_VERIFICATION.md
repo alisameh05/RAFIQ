@@ -69,15 +69,15 @@ This supersedes the J5 and J8 rows in §2: live accepted delivery and the live a
 | Journey | Touchpoint | Live behavior verified | Result |
 | --- | --- | --- | --- |
 | **J1–J2** | P01 | Public landing with Create account and Sign in | Pass |
-| | P02, P05 | Sign-up and recovery routes render. The audit does not submit either form | Pass |
-| | P03, P04 | Sign-in route with a live Clerk ticket session. Account entry accepts the verified Clerk email, so the P03 code form does not appear | Pass |
+| | P02 | Sign-up route renders. Submitting it opens Clerk's human check, which needs a person, so the audit does not complete a registration | Pass |
+| | P03, P04, P05 | Password recovery with the emailed code, sign-in form that refuses the replaced password and accepts the new one, and the code that a new browser asks for | Pass |
 | | P06 | Controlled-use conditions accepted in the UI, then Dashboard | Pass |
 | | P08 | Unavailable private link shows the generic unavailable view | Pass |
 | | D19, D20 | Profile `PATCH` and monitoring preferences `PUT` persist across reload | Pass |
 | | D21 | Emergency contact create, edit, reorder and remove, with the order and location consent kept after reload | Pass |
 | | D22 | Retention windows and enabled incident recording | Pass |
 | **J3** | D02 | `cpu-v1` assets, real WASM initialization, camera permission and wrapped device key | Pass |
-| | D03, D05 | Admission, telemetry, encrypted records committed during the session, clean end and summary | Pass |
+| | D03, D05 | Admission, telemetry, encrypted records committed during the session, clean end, and R analytics that D05 starts and opens without another action | Pass |
 | | D10, D11 | Consented WebM clip in Supabase Storage, `206` range playback, Driver B `404`, deletion and immediate `404` | Pass |
 | **J4** | D01, D06, D07 | Live R KPIs and the timeline panel, cursor pagination with durable analytics state, R analytics, confidence distributions, CSV export, Driver B `404` | Pass |
 | | D09 | Personal Overview live R job | Pass |
@@ -109,6 +109,14 @@ Headless Chromium has no driver in front of it, so the harness supplies a synthe
 | Emergency countdown shown, but no contact could be authorized | The browser stopped waiting for the sequence start, stop, location settings and status requests after 2 seconds. Against cloud Supabase they take 2 to 4 seconds | In `local-live` these requests use the 10-second confirmation limit. Other modes keep 2 seconds ([dispatch qualification](PHASE_4_DISPATCH_QUALIFICATION.md)) |
 | A07 lookup `503`, and deleted drivers visible to staff | `DELETE /api/v1/account` kept `registered_email` until the purge. Staff could still find the deleted account, and a driver who registered again matched two rows | Deletion and restore replay clear the registered email immediately ([DAT-03 lifecycle](DAT_03_LIFECYCLE.md)) |
 
+**Found afterwards in a physical webcam session (15 December 2026).** D05 stayed on **Analytics unavailable** because no screen requested the calculation for a camera session. The audit had started analytics through the API, so it missed this. In `local-live`, D05 now requests it once the session has ended, and the audit's D05 check uses only the browser.
+
+**Found in the same session: a driver locked out after a network drop.** When the connection to cloud Supabase dropped during a request, the pooler left its transaction open. The driver's identity lock stayed held, and later requests for that driver returned `503`. In `local-live`, the database now ends a transaction of the `api` or `callback` role that stays idle for 60 seconds.
+
+**Found by the rerun: a slow emergency attempt was withheld.** The shared browser request helper stopped every request after 10 seconds, so the 15-second `local-live` attempt limit never applied. A slower attempt disconnected after its claim was saved and before the email was sent, and the contact stayed **Pending**. The attempt now passes its own limit to the helper.
+
+**Fixed afterwards: live emergency email no longer blocks on the 8-second observation limit or redundant cloud round trips.** On slow connections, `POST /emergency/attempts` previously repeated 4 sequential Clerk lookups and 45+ cloud Supabase SQL round trips, taking 9–13 seconds and tripping the 8–10 second observation-age limit with `409`. `verified_identity` now fetches Clerk session and user records in parallel (with an 8-second `local-live` client timeout), `account_access` and emergency target/status reads are consolidated into a handful of round trips, and per owner approval ([dispatch qualification](PHASE_4_DISPATCH_QUALIFICATION.md#simulator-decision-and-owner-review)), `local-live` no longer withholds an eligible alert on the 8-second observation-age cutoff after the 15-second cancellation window (browser timeouts are 20 seconds for confirmation/control and 45 seconds for the attempt). Non-`local-live` modes keep the strict 1-second observation and 2-second challenge limits.
+
 ### Teardown
 
 Every run ends with `DELETE /api/v1/account` for the three drivers, deletion of all five Clerk users and removal of the synthetic admin principals. The script then checks the database for live synthetic drivers and remaining admins and fails unless both are zero. Two kinds of synthetic rows stay on schedule: withdrawn driver rows until the DAT-03 purge within 30 days, and admin audit events for their 90-day retention.
@@ -133,4 +141,5 @@ These sign-offs remain human-owned and are not covered by the automated evidence
 
 1. Stationary session with a physical built-in front-facing webcam in Windows 11 Chrome ([PRD §8.2](PRD.md#82-device-and-supervisor-qualification)).
 2. Interactive test with an installed desktop MCP client (Claude Desktop, Cursor, VS Code or the MCP Inspector UI), optionally through an HTTPS dev tunnel set in `RAFIQ_MCP_PUBLIC_ORIGIN`.
-3. Optional spot-check that an allowlisted personal inbox receives the Resend message. The audit proves provider acceptance and uses only the Resend sink.
+3. Register a new account in Chrome, including Clerk's human check and the emailed code.
+4. Optional spot-check that an allowlisted personal inbox receives the Resend message. The audit proves provider acceptance and uses only the Resend sink.

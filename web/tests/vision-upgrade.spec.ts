@@ -24,6 +24,7 @@ import {
 import { createWarningPolicy } from '../app/account/warning-policy';
 import { createResilientObjectDetector, createYoloX, decodeYoloXOutputs } from '../app/account/yolo';
 import { corsHeaders, signInFixture } from './analysis-fixture';
+import { readyAnalytics } from './monitoring-fixture';
 
 const bundleDirectory = join(__dirname, '../public/vision/cpu-v1');
 const localOrigin = process.env.RAFIQ_LANDING_PENDING_ORIGIN;
@@ -604,6 +605,29 @@ test('D03 HUD renders live telemetry, audio alert toggle, and observation-loss r
   await expect(telemetry).toContainText('Normal');
 
   const audioButton = main.getByRole('button', { name: 'Enable audio alerts' });
+  // Sample the actual signal reaching the speakers, even in headless Chromium.
+  const signal = await page.evaluateHandle(() => {
+    const result = { peaks: 0 };
+    const connect = GainNode.prototype.connect;
+    GainNode.prototype.connect = function (this: GainNode, target: AudioNode) {
+      if (target === this.context.destination) {
+        const analyser = this.context.createAnalyser();
+        analyser.fftSize = 16384;
+        Reflect.apply(connect, this, [analyser]);
+        const samples = new Float32Array(analyser.fftSize);
+        const timer = setInterval(() => {
+          analyser.getFloatTimeDomainData(samples);
+          if (samples.some(value => Math.abs(value) > 0.005)) {
+            result.peaks++;
+            clearInterval(timer);
+          }
+        }, 20);
+        setTimeout(() => clearInterval(timer), 1500);
+      }
+      return Reflect.apply(connect, this, [target]);
+    } as typeof connect;
+    return result;
+  });
   await expect(audioButton).toHaveAttribute('aria-pressed', 'false');
   await audioButton.click();
   await expect(main.getByRole('button', { name: 'Mute audio alerts' })).toHaveAttribute('aria-pressed', 'true');
@@ -611,6 +635,13 @@ test('D03 HUD renders live telemetry, audio alert toggle, and observation-loss r
   await main.getByRole('button', { name: 'Synthetic drowsiness', exact: true }).click();
   await expect(telemetry).toHaveAttribute('data-driver-state', 'Drowsy', { timeout: 6_000 });
   await expect(main.locator('.live-status')).toContainText(/Warning: Drowsiness/);
+  await expect.poll(() => signal.evaluate(s => s.peaks)).toBeGreaterThan(0);
+  await main.getByRole('button', { name: 'Mute audio alerts' }).click();
+  await expect(main.locator('.live-status')).toContainText('Stronger warning', { timeout: 6000 });
+  expect(await signal.evaluate(s => s.peaks)).toBe(1);
+  const before = await signal.evaluate(s => s.peaks);
+  await audioButton.click();
+  await expect.poll(() => signal.evaluate(s => s.peaks), { timeout: 1000 }).toBeGreaterThan(before);
 
   await main.getByRole('button', { name: 'Synthetic feed loss', exact: true }).click();
   await expect(telemetry).toHaveAttribute('data-driver-state', 'Observation Lost');
@@ -1077,6 +1108,76 @@ test('local-live passive supervised motion hides telemetry while warnings stay v
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('rafiq-fixture-motion', { detail: false })));
   await expect(telemetry).toBeVisible();
   await expect(main.getByRole('button', { name: 'End session' })).toBeVisible();
+});
+
+/** An ended camera session whose analytics nobody has requested, as the API reports it after End session. */
+async function openEndedSummary(page: Page, start: (route: Route, ready: () => void) => Promise<void>) {
+  const origin = localLiveOrigin!;
+  const sessionId = randomUUID();
+  const starts: Array<{ key?: string; body: unknown }> = [];
+  const headers = { ...corsHeaders, 'access-control-allow-origin': origin };
+  let analytics: Record<string, unknown> = {
+    state: 'unavailable', reason: 'No validated R output is available for this session.', result: null,
+  };
+  await signInLocalLive(page, origin);
+  await routeMonitoringApi(page, origin);
+  await page.route('https://accounts.example.test/api/v1/sessions/' + sessionId + '**', async (route) => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers, body: '' });
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/sync')) return route.fulfill({ headers, json: { sessionId, receipts: [], durableItemIds: ['one'] } });
+    if (!path.endsWith('/analytics')) return route.fulfill({ headers, json: {
+      sessionId, startedAt: '2026-12-15T07:38:31.000Z', endedAt: '2026-12-15T07:39:43.000Z',
+      state: 'ended', analyticsState: 'pending', lastDurableObservationMs: 72_000, finalizationKind: 'normal',
+      versions: { catalog: 'rafiq-phase2-catalog-1', model: bundlePin.sha256, policy: 'rafiq-phase2-policy-1' },
+    } });
+    if (request.method() === 'GET') return route.fulfill({ headers, json: analytics });
+    starts.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() });
+    return start(route, () => { analytics = readyAnalytics(sessionId); });
+  });
+  await page.goto(origin + '/account/summary?session=' + sessionId);
+  return { row: page.getByRole('region', { name: 'Session status' }).getByRole('listitem').nth(1), sessionId, starts };
+}
+
+test('local-live D05 starts analytics for an ended session and opens its details when ready', async ({ page }) => {
+  test.skip(!localLiveOrigin, 'Requires scripts/local-live-e2e.mjs');
+  let finish = () => {};
+  const { row, sessionId, starts } = await openEndedSummary(page, (route, ready) => {
+    finish = ready;
+    return route.fulfill({
+      status: 202, headers: { ...corsHeaders, 'access-control-allow-origin': localLiveOrigin!, 'Retry-After': '2' },
+      json: {
+        state: 'pending', reason: 'The calculation is queued.', result: null,
+        job: { jobId: randomUUID(), state: 'queued' },
+        statusPath: new URL(route.request().url()).pathname,
+      },
+    });
+  });
+  await expect(row).toContainText('Processing analytics');
+  finish();
+  await expect(page.getByRole('link', { name: 'Open session details' }))
+    .toHaveAttribute('href', '/account/detail?session=' + sessionId, { timeout: 20_000 });
+  expect(starts).toEqual([{ key: expect.stringMatching(/^[0-9a-f-]{36}$/), body: { schemaVersion: 1 } }]);
+});
+
+test('local-live D05 explains refused analytics and retries an interrupted start with the same request', async ({ page }) => {
+  test.skip(!localLiveOrigin, 'Requires scripts/local-live-e2e.mjs');
+  const responses = [
+    { status: 503, code: 'account_unavailable' },
+    { status: 413, code: 'analytics_input_too_large' },
+  ];
+  const { row, starts } = await openEndedSummary(page, (route) => {
+    const { status, code } = responses.shift()!;
+    return route.fulfill({
+      status, headers: { ...corsHeaders, 'access-control-allow-origin': localLiveOrigin! }, json: { code },
+    });
+  });
+  await expect(row).toContainText('Couldn’t check analytics status');
+  await row.getByRole('button', { name: 'Check again' }).click();
+  await expect(row).toContainText('Analytics unavailable');
+  await expect(row).toContainText('This session has too many records to analyze.');
+  expect(starts).toHaveLength(2);
+  expect(starts[1].key).toBe(starts[0].key);
 });
 
 test('local-live D03 warnings and telemetry stay steady without motion under reduced motion', async ({ page }) => {

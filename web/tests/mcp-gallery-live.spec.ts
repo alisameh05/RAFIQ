@@ -113,7 +113,7 @@ test('D23 Local MCP Client Gallery switches clients by keyboard, validates tunne
   const claudeTab = gallery.getByRole('tab', { name: 'Claude Desktop' });
   await claudeTab.focus();
   await expect(gallery.getByRole('tabpanel')).toContainText('mcp-remote');
-  await expect(gallery.getByRole('tabpanel')).toContainText('http://127.0.0.1:8000/mcp');
+  await expect(gallery.getByRole('tabpanel')).toContainText('"http://127.0.0.1:8000/mcp", "--protocol", "auto"');
 
   await page.keyboard.press('ArrowRight');
   await expect(gallery.getByRole('tab', { name: 'Cursor' })).toBeFocused();

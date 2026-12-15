@@ -39,7 +39,7 @@ Issue `#184` wires RAFIQ's desktop runtime profile (`local-live`) on the user's 
 ## 3. Clerk development instance setup
 
 1. Create a **Development** Clerk application (`pk_test_...`, `sk_test_...`).
-2. Under **Configure -> Domains / Paths** (or URLs), allow `http://127.0.0.1:3000` (open the app at `http://127.0.0.1:3000`, not `localhost:3000`, so the JWT `azp` claim matches `RAFIQ_WEB_ORIGIN=http://127.0.0.1:3000`).
+2. Under **Configure -> Domains / Paths** (or URLs), allow `http://127.0.0.1:3000` (the JWT `azp` claim must match `RAFIQ_WEB_ORIGIN=http://127.0.0.1:3000`, so the app redirects `localhost:3000` there).
 3. Enable **Email + Password** with **Email verification code** and password recovery.
 4. From **API Keys**, copy into `.env.local`:
    - `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` (`pk_test_...`)
@@ -52,7 +52,7 @@ Issue `#184` wires RAFIQ's desktop runtime profile (`local-live`) on the user's 
 1. Create a free Resend API key (`re_...`) and set `RESEND_API_KEY` in `.env.local`.
 2. Set `RAFIQ_RESEND_FROM` (`RAFIQ Alerts <onboarding@resend.dev>` for Resend sandbox tests, or a verified sender domain) and `RAFIQ_RESEND_ALLOWED_RECIPIENTS` to a comma-separated list of **approved test email addresses** (for example, your own test inbox). FastAPI fails closed for any recipient outside this allowlist.
 3. Without an inbound webhook tunnel, emergency email dispatch returns `202 Accepted` with attempt state `accepted` (`resend_message_id` persisted in Supabase) and distinguishes provider acceptance from confirmed delivery (`delivered`).
-4. Each authenticated request to cloud Supabase and Clerk takes 2–4 seconds, longer than the protocol's 2-second confirmation challenge and 1-second observation freshness. `local-live` therefore uses the [approved local-live windows](PHASE_4_DISPATCH_QUALIFICATION.md#simulator-decision-and-owner-review): `RAFIQ_EMERGENCY_CHALLENGE_SECONDS=10` and `RAFIQ_EMERGENCY_OBSERVATION_SECONDS=8` (Compose defaults, bounded to 2–15 and 1–10 seconds), with browser timeouts of 10 seconds for confirmation and for starting, stopping and reading a sequence, and 15 seconds for the attempt. Other modes keep the 2-second and 1-second limits.
+4. Each authenticated request to cloud Supabase and Clerk can take several seconds, longer than the protocol's 2-second confirmation challenge and 1-second observation freshness. Under the [approved local-live policy](PHASE_4_DISPATCH_QUALIFICATION.md#simulator-decision-and-owner-review), once the 15-second cancellation window elapses `local-live` does not block an eligible emergency email on the 8-second observation-age cutoff or a short challenge expiry; dispatch remains bounded by the 120-second sequence lifetime, live cancellation/invalidation, active session/tab authority, and `RAFIQ_RESEND_ALLOWED_RECIPIENTS`, with browser timeouts of 20 seconds for confirmation/control/status requests and 45 seconds for the attempt. Other modes keep the 2-second and 1-second limits.
 
 ## 5. Start & verify `local-live`
 
@@ -88,6 +88,12 @@ In `local-live`, the main FastAPI backend mounts Streamable HTTP `/mcp` and OAut
 - Streamable HTTP MCP endpoint: `http://127.0.0.1:8000/mcp` (independent `driving:read` and `reports:author` grants backed by live Supabase PostgreSQL + Clerk authentication)
 - Background renderer (`report-worker` in `compose.local-live.yaml`): claims MCP report publication jobs and renders matching PDF (`weasyprint`) and Word (`.docx`) exports for D18.
 
+MCP uses driver consent. It works without an admin account. Run this check from the repository root before connecting a client. It checks discovery without opening a browser or granting access.
+
+```powershell
+python ops/validation/mcp_reference_client.py --endpoint http://127.0.0.1:8000/mcp --discovery-only
+```
+
 To connect a local MCP client (Claude Desktop, Cursor, VS Code, or MCP Inspector):
 
 1. Start the `local-live` stack (`.\ops\local-live\start.ps1`) and sign in at `http://127.0.0.1:3000`.
@@ -96,7 +102,7 @@ To connect a local MCP client (Claude Desktop, Cursor, VS Code, or MCP Inspector
 4. To verify end-to-end with the reference client against live data (using synthetic test records):
 
 ```bash
-python ops/validation/mcp_reference_client.py --endpoint http://127.0.0.1:8000/mcp --exercise-reads
+python ops/validation/mcp_reference_client.py --endpoint http://127.0.0.1:8000/mcp --scope driving:read --exercise-reads
 ```
 
 For local readiness evidence across journeys J1–J8, see [PHASE_9_LOCAL_READINESS_VERIFICATION.md](PHASE_9_LOCAL_READINESS_VERIFICATION.md).
@@ -105,6 +111,7 @@ For local readiness evidence across journeys J1–J8, see [PHASE_9_LOCAL_READINE
 
 What-If, Experiment Studio and Benchmark run in `local-live` against Supabase and the local R worker. Non-local modes keep them closed: What-If returns no sources, Studio is not mounted, and Benchmark stays `pending` and rejects synthetic artifacts.
 
+- **Session analytics (D05, D07).** After a session ends, its D05 status page requests the R calculation and shows **Open session details** when the result is ready. Opening the status page of an older session does the same. A session with more than 1,024 observation, detection, incident and warning records is refused (`analytics_input_too_large`), and D05 gives that reason.
 - **What-If (D12–D13).** Lists the signed-in driver's own ended sessions that hold a complete supported score series (`local-live-what-if-series-v1` from live camera sessions with at least 2.5 s of usable view and at most 10 min duration, as well as `fixture-what-if-series-v1` / `fixture-what-if-labeled-series-v1`). Live camera monitoring records aligned `250 ms` per-behavior score batches during D03 so finalized camera sessions appear directly in D12–D13. See the [saved What-If contract](API.md#saved-what-if-comparison-fixture).
 - **Experiment Studio (D14–D15).** Runs the labeled synthetic studies. The aggregate JSON download is on by default through `RAFIQ_STUDY_EXPORT_APPROVED_FORMAT=rafiq-studio-aggregate-json-v1`. This applies to `local-live` only. Approval for other environments stays with [#132](https://github.com/alisameh05/RAFIQ/issues/132).
 - **Benchmark (D16).** Serves the bundled `synthetic-controlled-release-v1`, labeled as synthetic. To use your own release index, mount its folder into `api` and `report-worker`, and set the path as the containers see it. The artifact must sit beside the index. An unreadable or mismatched index returns an error and never falls back to the bundled release.
@@ -147,6 +154,16 @@ Base `local-live` operation requires **no** public tunnel. When you want to veri
 4. Restart the `api` container (`.\ops\local-live\start.ps1`) so FastAPI activates the verified webhook routes.
 
 ## 9. Admin console (A01–A09)
+
+With the stack running, check the admin roles, schema, Owner status and signed-out API responses from PowerShell. This reads no driver records and makes no changes.
+
+```powershell
+Get-Content -Raw ops/local-live/check-admin.py | docker compose -f compose.local-live.yaml --env-file .env.local exec -T api python -
+```
+
+If an Owner exists, open [Admin](http://127.0.0.1:3000/admin) with that account. If a different account is signed in, use a private window. Complete any Clerk email check. For first enrollment, scan the QR code in an authenticator app, enter the current code and save the recovery codes privately. On later visits use the authenticator challenge. Admin permissions do not grant MCP access.
+
+Only bootstrap when there is no Owner. Use the verified **primary** email and the matching `user_…` ID from **Users** in the same Clerk instance as the running app.
 
 The admin console uses the same Supabase project under its own login roles, which `bootstrap-supabase.sql` already created. The `migrate` and `api` services use the `local-live-api` image, which includes R for A06 Adoption.
 
