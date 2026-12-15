@@ -1,5 +1,7 @@
 'use client';
 
+import { AnimatedTabs, NumberTicker, SpotlightCard, StaggerList } from '../pen';
+
 import Link from 'next/link';
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -200,7 +202,7 @@ function HealthTrendChart({ title, signal, yMaxFloor, countMode }: ChartProps) {
                 <polyline
                   key={sIdx}
                   fill="none"
-                  stroke="#72e3ff"
+                  stroke="var(--rafiq-cyan-soft)"
                   strokeWidth="2"
                   points={seg.map((pt) => `${pt.x},${pt.y}`).join(' ')}
                 />
@@ -212,7 +214,7 @@ function HealthTrendChart({ title, signal, yMaxFloor, countMode }: ChartProps) {
                     cx={c.x}
                     cy={c.y}
                     r={c.idx === resolvedIdx ? 5 : 3}
-                    fill={c.idx === resolvedIdx ? '#fffce1' : '#72e3ff'}
+                    fill={c.idx === resolvedIdx ? 'var(--rafiq-ink)' : 'var(--rafiq-cyan-soft)'}
                     onClick={() => setSelectedIdx(c.idx)}
                   />
                 ) : (
@@ -222,7 +224,7 @@ function HealthTrendChart({ title, signal, yMaxFloor, countMode }: ChartProps) {
                     y1={padY + plotH - 6}
                     x2={c.x}
                     y2={padY + plotH}
-                    stroke="#858980"
+                    stroke="var(--rafiq-outline)"
                     strokeDasharray="2 2"
                     onClick={() => setSelectedIdx(c.idx)}
                   />
@@ -264,7 +266,7 @@ function HealthTrendChart({ title, signal, yMaxFloor, countMode }: ChartProps) {
                 <th scope="col">Availability</th>
               </tr>
             </thead>
-            <tbody>
+            <StaggerList table>
               {signal.series.length === 0 ? (
                 <tr>
                   <td colSpan={4}>No samples recorded</td>
@@ -272,14 +274,14 @@ function HealthTrendChart({ title, signal, yMaxFloor, countMode }: ChartProps) {
               ) : (
                 signal.series.map((pt) => (
                   <tr key={pt.at}>
-                    <td>{formatUtc(pt.at)}</td>
-                    <td>{formatMetricValue(pt.reading)}</td>
-                    <td>{formatMetricCounts(pt.reading)}</td>
-                    <td>{pt.reading.status === 'available' ? 'Available' : `Unreported (${pt.reading.reason})`}</td>
+                    <td data-label="Timestamp">{formatUtc(pt.at)}</td>
+                    <td data-label="Value">{formatMetricValue(pt.reading)}</td>
+                    <td data-label={countMode === 'ratio' ? 'Counts' : 'Sample size'}>{formatMetricCounts(pt.reading)}</td>
+                    <td data-label="Availability">{pt.reading.status === 'available' ? 'Available' : `Unreported (${pt.reading.reason})`}</td>
                   </tr>
                 ))
               )}
-            </tbody>
+            </StaggerList>
           </table>
         </div>
       )}
@@ -296,6 +298,7 @@ export function AdminServiceHealthPanel({
   onRevoked: () => void;
   onAuthorityLost: () => void;
 }) {
+  const readinessLinkRef = useRef<HTMLAnchorElement>(null);
   const [selectedWindow, setSelectedWindow] = useState<HealthWindow>(() => {
     if (typeof window === 'undefined') return '24h';
     const saved = window.sessionStorage.getItem(STORAGE_WINDOW_KEY);
@@ -311,7 +314,6 @@ export function AdminServiceHealthPanel({
 
   const abortRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
-  const readinessLinkRef = useRef<HTMLAnchorElement>(null);
 
   const clearSnapshot = useCallback(() => {
     abortRef.current?.abort();
@@ -434,7 +436,7 @@ export function AdminServiceHealthPanel({
         if (Number.isFinite(savedScroll) && savedScroll > 0) {
           window.scrollTo(0, savedScroll);
         }
-        readinessLinkRef.current?.focus();
+        readinessLinkRef.current?.focus({ preventScroll: true });
       });
       return () => window.cancelAnimationFrame(frame);
     }
@@ -508,24 +510,16 @@ export function AdminServiceHealthPanel({
         <div className="admin-health-controls">
           <fieldset className="admin-range-group">
             <legend>Range</legend>
-            <div className="admin-range-options">
-              {WINDOW_OPTIONS.map((opt) => (
-                <label key={opt.value} className="admin-range-option">
-                  <input
-                    type="radio"
-                    name="health-window"
-                    value={opt.value}
-                    checked={selectedWindow === opt.value}
-                    onChange={() => {
-                      setLoading(true);
-                      setErrorMessage('');
-                      setSelectedWindow(opt.value);
-                    }}
-                  />
-                  <span>{opt.label}</span>
-                </label>
-              ))}
-            </div>
+            <AnimatedTabs className="admin-range-options" label="health-window"
+              choices={WINDOW_OPTIONS.map(({ value, label }) => ({
+                value, label, selected: selectedWindow === value,
+                onSelect: () => {
+                  setLoading(true);
+                  setErrorMessage('');
+                  setSelectedWindow(value);
+                },
+              }))}
+            />
           </fieldset>
 
           <Link
@@ -587,6 +581,10 @@ export function AdminServiceHealthPanel({
             </div>
           )}
 
+          {snapshot.signals.some(isStaleUnknown) && (
+            <p className="admin-stale">Some sources are stale. Last known values include their sample times.</p>
+          )}
+
           {allEmpty && (
             <p className="admin-muted" role="status">
               No telemetry samples recorded in this range.
@@ -601,23 +599,36 @@ export function AdminServiceHealthPanel({
                 if (!sig) return null;
                 const badge = statusDisplay(sig);
                 return (
-                  <article key={key} className="admin-health-card">
-                    <div className="admin-health-card-head">
-                      <h3>{title}</h3>
-                      <span className={`admin-status-badge ${badge.toneClass}`}>
-                        <span aria-hidden="true">{badge.icon}</span> {badge.label}
-                      </span>
-                    </div>
-                    <p className="admin-health-value">{formatMetricValue(sig.reading, { stale: isStaleUnknown(sig) })}</p>
-                    <p className="admin-muted">
-                      Sample time: {formatUtc(sig.lastSampleAt)}
-                      {sig.reading.status !== 'available' && sig.reading.reason ? ` · Reason: ${sig.reading.reason}` : ''}
-                    </p>
-                  </article>
+                  <SpotlightCard key={key} className="admin-health-card">
+                    <article>
+                      <div className="admin-health-card-head">
+                        <h3>{title}</h3>
+                        <span className={`admin-status-badge ${badge.toneClass}`}>
+                          <span aria-hidden="true">{badge.icon}</span> {badge.label}
+                        </span>
+                      </div>
+                      <p className="admin-health-value">
+                        {sig.reading.status === 'available' && !isStaleUnknown(sig) ? (
+                          <><NumberTicker exact value={sig.reading.value} decimals={Number.isInteger(sig.reading.value) ? 0 : 2} /> {sig.reading.unit}</>
+                        ) : formatMetricValue(sig.reading, { stale: isStaleUnknown(sig) })}
+                      </p>
+                      <p className="admin-muted">
+                        Sample time: {formatUtc(sig.lastSampleAt)}
+                        {sig.reading.status !== 'available' && sig.reading.reason ? ` · Reason: ${sig.reading.reason}` : ''}
+                      </p>
+                    </article>
+                  </SpotlightCard>
                 );
               })}
             </div>
           </section>
+
+          <nav className="admin-jump" aria-label="Service Health sections">
+            <a href="#health-trends-heading">Availability and performance</a>
+            <a href="#health-queues-heading">Queues and storage</a>
+            <a href="#health-backup-heading">Backup and deletion</a>
+            <a href="#health-delivery-heading">Emergency delivery</a>
+          </nav>
 
           <section aria-labelledby="health-trends-heading">
             <div className="admin-section-head">
@@ -693,69 +704,69 @@ export function AdminServiceHealthPanel({
                     <th scope="col">Observation time</th>
                   </tr>
                 </thead>
-                <tbody>
+                <StaggerList table>
                   {queueDepth && (
                     <tr>
-                      <td>Session sync queue depth</td>
-                      <td>{statusDisplay(queueDepth).label}</td>
-                      <td>{formatMetricValue(queueDepth.reading, { stale: isStaleUnknown(queueDepth) })}</td>
-                      <td>{formatUtc(queueDepth.lastSampleAt)}</td>
+                      <td data-label="Measure">Session sync queue depth</td>
+                      <td data-label="Status">{statusDisplay(queueDepth).label}</td>
+                      <td data-label="Reading">{formatMetricValue(queueDepth.reading, { stale: isStaleUnknown(queueDepth) })}</td>
+                      <td data-label="Observation time">{formatUtc(queueDepth.lastSampleAt)}</td>
                     </tr>
                   )}
                   {oldestPending && (
                     <tr>
-                      <td>Oldest pending job age</td>
-                      <td>{statusDisplay(oldestPending).label}</td>
-                      <td>
+                      <td data-label="Measure">Oldest pending job age</td>
+                      <td data-label="Status">{statusDisplay(oldestPending).label}</td>
+                      <td data-label="Reading">
                         {isEmptyQueue
                           ? 'No pending jobs'
                           : formatMetricValue(oldestPending.reading, { stale: isStaleUnknown(oldestPending) })}
                       </td>
-                      <td>{formatUtc(oldestPending.lastSampleAt)}</td>
+                      <td data-label="Observation time">{formatUtc(oldestPending.lastSampleAt)}</td>
                     </tr>
                   )}
                   {reportQueue && (
                     <tr>
-                      <td>Report queue depth</td>
-                      <td>{statusDisplay(reportQueue).label}</td>
-                      <td>{formatMetricValue(reportQueue.reading, { stale: isStaleUnknown(reportQueue) })}</td>
-                      <td>{formatUtc(reportQueue.lastSampleAt)}</td>
+                      <td data-label="Measure">Report queue depth</td>
+                      <td data-label="Status">{statusDisplay(reportQueue).label}</td>
+                      <td data-label="Reading">{formatMetricValue(reportQueue.reading, { stale: isStaleUnknown(reportQueue) })}</td>
+                      <td data-label="Observation time">{formatUtc(reportQueue.lastSampleAt)}</td>
                     </tr>
                   )}
                   {uploadOutcomes && (
                     <tr>
-                      <td>Upload outcomes</td>
-                      <td>{statusDisplay(uploadOutcomes).label}</td>
-                      <td>
+                      <td data-label="Measure">Upload outcomes</td>
+                      <td data-label="Status">{statusDisplay(uploadOutcomes).label}</td>
+                      <td data-label="Reading">
                         {formatMetricValue(uploadOutcomes.reading, { stale: isStaleUnknown(uploadOutcomes) })} (
                         {formatMetricCounts(uploadOutcomes.reading)})
                       </td>
-                      <td>{formatUtc(uploadOutcomes.lastSampleAt)}</td>
+                      <td data-label="Observation time">{formatUtc(uploadOutcomes.lastSampleAt)}</td>
                     </tr>
                   )}
                   {syncOutcomes && (
                     <tr>
-                      <td>Sync outcomes</td>
-                      <td>{statusDisplay(syncOutcomes).label}</td>
-                      <td>
+                      <td data-label="Measure">Sync outcomes</td>
+                      <td data-label="Status">{statusDisplay(syncOutcomes).label}</td>
+                      <td data-label="Reading">
                         {formatMetricValue(syncOutcomes.reading, { stale: isStaleUnknown(syncOutcomes) })} (
                         {formatMetricCounts(syncOutcomes.reading)})
                       </td>
-                      <td>{formatUtc(syncOutcomes.lastSampleAt)}</td>
+                      <td data-label="Observation time">{formatUtc(syncOutcomes.lastSampleAt)}</td>
                     </tr>
                   )}
                   {storageUsed && storageLimit && (
                     <tr>
-                      <td>Storage usage vs quota</td>
-                      <td>{statusDisplay(storageUsed).label}</td>
-                      <td>
+                      <td data-label="Measure">Storage usage vs quota</td>
+                      <td data-label="Status">{statusDisplay(storageUsed).label}</td>
+                      <td data-label="Reading">
                         {formatMetricValue(storageUsed.reading, { stale: isStaleUnknown(storageUsed) })} /{' '}
                         {formatMetricValue(storageLimit.reading, { stale: isStaleUnknown(storageLimit) })}
                       </td>
-                      <td>{formatUtc(storageUsed.lastSampleAt)}</td>
+                      <td data-label="Observation time">{formatUtc(storageUsed.lastSampleAt)}</td>
                     </tr>
                   )}
-                </tbody>
+                </StaggerList>
               </table>
             </div>
           </section>
@@ -790,32 +801,32 @@ export function AdminServiceHealthPanel({
                     <th scope="col">Time</th>
                   </tr>
                 </thead>
-                <tbody>
+                <StaggerList table>
                   {lastBackup && (
                     <tr>
-                      <td>Last successful backup</td>
-                      <td>{statusDisplay(lastBackup).label}</td>
-                      <td>{formatMetricValue(lastBackup.reading, { stale: isStaleUnknown(lastBackup) })}</td>
-                      <td>Backup time: {formatUtc(lastBackup.asOf)} · Sample: {formatUtc(lastBackup.lastSampleAt)}</td>
+                      <td data-label="Measure">Last successful backup</td>
+                      <td data-label="Status">{statusDisplay(lastBackup).label}</td>
+                      <td data-label="Reading">{formatMetricValue(lastBackup.reading, { stale: isStaleUnknown(lastBackup) })}</td>
+                      <td data-label="Time">Backup time: {formatUtc(lastBackup.asOf)} · Sample: {formatUtc(lastBackup.lastSampleAt)}</td>
                     </tr>
                   )}
                   {backupLag && (
                     <tr>
-                      <td>Backup lag</td>
-                      <td>{statusDisplay(backupLag).label}</td>
-                      <td>{formatMetricValue(backupLag.reading, { stale: isStaleUnknown(backupLag) })}</td>
-                      <td>{formatUtc(backupLag.lastSampleAt)}</td>
+                      <td data-label="Measure">Backup lag</td>
+                      <td data-label="Status">{statusDisplay(backupLag).label}</td>
+                      <td data-label="Reading">{formatMetricValue(backupLag.reading, { stale: isStaleUnknown(backupLag) })}</td>
+                      <td data-label="Time">{formatUtc(backupLag.lastSampleAt)}</td>
                     </tr>
                   )}
                   {purgeOverdue && (
                     <tr>
-                      <td>Overdue purges</td>
-                      <td>{statusDisplay(purgeOverdue).label}</td>
-                      <td>{formatMetricValue(purgeOverdue.reading, { stale: isStaleUnknown(purgeOverdue) })}</td>
-                      <td>{formatUtc(purgeOverdue.lastSampleAt)}</td>
+                      <td data-label="Measure">Overdue purges</td>
+                      <td data-label="Status">{statusDisplay(purgeOverdue).label}</td>
+                      <td data-label="Reading">{formatMetricValue(purgeOverdue.reading, { stale: isStaleUnknown(purgeOverdue) })}</td>
+                      <td data-label="Time">{formatUtc(purgeOverdue.lastSampleAt)}</td>
                     </tr>
                   )}
-                </tbody>
+                </StaggerList>
               </table>
             </div>
           </section>
@@ -850,10 +861,10 @@ export function AdminServiceHealthPanel({
                     <th scope="col">Unconfirmed</th>
                   </tr>
                 </thead>
-                <tbody>
+                <StaggerList table>
                   <tr>
-                    <td>Email</td>
-                    <td>
+                    <td data-label="Channel">Email</td>
+                    <td data-label="Qualification">
                       {emailDelivery?.qualification === 'qualified' ? (
                         'Qualified'
                       ) : (
@@ -867,23 +878,23 @@ export function AdminServiceHealthPanel({
                     </td>
                     {emailDelivery?.qualification === 'qualified' && emailDelivery.counts ? (
                       <>
-                        <td>{emailDelivery.counts.pending}</td>
-                        <td>{emailDelivery.counts.accepted}</td>
-                        <td>{emailDelivery.counts.delivered}</td>
-                        <td>{emailDelivery.counts.failed}</td>
-                        <td>{emailDelivery.counts.unconfirmed}</td>
+                        <td data-label="Pending">{emailDelivery.counts.pending}</td>
+                        <td data-label="Accepted">{emailDelivery.counts.accepted}</td>
+                        <td data-label="Delivered">{emailDelivery.counts.delivered}</td>
+                        <td data-label="Failed">{emailDelivery.counts.failed}</td>
+                        <td data-label="Unconfirmed">{emailDelivery.counts.unconfirmed}</td>
                       </>
                     ) : (
                       <>
-                        <td>—</td>
-                        <td>—</td>
-                        <td>—</td>
-                        <td>—</td>
-                        <td>—</td>
+                        <td data-label="Pending">—</td>
+                        <td data-label="Accepted">—</td>
+                        <td data-label="Delivered">—</td>
+                        <td data-label="Failed">—</td>
+                        <td data-label="Unconfirmed">—</td>
                       </>
                     )}
                   </tr>
-                </tbody>
+                </StaggerList>
               </table>
             </div>
           </section>

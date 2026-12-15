@@ -13,7 +13,7 @@ import {
   type SupportMessageKind,
   type SupportMessageStatus,
 } from './admin-contract';
-import { AnimatedDialog } from '../pen';
+import { AnimatedDialog, CompactArcLoader } from '../pen';
 import { AdminStepUpForm } from './admin-mfa';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -650,7 +650,7 @@ export function AdminSupportPanel({
               aria-describedby={lookupError ? `${hintId} ${errorId}` : hintId}
             />
             <button type="submit" className="admin-btn" disabled={lookingUp}>
-              Find account
+              {lookingUp && <CompactArcLoader decorative />} Find account
             </button>
           </div>
           {lookingUp && (
@@ -932,6 +932,7 @@ export function AdminSupportPanel({
                     disabled={lifecycleModal.commitPending}
                     onClick={() => void submitLifecycleCommit()}
                   >
+                    {lifecycleModal.commitPending && <CompactArcLoader decorative />}
                     {lifecycleModal.action === 'suspend'
                       ? lifecycleModal.commitPending
                         ? 'Suspending account…'
