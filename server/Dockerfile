@@ -9,6 +9,7 @@ ENV PATH="/app/.venv/bin:${PATH}" UV_PYTHON_INSTALL_DIR=/opt/uv-python \
 RUN DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
     && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 upgrade -y --no-install-recommends \
     && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends ca-certificates \
+    && rm -f /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev \
@@ -73,10 +74,11 @@ RUN apt-get update \
 
 FROM r-base AS worker-base
 # The compiled R packages use shared libraries at runtime. Linux headers are build inputs.
-# The compiled R packages use shared libraries at runtime. Linux headers are build inputs.
+# As in the API, Compose supplies init and Python runs directly without Pebble.
 RUN apt-get purge -y linux-libc-dev \
     && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
     && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 upgrade -y --no-install-recommends \
+    && rm -f /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=r-packages /opt/rafiq-r /opt/rafiq-r
 COPY --from=uv /uv /usr/local/bin/uv

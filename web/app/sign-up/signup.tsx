@@ -4,14 +4,15 @@ import { useAuth, useSignUp } from '@clerk/nextjs';
 import { isClerkAPIResponseError } from '@clerk/nextjs/errors';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { ActiveSessionNotice, sessionActive } from '../account-entry/active-session';
 import { ArcLoader, EntryCode, EntryField, EntryHeading, HandoffScanner, PasswordField, PrimaryAction } from '../account-entry/pen-controls';
 import { SocialAction, SocialChoices } from '../account-entry/social-action';
 
 type ClerkSignup = ReturnType<typeof useSignUp>['signUp'];
 type ProviderError = NonNullable<Awaited<ReturnType<ClerkSignup['password']>>['error']>;
 type Field = 'email' | 'password' | 'code' | 'form';
-type Feedback = { field: Field; message: string };
+type Feedback = { field: Field; message: ReactNode };
 type Focus = 'heading' | 'email' | 'password' | 'code' | 'change' | 'resend';
 const resendDelay = 30;
 
@@ -72,7 +73,7 @@ function SignupForm({ signUp, googleOrigin, appleOrigin }: SocialOrigins & { sig
     setFocus({ target });
   }
 
-  function showError(field: Field, message: string) {
+  function showError(field: Field, message: ReactNode) {
     setFeedback({ field, message });
     if (field !== 'form') moveFocus(field);
   }
@@ -83,6 +84,8 @@ function SignupForm({ signUp, googleOrigin, appleOrigin }: SocialOrigins & { sig
     const errorCode = detail?.code ?? error.code;
     if (['sign_up_mode_restricted', 'sign_up_restricted_waitlist'].includes(errorCode)) {
       router.replace('/?signup=pending');
+    } else if (sessionActive(errorCode)) {
+      showError('form', <ActiveSessionNotice />);
     } else if (apiError?.status === 429 || errorCode === 'verification_code_too_many_requests') {
       const wait = apiError?.retryAfter ?? resendDelay;
       setCooldown({ until: Date.now() + Math.max(resendDelay, wait) * 1000, scope: verifying ? 'verify' : 'send' });
@@ -298,7 +301,7 @@ function SignupForm({ signUp, googleOrigin, appleOrigin }: SocialOrigins & { sig
             {errorFor('email') && errorText}
             <PasswordField label="Password" id="signup-password" ref={passwordInput} autoComplete="new-password"
               required readOnly={disabled} aria-invalid={errorFor('password')}
-              hint="Use a unique password. Clerk checks the requirements for this environment."
+              hint="Use at least 15 characters, and a password you don’t use anywhere else."
               aria-describedby={errorFor('password') ? 'signup-error' : undefined} />
             {feedback && !errorFor('email') && errorText}
             <div id="clerk-captcha" />

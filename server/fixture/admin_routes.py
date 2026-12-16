@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -71,6 +72,8 @@ def register_admin_routes(
             headers.update(error.headers)
         return JSONResponse(payload, status_code=error.status, media_type="application/problem+json", headers=headers)
 
+    authorize = partial(require_admin_context, password_only=settings.admin_password_only)
+
     def require_engines() -> AdminEngines:
         if admin_engines is None:
             raise AdminProblem(503, "admin_unavailable", "Administration service is unavailable")
@@ -93,19 +96,20 @@ def register_admin_routes(
         identity = verify_clerk(request, authorization)
         engines = require_engines()
         with admin_auth_tx(engines.auth) as conn:
-            return get_admin_entry(conn, identity)
+            return get_admin_entry(conn, identity, password_only=settings.admin_password_only)
 
     @router.get("/session", operation_id="getAdminSessionContext")
     def get_session_context(request: Request, authorization: Annotated[str | None, Header()] = None):
         identity = verify_clerk(request, authorization)
         engines = require_engines()
         with admin_auth_tx(engines.auth) as conn:
-            ctx = require_admin_context(conn, identity, request_id=request.state.request_id)
+            ctx = authorize(conn, identity, request_id=request.state.request_id)
             return {
                 "adminId": str(ctx.admin_id),
                 "role": ctx.role,
                 "permissions": sorted(ctx.effective_permissions),
-                "freshMfa": ctx.fresh_mfa,
+                "freshMfa": ctx.fresh_mfa and not settings.admin_password_only,
+                **({"passwordOnly": True} if settings.admin_password_only else {}),
             }
 
     @router.post("/invitations/check", operation_id="checkAdminInvite", response_model=AdminInviteCheck)
@@ -122,7 +126,7 @@ def register_admin_routes(
         identity = verify_clerk(request, authorization)
         engines = require_engines()
         with admin_auth_tx(engines.auth) as conn:
-            actor = require_admin_context(
+            actor = authorize(
                 conn, identity, owner_only=True, require_fresh_mfa=True,
                 request_id=request.state.request_id, audit_denied_action="admin_invite_create",
             )
@@ -186,7 +190,7 @@ def register_admin_routes(
         identity = verify_clerk(request, authorization)
         engines = require_engines()
         with admin_auth_tx(engines.auth) as conn:
-            require_admin_context(
+            authorize(
                 conn, identity, owner_only=True,
                 request_id=request.state.request_id, audit_denied_action="admin_staff_access_update",
             )
@@ -210,7 +214,7 @@ def register_admin_routes(
             elif cleaned.isdigit():
                 expected_version = int(cleaned)
         with admin_auth_tx(engines.auth) as conn:
-            actor = require_admin_context(
+            actor = authorize(
                 conn, identity, owner_only=True, require_fresh_mfa=True,
                 request_id=request.state.request_id, audit_denied_action="admin_staff_access_update",
             )
@@ -229,7 +233,7 @@ def register_admin_routes(
         identity = verify_clerk(request, authorization)
         engines = require_engines()
         with admin_auth_tx(engines.auth) as conn:
-            actor = require_admin_context(
+            actor = authorize(
                 conn, identity, owner_only=True, require_fresh_mfa=True,
                 request_id=request.state.request_id, audit_denied_action="admin_staff_mfa_reset",
             )
@@ -245,7 +249,7 @@ def register_admin_routes(
         identity = verify_clerk(request, authorization)
         engines = require_engines()
         with admin_auth_tx(engines.auth) as auth_conn:
-            require_admin_context(
+            authorize(
                 auth_conn,
                 identity,
                 required_permissions={"viewMetrics"},
@@ -264,7 +268,7 @@ def register_admin_routes(
         identity = verify_clerk(request, authorization)
         engines = require_engines()
         with admin_auth_tx(engines.auth) as auth_conn:
-            require_admin_context(
+            authorize(
                 auth_conn,
                 identity,
                 required_permissions={"viewMetrics"},
@@ -296,7 +300,7 @@ def register_admin_routes(
         identity = verify_clerk(request, authorization)
         engines = require_support_engine()
         with admin_auth_tx(engines.auth) as conn:
-            actor = require_admin_context(
+            actor = authorize(
                 conn,
                 identity,
                 required_permissions=("accountSupport",),
@@ -327,7 +331,7 @@ def register_admin_routes(
         identity = verify_clerk(request, authorization)
         engines = require_support_engine()
         with admin_auth_tx(engines.auth) as conn:
-            actor = require_admin_context(
+            actor = authorize(
                 conn,
                 identity,
                 required_permissions=("accountSupport",),
@@ -398,7 +402,7 @@ def register_admin_routes(
         engines = require_engines()
         denied_action = "admin_support_suspend" if payload.action == "suspend" else "admin_support_reinstate"
         with admin_auth_tx(engines.auth) as conn:
-            actor = require_admin_context(
+            actor = authorize(
                 conn,
                 identity,
                 required_permissions=("accountSupport", "suspension"),
@@ -460,7 +464,7 @@ def register_admin_routes(
         identity = verify_clerk(request, authorization)
         engines = require_engines()
         with admin_auth_tx(engines.auth) as conn:
-            require_admin_context(
+            authorize(
                 conn,
                 identity,
                 required_permissions=("viewMetrics",),
@@ -487,7 +491,7 @@ def register_admin_routes(
         identity = verify_clerk(request, authorization)
         engines = require_engines()
         with admin_auth_tx(engines.auth) as conn:
-            actor = require_admin_context(
+            actor = authorize(
                 conn,
                 identity,
                 owner_only=True,
@@ -523,7 +527,7 @@ def register_admin_routes(
         identity = verify_clerk(request, authorization)
         engines = require_engines()
         with admin_auth_tx(engines.auth) as conn:
-            actor = require_admin_context(
+            actor = authorize(
                 conn,
                 identity,
                 owner_only=True,

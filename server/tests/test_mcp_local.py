@@ -979,6 +979,9 @@ def test_reads_project_only_current_eligible_records(local, tmp_path):
                            headers={"Origin": local}).code == 204
     tools = json.load(browser.rpc(token, "tools/list"))["result"]["tools"]
     assert {tool["name"] for tool in tools} == REPORT_TOOLS
+    assert all(tool["outputSchema"]["type"] == "object" for tool in tools)
+    draft = next(tool for tool in tools if tool["name"] == "submit_report_draft")
+    assert len(draft["outputSchema"]["anyOf"]) == 2
     for name in READ_TOOLS:
         with browser.rpc(token, "tools/call", name, {"sessionId": session, "cursor": cursor}) as denied:
             assert denied.code == 403

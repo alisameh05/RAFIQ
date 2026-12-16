@@ -3,8 +3,9 @@
 import { useAuth, useSignIn } from '@clerk/nextjs';
 import { isClerkAPIResponseError } from '@clerk/nextjs/errors';
 import Link from 'next/link';
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { EntryField, EntryHeading, HandoffScanner, PasswordField, PrimaryAction } from '../account-entry/pen-controls';
+import { ActiveSessionNotice, sessionActive } from '../account-entry/active-session';
 import { SocialAction, SocialChoices } from '../account-entry/social-action';
 import type { SocialResult } from '../account-entry/social-return';
 import { clerkAction, useEntryRequest } from '../account-entry/request';
@@ -50,7 +51,7 @@ function PasswordSignIn({ signIn, entry, comparison, registrationOpen, supportCo
   const restrictionCode = signIn.firstFactorVerification?.error?.code;
   const [email, setEmail] = useState('');
   const [challenge, setChallenge] = useState<string | null>(socialChallenge ?? null);
-  const [feedback, setFeedback] = useState('');
+  const [feedback, setFeedback] = useState<ReactNode>('');
   const [restricted, setRestricted] = useState((googleReturn === 'restricted' || appleReturn === 'restricted')
     && (restrictionCode === 'user_banned' || restrictionCode === 'user_locked'));
   const restrictionHeading = useRef<HTMLHeadingElement>(null);
@@ -118,6 +119,10 @@ function PasswordSignIn({ signIn, entry, comparison, registrationOpen, supportCo
       setFeedback('We couldn’t complete sign-in. Try again or recover access.');
     }, (failure) => {
       if (showRestriction(failure)) return;
+      if (sessionActive(failure)) {
+        setFeedback(<ActiveSessionNotice />);
+        return;
+      }
       setFeedback(failure === 'rate_limited' ? 'Too many attempts. Wait before trying again.'
         : 'Check your email and password, then try again.');
       password.current?.focus();

@@ -232,7 +232,7 @@ test('recovery uses generic feedback and restores focus after expiry and throttl
   await code.press('Enter');
   const password = page.getByLabel('New password');
   await expect(password).toBeFocused();
-  await expect(password).toHaveAccessibleDescription(/Clerk checks the password requirements/);
+  await expect(password).toHaveAccessibleDescription(/at least 15 characters/);
   await expect(page.getByRole('main')).toMatchAriaSnapshot(`
     - heading "Choose a new password" [level=1]
     - status: Code accepted.

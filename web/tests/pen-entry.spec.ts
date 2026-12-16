@@ -14,7 +14,7 @@ test.beforeEach(async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
-type Mock = { holdPassword?: boolean; callbackAttempt?: string };
+type Mock = { holdPassword?: boolean; callbackAttempt?: string; activeSession?: boolean };
 
 async function syntheticClerk(page: Page, options: Mock = {}) {
   // Provider fixtures run a development Clerk key, which expects its browser cookie.
@@ -22,7 +22,7 @@ async function syntheticClerk(page: Page, options: Mock = {}) {
     await page.context().addCookies([{ url: origin!, name: '__clerk_db_jwt', value: 'synthetic-development-browser' }]);
   }
   await page.route('https://clerk.example.test/**', (route) => route.abort());
-  await page.addInitScript(({ known, holdPassword, callbackAttempt }) => {
+  await page.addInitScript(({ known, holdPassword, callbackAttempt, activeSession }) => {
     class ProviderError {
       static kind = 'ClerkAPIResponseError';
       errors;
@@ -50,12 +50,17 @@ async function syntheticClerk(page: Page, options: Mock = {}) {
       supportedSecondFactors: [{ strategy: 'email_code', safeIdentifier: known }],
       async password({ emailAddress, password }: { emailAddress: string; password: string }) {
         await released('synthetic-password', holdPassword);
+        if (activeSession) return fail('session_exists');
         if (emailAddress !== known || password !== 'Fixture-Road-42') return fail('form_password_incorrect');
         signIn.status = 'needs_second_factor';
         return ok;
       },
       async reset() { signIn.status = 'needs_identifier'; return ok; },
-      async create() { return ok; },
+      async create() {
+        // The provider button uses Clerk's throwing client resource rather than the { error } one.
+        if (activeSession) throw new ProviderError('session_exists');
+        return ok;
+      },
       mfa: { async sendEmailCode() { return ok; }, async verifyEmailCode() { return fail('form_code_incorrect'); } },
       async finalize() { return ok; },
       resetPasswordEmailCode: {
@@ -86,6 +91,7 @@ async function syntheticClerk(page: Page, options: Mock = {}) {
         async verifyEmailCode() { return fail('form_code_incorrect'); },
       },
       async password({ emailAddress, password }: { emailAddress: string; password: string }) {
+        if (activeSession) return fail('session_exists');
         if (password.length < 8) return { error: Object.assign(new ProviderError('form_password_length_too_short'),
           { errors: [{ code: 'form_password_length_too_short', longMessage: 'Passwords must be 8 characters or more.' }] }) };
         signUp.emailAddress = emailAddress;
@@ -120,7 +126,8 @@ async function syntheticClerk(page: Page, options: Mock = {}) {
       },
     };
     Object.defineProperty(window, 'Clerk', { value: clerk });
-  }, { known, holdPassword: Boolean(options.holdPassword), callbackAttempt: options.callbackAttempt ?? '' });
+  }, { known, holdPassword: Boolean(options.holdPassword), callbackAttempt: options.callbackAttempt ?? '',
+    activeSession: Boolean(options.activeSession) });
 }
 
 const rgb = { canvas: 'rgb(14, 16, 15)', ink: 'rgb(255, 252, 225)', field: 'rgb(24, 27, 24)', cyan: 'rgb(0, 186, 226)' };
@@ -401,6 +408,17 @@ test.describe('local recovery edge states', () => {
   });
 });
 
+test('email sign-in explains an account already signed in on this browser', async ({ page }) => {
+  await syntheticClerk(page, { activeSession: true });
+  await page.goto(origin + '/sign-in');
+  await page.getByLabel('Email address', { exact: true }).fill(known);
+  await page.getByLabel('Password', { exact: true }).fill('Fixture-Road-42');
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  const alert = page.getByRole('main').getByRole('alert');
+  await expect(alert).toContainText('An account is already signed in on this browser.');
+  await expect(alert.getByRole('link', { name: 'Open that account' })).toHaveAttribute('href', '/account');
+});
+
 test.describe('provider entry', () => {
   test('P02 matches the Pen registration frame with qualified providers and P03 code entry', async ({ page }, info) => {
     test.skip(google !== 'open', 'Requires open test signup with Google qualified.');
@@ -436,6 +454,28 @@ test.describe('provider entry', () => {
     await shot(page, 'p03-signup-1440');
     await page.setViewportSize({ width: 390, height: 844 });
     await shot(page, 'p03-signup-390');
+  });
+
+  test('signup states the password length and explains an account already signed in on this browser', async ({ page }) => {
+    test.skip(google !== 'open', 'Requires open test signup with Google qualified.');
+    await syntheticClerk(page, { activeSession: true });
+    await page.goto(origin + '/sign-up');
+    const password = page.getByLabel('Password', { exact: true });
+    await expect(password).toHaveAccessibleDescription(/at least 15 characters/);
+    const alert = page.getByRole('main').getByRole('alert');
+    const current = alert.getByRole('link', { name: 'Open that account' });
+
+    await page.getByLabel('Email address', { exact: true }).fill('new-driver@example.net');
+    await password.fill('Open-Road-Fixture-42');
+    await page.getByRole('button', { name: 'Create account' }).click();
+    await expect(alert).toContainText('An account is already signed in on this browser.');
+    await expect(current).toHaveAttribute('href', '/account');
+
+    await page.goto(origin + '/sign-in');
+    await page.getByRole('button', { name: 'Continue with Google' }).click();
+    await expect(alert).toContainText('An account is already signed in on this browser.');
+    await expect(current).toHaveAttribute('href', '/account');
+    await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeEnabled();
   });
 
   test('the Google callback handoff plays the Face Scanner and stops it when the return settles', async ({ page }) => {

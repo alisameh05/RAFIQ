@@ -109,6 +109,7 @@ export type AdminSessionContext = {
   role: AdminRole;
   permissions: AdminPermission[];
   freshMfa: boolean;
+  passwordOnly?: boolean;
 };
 
 export type Enrollment = {

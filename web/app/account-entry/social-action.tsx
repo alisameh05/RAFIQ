@@ -1,7 +1,9 @@
 'use client';
 
 import { useClerk } from '@clerk/nextjs';
+import { isClerkAPIResponseError } from '@clerk/nextjs/errors';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ActiveSessionNotice, sessionActive } from './active-session';
 import { ArcLoader, ProviderMark } from './pen-controls';
 import { socialAttemptKey, socialCallbackPath, socialFeedback, socialNames, type SocialProvider, type SocialResult } from './social-return';
 import { accountPath, type EntryContext } from './return';
@@ -16,13 +18,13 @@ export function SocialAction({ provider, origin, entry, result, busy, onPending 
 }) {
   const clerk = useClerk();
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<'failed' | 'signed-in' | null>(null);
   const returned = useRef<HTMLParagraphElement>(null);
   const starting = useRef(false);
   const [showReturn, setShowReturn] = useState(true);
   const name = socialNames[provider];
   const feedbackId = provider + '-feedback';
-  const feedback = error ? socialFeedback(provider, 'failed') : showReturn && result ? socialFeedback(provider, result) : undefined;
+  const feedback = error === 'signed-in' ? <ActiveSessionNotice /> : error ? socialFeedback(provider, 'failed') : showReturn && result ? socialFeedback(provider, result) : undefined;
 
   useEffect(() => {
     if (result) returned.current?.focus();
@@ -45,7 +47,7 @@ export function SocialAction({ provider, origin, entry, result, busy, onPending 
     setPending(true);
     onPending(true);
     setShowReturn(false);
-    setError(false);
+    setError(null);
     try {
       if (window.location.origin !== origin || !clerk.client) throw new Error('Social sign-in unavailable');
       const attempt = crypto.randomUUID();
@@ -64,13 +66,13 @@ export function SocialAction({ provider, origin, entry, result, busy, onPending 
         query: query.toString(), signInId: signIn.id, startedAt: Date.now(),
       }));
       window.location.assign(verification.externalVerificationRedirectURL);
-    } catch {
+    } catch (failure) {
       try {
         sessionStorage.removeItem(socialAttemptKey(provider));
       } catch {
         // The browser may have blocked access to storage before the attempt started.
       }
-      setError(true);
+      setError(isClerkAPIResponseError(failure) && sessionActive(failure.errors[0]?.code) ? 'signed-in' : 'failed');
       starting.current = false;
       setPending(false);
       onPending(false);
