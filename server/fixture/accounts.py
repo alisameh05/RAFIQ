@@ -113,6 +113,7 @@ class AccountSettings:
     local_live: bool = False
     api_origin: str = "http://127.0.0.1:8000"
     mcp_public_origin: str | None = None
+    admin_password_only: bool = False
 
     @property
     def monitoring_enabled(self) -> bool:
@@ -136,6 +137,15 @@ class AccountSettings:
             api_origin = https_origin(raw_api_origin)
         raw_public_mcp = (env.get("RAFIQ_MCP_PUBLIC_ORIGIN") or "").strip()
         mcp_public_origin = https_origin(raw_public_mcp) if raw_public_mcp else None
+        # Owner-approved local exception to admin MFA. Refuse to start anywhere it could be reached remotely.
+        admin_password_only = env.get("RAFIQ_ADMIN_PASSWORD_ONLY", "").strip().lower() == "true"
+        if admin_password_only and not (
+            local_live
+            and web_origin == "http://127.0.0.1:3000"
+            and api_origin == "http://127.0.0.1:8000"
+            and mcp_public_origin is None
+        ):
+            raise ValueError("RAFIQ_ADMIN_PASSWORD_ONLY requires local-live on 127.0.0.1 without a public MCP origin")
         issuer = https_origin(env.get("CLERK_ISSUER", ""))
         secret = env.get("CLERK_SECRET_KEY", "")
         required_version = env.get("RAFIQ_CONTROLLED_USE_VERSION", "")
@@ -150,7 +160,8 @@ class AccountSettings:
         return cls(web_origin, issuer, verification_key(env.get("CLERK_JWT_KEY", "")), secret,
                    required_version, support_contact, local_fixture=local_fixture,
                    benchmark_registry=benchmark_registry, local_live=local_live,
-                   api_origin=api_origin, mcp_public_origin=mcp_public_origin)
+                   api_origin=api_origin, mcp_public_origin=mcp_public_origin,
+                   admin_password_only=admin_password_only)
 
 
 class Account(BaseModel):

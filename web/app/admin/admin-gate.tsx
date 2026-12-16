@@ -26,7 +26,7 @@ import {
 import { AdminAdoptionPanel } from './admin-adoption';
 import { AdminAuditPanel } from './admin-audit';
 import { AdminServiceHealthPanel } from './admin-health';
-import { AdminChallengeFlow, AdminEnrollmentFlow, AdminRecoveryFlow } from './admin-mfa';
+import { AdminChallengeFlow, AdminEnrollmentFlow, AdminPasswordOnlyContext, AdminRecoveryFlow } from './admin-mfa';
 import { AdminReleaseReadinessPanel } from './admin-readiness';
 import { AdminPreAuthShell, AdminWorkspaceShell } from './admin-shell';
 import { AdminStaffAccessPanel } from './admin-staff';
@@ -262,6 +262,7 @@ function AdminSignedInGate({
   const [inviteStatusReason, setInviteStatusReason] = useState<'expired' | 'used' | 'invalid'>('invalid');
   const [entryError, setEntryError] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
+  const [passwordOnly, setPasswordOnly] = useState(false);
 
   const scopeRef = useRef<AbortController | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -393,8 +394,9 @@ function AdminSignedInGate({
           return;
         }
 
-        await adminRequest<AdminSessionContext>('/session', controller.signal);
+        const session = await adminRequest<AdminSessionContext>('/session', controller.signal);
         if (controller.signal.aborted) return;
+        setPasswordOnly(session.data.passwordOnly === true);
 
         const defaultSection = firstPermittedAdminSection(data);
         if (!defaultSection) {
@@ -871,6 +873,7 @@ function AdminSignedInGate({
   };
 
   return (
+    <AdminPasswordOnlyContext.Provider value={passwordOnly}>
     <AdminWorkspaceShell
       entry={entry}
       current={activeRouteSection}
@@ -945,5 +948,6 @@ function AdminSignedInGate({
         />
       )}
     </AdminWorkspaceShell>
+    </AdminPasswordOnlyContext.Provider>
   );
 }

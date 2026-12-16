@@ -2,9 +2,12 @@
 
 import Link from 'next/link';
 import QRCode from 'qrcode';
-import { type FormEvent, type Ref, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, type FormEvent, type Ref, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CodeInput, CompactArcLoader, ShimmerButton, SpotlightCard } from '../pen';
 import { AdminProblem, type AdminEntry, type AdminRequest, type Enrollment } from './admin-contract';
+
+/** True only when the local-live API reports that admin authenticator checks are off. */
+export const AdminPasswordOnlyContext = createContext(false);
 
 function extractSecretFromUri(uri: string): string {
   try {
@@ -738,6 +741,22 @@ export function AdminStepUpForm({
   invalidCodeMessage?: string;
   autoFocusInput?: boolean;
 }) {
+  const passwordOnly = useContext(AdminPasswordOnlyContext);
+  if (passwordOnly) {
+    return (
+      <div>
+        <p className="admin-muted">Authenticator checks are off on this computer.</p>
+        <div className="admin-actions">
+          <ShimmerButton type="button" className="admin-btn" onClick={onVerified}>
+            Continue
+          </ShimmerButton>
+          <button type="button" className="admin-btn admin-btn-secondary" onClick={onCancel}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
     <AdminTotpVerifyForm
       id="admin-stepup-otp"

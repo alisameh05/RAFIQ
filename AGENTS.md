@@ -47,3 +47,17 @@ RAFIQ is a desktop-browser driver-monitoring application for controlled sessions
 ### Local GitHub CLI access on Windows
 
 The offline sandbox cannot read the signed-in GitHub CLI configuration or reach GitHub. From the first attempt, run `gh` through `exec_command` with `sandbox_permissions: "require_escalated"`. Use one direct `gh` command per call so command rules can match it. Common reads use the existing command rules. GitHub writes go through normal approval review. Use the existing signed-in configuration and keep credentials out of the workspace and tool output. Treat a sandboxed `Access is denied` as an execution-context error and retry with elevated access using the same authentication. Diagnose and report the actual error if the escalated command fails.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues on `alisameh05/RAFIQ`, through the `gh` CLI. External PRs are not a triage surface. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context. See `docs/agents/domain.md`.

@@ -426,7 +426,7 @@ def admin_auth_tx(engine: Engine):
         raise outcome
 
 
-def get_admin_entry(connection: Connection, identity: AdminIdentity) -> AdminEntry:
+def get_admin_entry(connection: Connection, identity: AdminIdentity, *, password_only: bool = False) -> AdminEntry:
     row = connection.execute(
         text("""
             SELECT id, role, state, perm_view_metrics, perm_account_support, perm_suspension
@@ -439,6 +439,13 @@ def get_admin_entry(connection: Connection, identity: AdminIdentity) -> AdminEnt
         return AdminEntry(state="invitationRequired", adminId=None, role=None, permissions=[])
     if row["state"] == "revoked":
         return AdminEntry(state="accessRevoked", adminId=row["id"], role=row["role"], permissions=[])
+    if password_only:
+        return AdminEntry(
+            state="active",
+            adminId=row["id"],
+            role=row["role"],
+            permissions=sorted(effective_permissions({**row, "state": "active"})),
+        )
     if row["state"] == "enrollmentRequired":
         return AdminEntry(
             state="enrollmentRequired",
@@ -914,7 +921,14 @@ def require_admin_context(
     request_id: str | None = None,
     audit_denied_action: str | None = None,
     now: datetime | None = None,
+    password_only: bool = False,
 ) -> AdminContext:
+    """Authorize an admin request.
+
+    `password_only` is the local-live exception: it accepts the Clerk sign-in without an
+    authenticator. Revocation, role and permission checks still apply. Nothing is stored, so
+    turning the setting off restores enrollment.
+    """
     current = now or datetime.now(timezone.utc)
     principal = connection.execute(
         text("""
@@ -942,6 +956,8 @@ def require_admin_context(
             "Staff access has been removed",
             committed_outcome=bool(request_id),
         )
+    if password_only:
+        principal = {**principal, "state": "active"}
     if principal["state"] != "active":
         if request_id:
             record_audit_event(
@@ -967,7 +983,7 @@ def require_admin_context(
         """),
         {"admin_id": principal["id"], "sid": identity.session_id},
     ).mappings().one_or_none()
-    if mfa is None:
+    if mfa is None and not password_only:
         if request_id:
             record_audit_event(
                 connection,
@@ -1015,7 +1031,7 @@ def require_admin_context(
             committed_outcome=bool(request_id),
         )
 
-    is_fresh = mfa["fresh_verified_at"] + FRESH_MFA_LIFETIME > current
+    is_fresh = password_only or mfa["fresh_verified_at"] + FRESH_MFA_LIFETIME > current
     if require_fresh_mfa and not is_fresh:
         if request_id:
             record_audit_event(
@@ -1424,7 +1440,8 @@ def put_staff_access(
 
     removing_active_owner = (
         principal["role"] == "owner"
-        and principal["state"] == "active"
+        # A password-only Owner is not MFA-enrolled, but must not be able to remove themselves.
+        and (principal["state"] == "active" or target_admin_id == actor.admin_id)
         and (not payload.enabled or payload.role != "owner")
     )
     if removing_active_owner and _count_other_active_owners(connection, target_admin_id) == 0:

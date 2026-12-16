@@ -40,7 +40,7 @@ Issue `#184` wires RAFIQ's desktop runtime profile (`local-live`) on the user's 
 
 1. Create a **Development** Clerk application (`pk_test_...`, `sk_test_...`).
 2. Under **Configure -> Domains / Paths** (or URLs), allow `http://127.0.0.1:3000` (the JWT `azp` claim must match `RAFIQ_WEB_ORIGIN=http://127.0.0.1:3000`, so the app redirects `localhost:3000` there).
-3. Enable **Email + Password** with **Email verification code** and password recovery.
+3. Enable **Email + Password** with **Email verification code** and password recovery, and set the minimum password length to 15, which the signup and recovery hints state. To also enable social sign-in locally, enable **Google** and/or **Apple** in the Clerk development instance (using the Clerk-supplied OAuth callback URIs) and set `RAFIQ_GOOGLE_SIGN_IN=true` and/or `RAFIQ_APPLE_SIGN_IN=true` in `.env.local` (both default to `false` and remain independently gated; see [ACCOUNT_ENTRY_TEST.md](ACCOUNT_ENTRY_TEST.md#google-sign-in)).
 4. From **API Keys**, copy into `.env.local`:
    - `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` (`pk_test_...`)
    - `CLERK_SECRET_KEY` (`sk_test_...`)
@@ -181,6 +181,8 @@ The admin console uses the same Supabase project under its own login roles, whic
 
    The script checks that the five values are set and that each URL uses its role. It prints names, never values. It then applies migrations and runs the audited `python -m fixture.admin_operator bootstrap-owner` command through the `migrate` container. The Owner starts in `enrollmentRequired`. A second Owner bootstrap fails closed. Pass `-SkipMigrate` when the database is already at head.
 4. Restart the stack with `.\ops\local-live\start.ps1`, open `http://127.0.0.1:3000/admin`, sign in as the Owner and set up the authenticator (A02).
+
+**Password-only admin login (optional, local exception).** Set `RAFIQ_ADMIN_PASSWORD_ONLY=true` in `.env.local` and restart the stack to skip the authenticator at sign-in and before sensitive actions. The PRD still requires admin MFA, so this is off by default and is not release evidence. The API refuses to start with it unless the mode is `local-live`, both origins are `127.0.0.1`, and `RAFIQ_MCP_PUBLIC_ORIGIN` is empty. Anyone with the Owner's password can then use every Owner permission on the connected Supabase project. Role, revocation, last-Owner and audit rules still apply, and appointing another Owner still needs an enrolled authenticator. Set it back to `false` to require enrollment again.
 
 What each screen reads in `local-live`:
 

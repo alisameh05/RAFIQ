@@ -94,7 +94,7 @@ class ReadTool:
     def definition(self, name):
         return {"name": name, "description": self.description,
                 "inputSchema": {"type": "object", **self.inputs.json_schema()},
-                "outputSchema": self.output.json_schema()}
+                "outputSchema": {"type": "object", **self.output.json_schema()}}
 
 
 READ_TOOLS = {

@@ -224,7 +224,7 @@ export function RecoverAccess({ signIn, entry }: { signIn: ClerkSignIn; entry: E
         </>}
         {step === 'password' && <PasswordField label="New password" id="recovery-password" autoComplete="new-password"
           ref={input} readOnly={busy} required aria-invalid={Boolean(feedback)} aria-describedby={passwordDescribedBy}
-          hint="Use a unique password. Clerk checks the password requirements." />}
+          hint="Use at least 15 characters, and a password you don’t use anywhere else." />}
         {error}
         {(step === 'email' || step === 'code') && waitingToResend && <p className="entry-hint">Wait before requesting another code.</p>}
         <div className="entry-actions pen-entry-actions">
